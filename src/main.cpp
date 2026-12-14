@@ -121,6 +121,10 @@ static long falsified_clauses(CaDiCaL::Solver &S, const Cnf &cnf) {
 // tools/pairspec.py that state their own endpoint) only the replay itself and,
 // for a fixed-IV instance, the IV are required; the other facts are printed.
 static bool replay(CaDiCaL::Solver &S, const Model &M, bool need_collision) {
+  if (M.is_quotient) {
+    printf("c quotient model: skipping Nejati replay (verify externally against your SHA-256 spec)\n");
+    return true;
+  }
   const int R = M.steps;
   bool ok = true;
   uint32_t Wm[2][64], Am[2][68], Em[2][68];

@@ -14,6 +14,7 @@ struct Cnf {
   std::vector<int> lits;         // clauses back to back, each ending in 0
   std::vector<uint32_t> begin;   // start offset of every clause
   std::map<std::string, long> names; // "c <name> <number>" comment lines
+  std::vector<std::string> q_lines;  // "c q_..." Quotient-model directives
   size_t nclauses() const { return begin.size(); }
   bool load(const std::string &path, std::string &err);
 };
@@ -87,6 +88,7 @@ struct Model {
   int steps = 0;
   int first_step = 0;
   bool free_start = false;
+  bool is_quotient = false;
   std::vector<PairBit> pb;   // pb[0] is the constant (0,0)
   std::vector<Fn3Col> cols;
   std::vector<Adder> adders;
@@ -99,6 +101,8 @@ struct Model {
   std::vector<int> var_pb;     // var -> 4*pb + role, -1 when not modelled
   std::vector<Mask> base;      // mask of every pair bit with nothing assigned
   int pb_one = -1;             // the constant pair (1,1), if used
+  int pb_u = -1;               // the constant pair (1,0), if used
+  int pb_n = -1;               // the constant pair (0,1), if used
   // Where every pair bit is used (CSR): entries are (id << 6 | column) for
   // adders with the top bit set, plain column index into `cols` otherwise.
   std::vector<uint32_t> use_begin, use;
@@ -117,6 +121,7 @@ static const uint32_t USE_ADDER = 0x80000000u;
 bool build_nejati_model(const Cnf &cnf, Model &m, std::string &err, bool ae_relation = false,
                         bool elim_e2 = false, bool comp7 = false, bool ew_adder = false,
                         bool w_elim = false, bool dual_e2 = false);
+bool build_quotient_model(const Cnf &cnf, Model &m, std::string &err);
 
 // Check that the clauses of the CNF imply every constraint of the model
 // (each bit-slice relation in each computation, and d = f xor g).  This is

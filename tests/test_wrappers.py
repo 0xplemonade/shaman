@@ -377,6 +377,19 @@ def test_exact_energy_and_new_cli_flags():
     check("exact_energy: 1-bit flip yields E_exact > 0", r1["E_exact"] > 0, str(r1))
 
 
+def test_quotient_4bp_selftest():
+    shaman_bin = ROOT / "build" / "shaman"
+    if not shaman_bin.exists():
+        return
+    r = subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "quotient_cnf.py"), "selftest"],
+        capture_output=True, text=True,
+    )
+    check("quotient_cnf: native Quotient-4BP SAT + FIPS-180-4 replay + audit",
+          r.returncode == 0 and "[PASS]" in r.stdout,
+          f"rc={r.returncode} out={r.stdout.strip()} err={r.stderr.strip()}")
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="shaman_wrap_test_") as td:
         tmp = Path(td)
@@ -387,6 +400,7 @@ def main() -> int:
         test_factory_allow_open(tmp)
         test_crosscheck_and_audit_inconclusive(tmp)
         test_exact_energy_and_new_cli_flags()
+        test_quotient_4bp_selftest()
     failed = [n for n, ok in RESULTS if not ok]
     print(f"{len(RESULTS) - len(failed)}/{len(RESULTS)} wrapper regression checks passed")
     return 1 if failed else 0

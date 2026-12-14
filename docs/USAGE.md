@@ -19,6 +19,7 @@ For installation, native `-march=native` / PGO / LLVM BOLT builds, and CPU/GPU a
 | GPU 4-bitplane trail filtering or `R=16..64` SHA-256 schedule mining | `gpu_trail_prop`, `sha256_schedule_blaster` | `gpu/` |
 | Cross-check `SAT`/`UNSAT` against stock CaDiCaL, Kissat (+ DRAT), Z3 & `audit` | `crosscheck.py` | `tools/crosscheck.py` |
 | Exact integer FIPS-180-4 4BP cavity energy scorer (JAX + pure-Python verifier) | `sha256_exact_energy.py` | `tools/sha256_exact_energy.py` |
+| Build T1-eliminated zero-spine Quotient-4BP CNFs (`c quotient_model 1`) | `quotient_cnf.py` | `tools/quotient_cnf.py` |
 
 ### Exit Codes (`shaman`, `blake3_shaman`, `keccak_shaman`)
 - **`10`** — `s SATISFIABLE` (note: in bash scripts with `set -e`, handle exit code `10` explicitly, e.g., `shaman ... || test $? -eq 10`).

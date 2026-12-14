@@ -118,6 +118,10 @@ ShaProp::ShaProp(CaDiCaL::Solver *s, const Model &m, const PropOptions &o)
     for (int j = 0; j < 32; j++) cs.P[j] = cs.OK[j] = cs.lastF[j] = cs.lastA1[j] = 0;
     cs.F[0] = 1;
   }
+  if (M.is_quotient) {
+    for (size_t c = 0; c < M.cols.size(); c++) { col_inq[c] = 1; colq_buf[colq_sz++] = (uint32_t) c; }
+    for (size_t a = 0; a < M.adders.size(); a++) { add_inq[a] = 1; addq_buf[addq_sz++] = (uint32_t) a; }
+  }
   are_reasons_forgettable = opt.forgettable;
   if (opt.char_profile) {
     char_since.assign(nv, 0);
@@ -251,6 +255,10 @@ ShaProp::ShaProp(CaDiCaL::Solver *s, const Model &m, const PropOptions &o)
       for (int j = 0; j <= 32; j++) ds.F[j] = ds.A[j] = 0;
       for (int j = 0; j < 32; j++) ds.S[j] = ds.lastF[j] = ds.lastA1[j] = 0;
       ds.F[0] = 1ULL << 9; // carry 0 (offset +9, supports n <= 10)
+      if (M.is_quotient) {
+        delta_inq[d] = 1;
+        deltaq_buf[deltaq_sz++] = (uint32_t) d;
+      }
     }
     pb_delta_begin.assign(M.pb.size() + 1, 0);
     for (size_t i = 0; i < M.pb.size(); i++) {
@@ -3638,7 +3646,7 @@ void ShaProp::explain_fn3(uint32_t ci, int target, std::vector<int> &true_lits) 
     for (size_t i = 0; i < cands.size(); i++) {
       cands[i].keep = false;
       int k = cands[i].slot;
-      Mask old = m[k], nm = pbs[k] ? M_ALL : M_ZERO;
+      Mask old = m[k], nm = M.base[pbs[k]];
       for (const Cand &o : cands)
         if (o.keep && o.slot == k) nm &= ROLE_MASK[o.role][val[o.var] > 0];
       m[k] = nm;
