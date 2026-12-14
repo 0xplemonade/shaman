@@ -37,7 +37,7 @@ build_cpu_bundle() {
     make -j"$NPROC" >/dev/null
   )
 
-  # Build shaman, audit, and blake3 tools against this exact-ISA CaDiCaL static library
+  # Build shaman, audit, blake3, and keccak tools against this exact-ISA CaDiCaL static library
   make -C "$ROOT" clean >/dev/null
   make -C "$ROOT" -j"$NPROC" \
     CADICAL="$cdir" \
@@ -46,6 +46,12 @@ build_cpu_bundle() {
     build/shaman build/audit >/dev/null
   make -C "$ROOT/blake3" clean >/dev/null
   make -C "$ROOT/blake3" -j"$NPROC" \
+    CADICAL="$cdir" \
+    OPT_FLAGS="-O3 -march=${gcc_march} -flto" \
+    LDFLAGS="-flto" \
+    all >/dev/null
+  make -C "$ROOT/keccak" clean >/dev/null
+  make -C "$ROOT/keccak" -j"$NPROC" \
     CADICAL="$cdir" \
     OPT_FLAGS="-O3 -march=${gcc_march} -flto" \
     LDFLAGS="-flto" \
@@ -71,9 +77,11 @@ build_cpu_bundle() {
   cp "$ROOT/build/audit" "$bdir/bin/audit"
   cp "$ROOT/blake3/build/blake3_shaman" "$bdir/bin/blake3_shaman"
   cp "$ROOT/blake3/build/blake3_diff_opt" "$bdir/bin/blake3_diff_opt"
+  cp "$ROOT/keccak/build/keccak_shaman" "$bdir/bin/keccak_shaman"
+  cp "$ROOT/keccak/build/keccak_intdiff_shaman" "$bdir/bin/keccak_intdiff_shaman"
   cp "$WORK/cargo_${label}/release/trail" "$bdir/bin/trail"
   cp "$WORK/cargo_shamagic_${label}/release/shamagic-rs" "$bdir/bin/shamagic-rs"
-  strip "$bdir/bin/shaman" "$bdir/bin/audit" "$bdir/bin/blake3_shaman" "$bdir/bin/blake3_diff_opt" "$bdir/bin/verify_cpu_ref" "$bdir/bin/trail" "$bdir/bin/shamagic-rs"
+  strip "$bdir/bin/shaman" "$bdir/bin/audit" "$bdir/bin/blake3_shaman" "$bdir/bin/blake3_diff_opt" "$bdir/bin/keccak_shaman" "$bdir/bin/keccak_intdiff_shaman" "$bdir/bin/verify_cpu_ref" "$bdir/bin/trail" "$bdir/bin/shamagic-rs"
 
   cp "$ROOT/LICENSE" "$ROOT/THIRD_PARTY_LICENSES.md" "$ROOT/README.md" "$bdir/"
   cat > "$bdir/BUILD_INFO.txt" <<EOF
@@ -99,6 +107,8 @@ build_gpu_bundle() {
   echo "=== Building CUDA bundle: $bundle ($*) ==="
   "$NVCC" -O3 -std=c++17 --cudart static -Wno-deprecated-gpu-targets \
     "$@" "$ROOT/gpu/gpu_trail_prop.cu" -o "$bdir/bin/gpu_trail_prop"
+  "$NVCC" -O3 -std=c++17 --cudart static -Wno-deprecated-gpu-targets \
+    "$@" "$ROOT/gpu/sha256_schedule_blaster.cu" -o "$bdir/bin/sha256_schedule_blaster"
   cp "$ROOT/LICENSE" "$ROOT/THIRD_PARTY_LICENSES.md" "$ROOT/gpu/README.md" "$bdir/"
   cat > "$bdir/BUILD_INFO.txt" <<EOF
 bundle=${bundle}
@@ -119,6 +129,7 @@ build_cpu_bundle "x86_64-v4-avx512" "x86-64-v4" "x86-64-v4"
 # Clean repo build dirs after CPU loop
 make -C "$ROOT" clean >/dev/null
 make -C "$ROOT/blake3" clean >/dev/null
+make -C "$ROOT/keccak" clean >/dev/null
 
 # 2. CUDA GPU bundles (Pascal GTX 1070 -> Blackwell RTX 5090/PRO 6000 + universal fatbin)
 if [ -n "$NVCC" ] && [ -f "$NVCC" ] && [ -x "$NVCC" ]; then

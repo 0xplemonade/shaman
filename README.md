@@ -40,7 +40,8 @@ What `shaman`, `shamagic`, `blake3_shaman`, and `trail-rs` have enabled so far:
    - **`tools/crosscheck.py`**: One-command multi-solver cross-checker comparing `shaman`, `shaman --plain`, stock `cadical` (+ optional DRAT/`drat-trim`), `kissat`, and `z3`, plus `build/audit`.
 3. **`trail` (`trail-rs/`):** Fast **Rust signed-difference characteristic searcher** reading Li–Liu–Wang / AutoSHA2Collision `.cvc` (STP) models directly, encoding `BVPLUS` sums via Bailleux–Boufkhad totalisers, searching incrementally in one CaDiCaL instance across tightening bounds, verifying every model against the `.cvc`, and checking collisions with SIMD SHA-256.
 4. **`blake3/` (`blake3/blake3_shaman.cpp`, `blake3/blake3_diff_opt.cpp`, `blake3/gen_blake3_cnf.py`, `blake3/gen_blake3_diff_cnf.py`, `blake3/blake3_ref.py`):** Full **BLAKE3 (`R=1..7`) ARX port** reusing `shaman`'s exact 4-bit pair-domain propagator and word-wise engine (`14.7×` faster than stock CaDiCaL on BLAKE3-R1 full 256-bit collisions), plus an incremental CaDiCaL 3.1.0 `xdp+3` DFA + Lipmaa–Moriai `xdp+2` differential trail optimizer.
-5. **`gpu/` (`gpu/sha256_4bp.cuh`, `gpu/gpu_trail_prop.cu`, `gpu/verify_cpu_ref.cpp`):** Reusable header-only CUDA / C++17 **4-bitplane generalized-condition propagator** implementing both **Mapping A** (1 warp = 1 state, 32-lane `__shfl_sync` Kogge–Stone carry-pair DP) and **Mapping B** (1 thread = 1 state, `LOP3.LUT` + `SHF.R` parallel LNS / cube-and-conquer & SMEM-resident schedule filtering), verified bit-exact against CPU.
+5. **`keccak/` (`keccak/keccak_shaman.cpp`, `keccak/keccak_intdiff_shaman.cpp`, `keccak/keccak_ref.c`, `keccak/keccak_ref.py`):** Dedicated **CaDiCaL 3.1.0 + IPASIR-UP SHA-3 / Keccak-$f[1600]$** differential and Period-32 internal-differential trail solvers eliminating cardinality-counter CNF variables via $O(1)$ trail-undo monotone $\chi_5$ weight bounds (`W_IN`/`W1_OUT`) and slack-boundary unit propagation.
+6. **`gpu/` (`gpu/sha256_4bp.cuh`, `gpu/gpu_trail_prop.cu`, `gpu/sha256_schedule_blaster.cu`, `gpu/verify_cpu_ref.cpp`):** Reusable header-only CUDA / C++17 **4-bitplane generalized-condition propagator** (**Mapping A** warp Kogge–Stone carry-pair DP + **Mapping B** `LOP3.LUT` + `SHF.R` LNS/SMEM cube filter, verified bit-exact against CPU) plus our bare-metal CUDA **`R = 16..64` SHA-256 differential schedule blaster** (`sha256_schedule_blaster.cu`).
 
 ---
 
@@ -138,12 +139,13 @@ See **[`docs/HEURISTICS.md`](docs/HEURISTICS.md)** for a complete guide to:
 
 - `src/` — `shaman` C++17 solver (`pairtab`, `model`, `shaprop`, `wordwise`, `main`)
 - `blake3/` — BLAKE3 (`R=1..7`) ARX port (`blake3_shaman`, `blake3_diff_opt`, `gen_blake3_cnf.py`, `gen_blake3_diff_cnf.py`, `blake3_ref.py`)
+- `keccak/` — SHA-3 / Keccak-$f[1600]$ IPASIR-UP differential & internal-differential trail solvers (`keccak_shaman`, `keccak_intdiff_shaman`, `keccak_ref.{c,py}`)
 - `tools/` — `shamagic.py` (auto-CNF CLI), `crosscheck.py` (multi-solver CaDiCaL/Kissat/Z3/audit cross-checker), `pairspec.py`, `prune_firststep.py`, `audit.cpp`, `fix_characteristic.py`
 - `shamagic-rs/` — Pure-Rust in-memory dual-lane SHA-256 GC SAT encoder, 2-bit Parity UF propagator, and hybrid CNF extender
 - `heuristics/` — premade heuristic presets (`presets.json`) and zero-C++ phase-hint generator (`example_phase_gen.py`)
 - `docs/` — [`BUILDING.md`](docs/BUILDING.md) (prerequisites, release matrix, PGO, LLVM BOLT & architecture porting guide) and [`HEURISTICS.md`](docs/HEURISTICS.md) (premade & custom heuristics)
 - `trail-rs/` — Rust signed-difference characteristic searcher, SIMD SHA-256 verifier, and replay parity checker
-- `gpu/` — Header-only CUDA/C++17 4-bitplane SHA-256 propagator (`sha256_4bp.cuh`), dual-mapping GPU benchmark (`gpu_trail_prop.cu`), and exhaustive CPU verifier (`verify_cpu_ref.cpp`)
+- `gpu/` — Header-only CUDA/C++17 4-bitplane SHA-256 propagator (`sha256_4bp.cuh`), dual-mapping GPU benchmark (`gpu_trail_prop.cu`), `R=16..64` CUDA schedule blaster (`sha256_schedule_blaster.cu`), and exhaustive CPU verifier (`verify_cpu_ref.cpp`)
 - `scripts/` — `fetch-deps.sh` (fetches pinned third-party dependencies into ignored `third_party/`) and `build-release.sh` (multi-CPU & multi-GPU release packager)
 - `tests/` — brute-force pair-table tests, differential word-wise tests against `tests/ww_ref/`, stub propagator tests, and `test_pairspec.py`
 - `examples/` — self-contained reduced-round SHA-256 JSON specs ready to run
@@ -152,6 +154,7 @@ See **[`docs/HEURISTICS.md`](docs/HEURISTICS.md)** for a complete guide to:
 
 ## Related Repositories
 
+- **[`0xplemonade/hash-collision-solvers`](https://github.com/0xplemonade/hash-collision-solvers)** — Standalone algebraic & collision solvers outside the SAT core: 5-round & 6-round FIPS-202 **SHA3-256** C99 solvers (Dickson canonicalization + freestanding `< 1 MiB` VOW engine) and 14-core OpenMP C++20 **Poseidon-Orchard** (255-bit Pallas NTT + Barrett + Half-GCD) collision finder + SAT/algebraic encoders.
 - **[`0xplemonade/hash-trail-atlas`](https://github.com/0xplemonade/hash-trail-atlas)** — Verified companion dataset of **158** GPU-mined SHA-256 differential schedule champions (`R=16..39` and `R=41..64`), R=28/29/38/39 signed-difference characteristics & specs, and BLAKE3 R=1..3 collision witnesses and differential trails (kept separate so `shaman` stays lean).
 - **[`0xplemonade/sha2-double-claw`](https://github.com/0xplemonade/sha2-double-claw)** — Machine-checked Lean 4 formalization and FIPS-180-4 verifier of the SHA-2 Double-Claw + Neutral `E[5..7]` Absorption standard-IV lift discovered via `shaman`.
 - **[`0xplemonade/hash-collision-frontier`](https://github.com/0xplemonade/hash-collision-frontier)** — **Our merged Lean 4 proof fork** (`17` zero-`sorry` modules already merged on `main`: upstream + our 13 newly added modules across PRs #1–#7 on SHA-256, BLAKE3, SHA3/Keccak $\chi_5$, Poseidon-Orchard, and CDCL/4BP solver soundness; PRs #2–#7 are open upstream against `devonjonte/hash-collision-frontier`).
@@ -162,6 +165,12 @@ See **[`docs/HEURISTICS.md`](docs/HEURISTICS.md)** for a complete guide to:
 ## Contributing
 
 Contributions (new heuristics, ARX cipher ports, CPU/GPU micro-architecture optimizations, bug reports, and soundness audits) are very welcome — see **[`CONTRIBUTING.md`](CONTRIBUTING.md)** for the full build, verification, and cross-checking checklist!
+
+---
+
+## Authorship & AI Collaboration
+
+I am a software engineer, not a mathematician — most of the mathematical derivations, Lean 4 formalizations, encodings, heuristics, and solver code across this project were developed in collaboration with AI models (**Gemini Neon**, **ChatGPT Sol / Astra**, and **Claude Opus / Fable**). Because of that, every Lean 4 theorem is machine-checked with `0 sorry`, every concrete collision is independently replayed against official reference implementations, and we strongly encourage cross-checking all critical SAT/UNSAT claims across independent solvers (`tools/crosscheck.py`).
 
 ---
 

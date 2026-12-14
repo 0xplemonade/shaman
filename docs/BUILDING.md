@@ -8,7 +8,7 @@ This guide covers what you need to compile every component of `shaman`, which pr
 
 | Component | Required Tools | Minimum Versions |
 |---|---|---|
-| **`shaman` + `audit` (`src/`) & `blake3/`** | C++17 compiler (`g++` or `clang++`), `make`, `git`, `bash` | `g++ >= 10` or `clang++ >= 13` |
+| **`shaman` + `audit` (`src/`), `blake3/`, `keccak/`** | C++17 compiler (`g++` or `clang++`), `make`, `git`, `bash` | `g++ >= 10` or `clang++ >= 13` |
 | **`trail` & `shamagic-rs` (`trail-rs/`, `shamagic-rs/`)** | Rust toolchain (`rustc`, `cargo`) + built CaDiCaL static library | `rustc >= 1.75` |
 | **`shamagic` / `pairspec` (`tools/`)** | Python 3 (stdlib only); `WITH_ENCODER=1` builds Nejati encoder + `espresso` | `python3 >= 3.10` |
 | **`gpu/` (CUDA 4-bitplane propagator)** | NVIDIA CUDA Toolkit (`nvcc`) | `CUDA >= 11.8` (`sm_61..sm_90`); **`CUDA >= 12.8`** for `sm_120` (Blackwell) |
@@ -51,8 +51,9 @@ WITH_ENCODER=1 scripts/fetch-deps.sh
 # 2. Build shaman, clause auditor, and run C++ unit tests:
 make -j"$(nproc)" all build/audit test
 
-# 3. Build & test blake3/ (BLAKE3 ARX pair-domain solver & differential trail optimizer):
+# 3. Build & test blake3/ and keccak/ (BLAKE3 ARX & SHA-3/Keccak IPASIR-UP solvers):
 make -C blake3 -j"$(nproc)" test
+make -C keccak -j"$(nproc)" test
 
 # 4. Build & test trail-rs and shamagic-rs (Rust tools):
 (cd trail-rs && cargo build --release && cargo test --release)

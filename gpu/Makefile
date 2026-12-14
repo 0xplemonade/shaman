@@ -17,13 +17,16 @@ else
   GENCODE := -arch=$(ARCH)
 endif
 
-all: verify_cpu_ref gpu_trail_prop
+all: verify_cpu_ref gpu_trail_prop sha256_schedule_blaster
 
 verify_cpu_ref: verify_cpu_ref.cpp sha256_4bp.cuh
 	$(CXX) -O3 -std=c++17 -Wall -Wextra verify_cpu_ref.cpp -o verify_cpu_ref
 
 gpu_trail_prop: gpu_trail_prop.cu sha256_4bp.cuh
 	$(NVCC) $(NVCC_FLAGS) $(GENCODE) gpu_trail_prop.cu -o gpu_trail_prop
+
+sha256_schedule_blaster: sha256_schedule_blaster.cu
+	$(NVCC) $(NVCC_FLAGS) $(GENCODE) sha256_schedule_blaster.cu -o sha256_schedule_blaster
 
 test-cpu: verify_cpu_ref
 	./verify_cpu_ref
@@ -32,6 +35,6 @@ test-gpu: gpu_trail_prop
 	./gpu_trail_prop
 
 clean:
-	rm -f verify_cpu_ref gpu_trail_prop
+	rm -f verify_cpu_ref gpu_trail_prop sha256_schedule_blaster
 
 .PHONY: all test-cpu test-gpu clean

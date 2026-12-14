@@ -1,11 +1,13 @@
 build/
 blake3/build/
+keccak/build/
 dist/
 third_party/
 trail-rs/target/
 shamagic-rs/target/
 gpu/verify_cpu_ref
 gpu/gpu_trail_prop
+gpu/sha256_schedule_blaster
 __pycache__/
 *.pyc
 *.o
@@ -15,3 +17,4 @@ __pycache__/
 *.cnf.json
 *.out
 .DS_Store
+AGENTS.md
