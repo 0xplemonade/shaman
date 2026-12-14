@@ -167,6 +167,8 @@ Contributions (new heuristics, ARX cipher ports, CPU/GPU micro-architecture opti
 
 ## Citing & Giving Credit
 
+If you find `shaman` useful or enjoy this work, **please consider starring the repository** ⭐ — it helps other cryptanalysis researchers discover the toolkit!
+
 If you find a collision, differential trail, impossibility proof, speedup, or anything else of value using **`shaman`** (`shaman`, `shamagic`, `shamagic-rs`, `blake3_shaman`, `blake3_diff_opt`, `trail-rs`, or `gpu/`), **please mention `shaman` (`https://github.com/0xplemonade/shaman`) in your report, write-up, benchmark, or paper** to give credit!
 
 You can also use GitHub's **"Cite this repository"** button ([`CITATION.cff`](CITATION.cff)) or the BibTeX entry below:
