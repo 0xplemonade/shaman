@@ -5,6 +5,12 @@
 // For every clause C (sampled evenly when there are more than max_clauses)
 // the formula is solved under the assumption that C is false.  UNSAT means C
 // is implied.  SAT is a counterexample: the clause is NOT a consequence.
+//
+// Exit codes:
+//   0: all checked clauses were proven implied (0 NOT implied, 0 undecided)
+//   1: at least one clause was NOT implied (counterexample found)
+//   2: usage or I/O error
+//   3: inconclusive (0 NOT implied, but at least one clause hit conflict_limit)
 #include "cadical.hpp"
 #include "../src/model.hpp"
 #include <cstdio>
@@ -41,5 +47,5 @@ int main(int argc, char **argv) {
   }
   printf("audit: %ld clauses in file, %ld checked, %ld implied, %ld NOT implied, %ld undecided; avg length %.2f, max %ld\n",
          n, checked, implied, counter, unknown, checked ? (double) lits / checked : 0.0, maxlen);
-  return counter ? 1 : 0;
+  return counter ? 1 : (unknown ? 3 : 0);
 }

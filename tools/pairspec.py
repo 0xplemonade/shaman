@@ -501,6 +501,7 @@ def read_model(path):
 def replay(spec, side, lits):
     names = side['names']
     R = spec.rounds
+    S0 = int(side.get('first_step', 0))
 
     def word(stem, idx, lane_tag):
         b = names[f'{stem}_{idx}_{lane_tag}']
@@ -515,9 +516,25 @@ def replay(spec, side, lits):
 
     got = {}
     for t in 'fg':
-        got[t] = dict(W=[word('W', i, t) for i in range(R)],
-                      A=[word('A', k, t) for k in range(R + 4)],
-                      E=[word('E', k, t) for k in range(R + 4)])
+        w_got = [word('W', i, t) for i in range(R)]
+        a_got = [0] * (R + 4)
+        e_got = [0] * (R + 4)
+        for k in range(S0, R + 4):
+            a_got[k] = word('A', k, t)
+            e_got[k] = word('E', k, t)
+        # Rewind pruned prefix steps S0-1..0 bijectively to recover CV (matches src/main.cpp)
+        for i in range(S0 - 1, -1, -1):
+            a, b, cc = a_got[i + 3], a_got[i + 2], a_got[i + 1]
+            e, f, g = e_got[i + 3], e_got[i + 2], e_got[i + 1]
+            s0_a = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)
+            maj_a = (a & b) ^ (a & cc) ^ (b & cc)
+            t2 = (s0_a + maj_a) & M32
+            t1 = (a_got[i + 4] - t2) & M32
+            a_got[i] = (e_got[i + 4] - t1) & M32
+            s1_e = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)
+            ch_e = (e & f) ^ ((~e & M32) & g)
+            e_got[i] = (t1 - s1_e - ch_e - K[i] - w_got[i]) & M32
+        got[t] = dict(W=w_got, A=a_got, E=e_got)
     checks = {}
     lanes = {}
     for t, name in (('f', 'L'), ('g', 'R')):
@@ -525,7 +542,7 @@ def replay(spec, side, lits):
         cv = [A0[3], A0[2], A0[1], A0[0], E0[3], E0[2], E0[1], E0[0]]
         w, A, E = lane(cv, got[t]['W'][:16], R)
         lanes[name] = dict(cv=cv, W=w, A=A, E=E)
-        checks[f'model_matches_sha256_{name}'] = (w == got[t]['W'] and A == got[t]['A'] and E == got[t]['E'])
+        checks[f'model_matches_sha256_{name}'] = (w == got[t]['W'] and A[S0:] == got[t]['A'][S0:] and E[S0:] == got[t]['E'][S0:])
     L, Rr = lanes['L'], lanes['R']
     entry = spec.entry
     if entry == 'iv':
@@ -613,8 +630,11 @@ def solve_seed(a, spec, cnf, side, d, seed, *, cwd=None):
     # shaman stops itself at --cpu-time and still reports; prlimit is a backstop
     cmd = ['prlimit', f'--cpu={a.cpu + 120}', str(Path(a.shaman).resolve()), '--expect=replay', '--model',
            f'--seed={seed}', f'--cpu-time={a.cpu}'] + a.extra + [str(cnf)]
-    if side['assume']:
-        cmd.insert(-1, f'--assume={cnf}.assume')
+    if side.get('assume'):
+        assume_path = Path(f'{cnf}.assume')
+        if not assume_path.is_file():
+            raise SpecError(f'missing assumption file {assume_path} for spec with {len(side["assume"])} assumptions')
+        cmd.insert(-1, f'--assume={assume_path}')
     if a.core is not None:
         cmd = ['taskset', '-c', str(a.core)] + cmd
     t0 = time.monotonic()
@@ -682,7 +702,8 @@ def cmd_factory(a):
         raise SpecError('factory controls the solver seed and CPU limit via --seeds and --cpu')
     a.spec = str(Path(a.spec).resolve())
     spec = load_spec(a.spec)
-    require_fixed_inputs(spec)
+    if not getattr(a, 'allow_open', False):
+        require_fixed_inputs(spec)
     d = Path(a.dir).resolve()
     cnf = d / 'instance.cnf'
     side = build(spec, cnf, a.encoder)
@@ -762,6 +783,8 @@ def main():
     batch.add_argument('--cpu', type=int, required=True)
     batch.add_argument('--encoder')
     batch.add_argument('--shaman', default=str(HERE.parent / 'build/shaman'))
+    batch.add_argument('--allow-open', action='store_true',
+                       help='allow open semi-free-start / partially free specs (default requires fixed CV and W0..W15)')
     batch.set_defaults(core=None)
     # extra shaman options follow '--', e.g.  run SPEC DIR --cpu 600 -- --threads=4 --cores=2,3,4,5
     f = sub.add_parser('from-autosha2')

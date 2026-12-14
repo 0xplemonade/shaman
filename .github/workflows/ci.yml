@@ -41,13 +41,14 @@ jobs:
         run: |
           make -C gpu test-cpu
 
-      - name: Cross-check shaman vs shaman-plain vs stock CaDiCaL + audit
+      - name: Cross-check shaman vs shaman-plain vs stock CaDiCaL + audit & wrapper regression tests
         run: |
           python3 - <<'PY'
           from pathlib import Path
           Path("/tmp/tiny_unsat.cnf").write_text("p cnf 2 4\n1 2 0\n1 -2 0\n-1 2 0\n-1 -2 0\n")
           PY
           python3 tools/crosscheck.py /tmp/tiny_unsat.cnf --solvers shaman,shaman-plain,cadical --timeout 15
+          python3 tests/test_wrappers.py
 
   rust-trail-and-shamagic-rs:
     name: Rust (trail-rs + shamagic-rs)
@@ -81,11 +82,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Verify Python syntax & heuristic presets JSON
+      - name: Verify Python syntax, wrapper tests & heuristic presets JSON
         run: |
-          python3 -m py_compile tools/*.py blake3/*.py keccak/*.py heuristics/*.py tests/test_pairspec.py
+          python3 -m py_compile tools/*.py blake3/*.py keccak/*.py heuristics/*.py tests/test_pairspec.py tests/test_wrappers.py
           python3 tools/shamagic.py presets
           python3 -c 'import json; d=json.load(open("heuristics/presets.json")); assert len(d) >= 8'
+          python3 tests/test_wrappers.py
 
       - name: Verify x86-64 baseline build emits 0 AVX/AVX2/AVX-512 instructions
         run: |

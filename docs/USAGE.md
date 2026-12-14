@@ -84,13 +84,16 @@ build/shaman --expect=replay --ww-decide=2 --set stabilizeonly=1 \
 
 ### 3.3 Multi-Seed Campaign (`factory`) & Replay Verification
 
-```bash
-# Run seeds 1..16 across 4 parallel jobs (30s CPU each):
-python3 tools/shamagic.py factory examples/sfs16_firststep_demo.json /tmp/fs16_sweep \
-  --seeds 1-16 --jobs 4 --cpu 30 -- --ww-decide=2 --set stabilizeonly=1
+By default `factory` enforces fixed chaining values and fixed `W[0..15]` (for reproducible replay sweeps of fixed inputs). Pass `--allow-open` when sweeping open semi-free-start specs across seeds:
 
-# Independently replay a saved model log back to FIPS-180-4 message words & chaining value:
-python3 tools/shamagic.py replay examples/sfs16_firststep_demo.json /tmp/fs16_out/instance.cnf /tmp/fs16_out/model.log
+```bash
+# Run seeds 1..16 across 4 parallel jobs on an open SFS spec (30s CPU each):
+python3 tools/shamagic.py factory examples/sfs16_firststep_demo.json /tmp/fs16_sweep \
+  --allow-open --seeds 1-16 --jobs 4 --cpu 30 --preset ww-fixed
+
+# Independently replay a saved model log back to FIPS-180-4 message words & chaining value
+# (works on both unpruned and --first-step pruned CNFs):
+python3 tools/shamagic.py replay examples/sfs16_firststep_demo.json /tmp/fs16_out/instance.cnf /tmp/fs16_out/shaman.log
 ```
 
 ### 3.4 Most Useful `shaman` Flags
@@ -100,8 +103,8 @@ python3 tools/shamagic.py replay examples/sfs16_firststep_demo.json /tmp/fs16_ou
 | `--ww-decide=2` | Fixed word-wise modular-difference decision heuristic | Best default for open 20–26 step & SFS collision searches |
 | `--ww-decide=4 --ww-msb-first` | Dead-state pruning + MSB-first refinement | Strong on sparse/high-step characteristics |
 | `--set stabilizeonly=1` | Disables CaDiCaL focused/stabilize alternation | Huge speedup paired with `--ww-decide=2` on hard SFS instances |
-| `--threads=N --cores=0,1,...` | Diversified portfolio pinned to physical cores | Multi-core workstations / servers (avoid SMT siblings) |
-| `--share=6` | Shares learned clauses of length `<= 6` between workers | Multi-core hard SAT/UNSAT solves |
+| `--threads=N --cores=0,1,...` | Portfolio pinned to physical cores (diversified policies when `--share` is unset) | Multi-core workstations / servers (avoid SMT siblings) |
+| `--share=6` | Runs N workers with the same config on distinct seeds (`SEED..SEED+N-1`) sharing clauses `<= 6` lits | Multi-core hard SAT/UNSAT solves |
 | `--expect=collision` / `replay` | Verifies every SAT hit is a real SHA-256 collision (default) or valid pairspec replay | Use `replay` for `shamagic`/`pairspec` specs; `collision` for standard encodings |
 | `--assume=FILE` | Solves under literal assumptions & prints UNSAT core (`f ... 0`) | Diagnosing which pinned bits/rounds make a trail impossible |
 | `--audit=FILE` | Dumps every propagator reason clause for `build/audit` | Verifying propagator soundness on any new instance |
@@ -216,6 +219,7 @@ build/shaman --expect=replay --audit=/tmp/reasons.dimacs instance.cnf
 build/audit instance.cnf /tmp/reasons.dimacs
 ```
 
+- Both `tools/crosscheck.py` and `build/audit` distinguish **pass (`0`)**, **failure (`1`)**, and **inconclusive (`3`)** (e.g., all solvers timed out, `--audit` had undecided clauses, or `drat-trim` was missing): incomplete checks never exit `0` or print `[PASS]`.
 - Every `SAT` hit must pass independent reference replay (`--expect=collision`, `shamagic.py replay`, `trail check-collision`, `blake3_ref.py`, or `keccak_ref.py`).
 - Every important `UNSAT` / impossibility claim must be confirmed with unmodified stock **CaDiCaL**, **Kissat** (with DRAT/`drat-trim` proof checking), and/or **Z3**.
 
@@ -235,7 +239,7 @@ blake3/build/blake3_shaman --help
 Pick the right searcher & heuristic combination rather than using default settings blindly:
 - **Open / medium-step SHA-256 SFS (`20–26` steps):** start with `--ww-decide=2 --set stabilizeonly=1` (preset `ww-fixed` — often **10×–38× faster** than plain CaDiCaL or stock word-wise mode).
 - **Sparse or dead-prefix-pruned cores:** try `--ww-decide=4 --ww-rearm --ww-prune-hyp --set stabilizeonly=1` (preset `ww-pruned`) and `--ww-msb-first` (preset `ww-msb`), or Mendel characteristic-first branching (`--decide=1 --decide-order=0`, preset `mendel-msb`).
-- **Stalled single-thread runs:** switch to a diversified multi-core portfolio pinned to physical cores (`--threads=8 --cores=0,1,2,3,4,5,6,7 --share=6`), or run a short multi-seed sweep (`shamagic.py factory ... --seeds 1-32`) — heavy-tailed SAT runtimes mean the fastest seed is frequently **10×–100× faster** than the median!
+- **Stalled single-thread runs:** switch to a multi-core portfolio pinned to physical cores (`--threads=8 --cores=0,1,2,3,4,5,6,7 --share=6` for clause-sharing seed diversity, or omit `--share` for diversified worker configs), or run a short multi-seed sweep (`shamagic.py factory ... --allow-open --seeds 1-32`) — heavy-tailed SAT runtimes mean the fastest seed is frequently **10×–100× faster** than the median!
 - **Need fast in-memory sweeps / LNS without Nejati CNF overhead?** Use **`shamagic-rs`** (`--mode gc` or `--mode lns --free-active-w`) to build compact CNFs in ~6 ms in RAM and probe thousands of neighborhoods quickly.
 - **Need signed-difference characteristics first?** Run **`trail-rs`** on `.cvc` models (`65–74 s` on 39-step SHA-256) before handing the resulting characteristic to `shamagic.py` / `shaman`.
 

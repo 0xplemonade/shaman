@@ -249,10 +249,30 @@ def test_first_step_pruning(tmp):
                       in_side=tmp / 'fs16_orig.cnf.json', out_side=tmp / 'fs16_pruned.cnf.json')
     p = subprocess.run([str(SHAMAN), '--expect=replay', '--ww-decide=2', '--model', '--seed=1', '--cpu-time=30',
                         str(tmp / 'fs16_pruned.cnf')], capture_output=True, text=True)
+    log_p = tmp / 'fs16_pruned.log'
+    log_p.write_text(p.stdout)
+    rep = ps.replay(ps.load_spec(sp_p), json.loads((tmp / 'fs16_pruned.cnf.json').read_text()), ps.read_model(log_p))
     ok = (p.returncode == 10 and '0 not implied' in p.stdout and 'matches the model' in p.stdout
+          and rep['verdict'] is True
           and st['new_vars'] < st['orig_vars'] and st['new_clauses'] < st['orig_clauses'])
     check('first_step pruning: bijective rewind replay passes with smaller CNF',
           ok, f"vars {st['orig_vars']}->{st['new_vars']}, rc={p.returncode}")
+
+    # Regression test: contradictory W8 assumption MUST stay UNSAT under shamagic run --first-step 8!
+    contra = dict(sp_data, assume={'W': {'8': '-' * 32}})
+    contra_p = tmp / 'fs16_contra.json'
+    contra_p.write_text(json.dumps(contra))
+    out_contra = tmp / 'fs16_contra_out'
+    p_c = subprocess.run(
+        [sys.executable, str(ROOT / 'tools/shamagic.py'), 'run', str(contra_p), str(out_contra),
+         '--first-step', '8', '--cpu', '30', '--seed', '1', '--shaman', str(SHAMAN)],
+        capture_output=True, text=True,
+    )
+    res_c = json.loads((out_contra / 'result.json').read_text())
+    check('first_step pruning + assume: contradictory W8 assumption stays UNSAT and names W_8',
+          p_c.returncode == 0 and res_c['status'] == 'UNSATISFIABLE'
+          and res_c.get('verified') is False and 'W_8' in res_c.get('failed_conditions', {}),
+          f"rc={p_c.returncode} res={res_c.get('status')} failed={res_c.get('failed_conditions')}")
 
 
 def test_autosha2(tmp):

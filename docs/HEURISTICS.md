@@ -19,11 +19,11 @@ python3 tools/shamagic.py run examples/sfs16_firststep_demo.json /tmp/out \
 | `default` | *(none)* | Tightly constrained characteristics where exact 4-bit pair-domain propagation + VSIDS already closes fast |
 | `ww-classic` | `--ww-decide=1 --set stabilizeonly=1` | Open 23–28 step semi-free-start encodings (published `cadical-sha256` word-wise heuristic + stable mode) |
 | `ww-fixed` | `--ww-decide=2 --set stabilizeonly=1` | Same as `ww-classic`, with three upstream edge-case quirks fixed (`src/wordwise.hpp`) |
-| `ww-pruned` | `--ww-decide=4 --ww-rearm --ww-prune-hyp --set stabilizeonly=1` | Hard open differential windows: adds dead-state & hypothesis pruning while maintaining full-scan decision parity |
+| `ww-pruned` | `--ww-decide=4 --ww-rearm --ww-prune-hyp --set stabilizeonly=1` | Hard open differential windows: prunes inconsistent speculative branching suggestions (never logical consequences) while maintaining full-scan decision parity |
 | `ww-msb` | `--ww-decide=4 --ww-msb-first --ww-rearm --set stabilizeonly=1` | Instances where MSB carries / sign flips constrain modular additions faster than LSB-first refinement |
 | `mendel-msb` | `--decide=1 --decide-order=0` | Fixing XOR-difference characteristic (`W` descending, then `A`, then `E`) before value bits |
 | `step-desc` | `--decide=1 --decide-order=2 --probe=2 --probe-set=diff` | Backward-constrained collision tails with root & periodic lookahead probing |
-| `portfolio-4t` | `--threads=4 --share=8 --ww-decide=2 --set stabilizeonly=1` | Multi-core search with level-0 sharing of short learned clauses (`<= 8` literals) |
+| `portfolio-4t` | `--threads=4 --share=8 --ww-decide=2 --set stabilizeonly=1` | Multi-core search running 4 workers with the same `--ww-decide=2` policy on distinct seeds (`SEED..SEED+3`) and level-0 sharing of short learned clauses (`<= 8` literals); omit `--share` to enable mixed per-worker policies |
 
 ---
 
@@ -35,8 +35,12 @@ Before writing C++, you can prototype most search heuristics directly from Pytho
    Combine any `shaman` decision flag (`--ww-decide=1..4`, `--decide=1..2`, `--decide-order=0..2`, `--probe=R`, `--keep=K`, `--share=K`) with any CaDiCaL option (`--set stabilizeonly=1`, `--set phase=0`, `--set rephase=0`, `--set restartint=N`, `--set congruence=1`).
 2. **Generate custom phase-bias files (`--phases=FILE` / `--decide-phases=FILE`):**
    See [`heuristics/example_phase_gen.py`](../heuristics/example_phase_gen.py) for a working template that reads the CNF's `c <name> <var>` comments and biases specific registers/steps toward sparse (`0`) or active (`1`) XOR differences:
+   - `--phases=FILE` sets CaDiCaL's fallback VSIDS polarity hints (it does **not** override signed literals chosen by `--ww-decide`).
+   - `--decide-phases=FILE` controls the polarity chosen by the separate characteristic-first `--decide=1..2` branching path.
    ```bash
    python3 heuristics/example_phase_gen.py instance.cnf sparse_phases.txt --regs W,A,E --step-lo 5 --step-hi 20
+   build/shaman --decide=1 --decide-phases=sparse_phases.txt instance.cnf
+   # Or as fallback phase hints alongside word-wise decisions:
    build/shaman --phases=sparse_phases.txt --ww-decide=2 instance.cnf
    ```
 3. **Inspect where search gets stuck (`--char-profile`, `--char-dump`, `--learned`):**
