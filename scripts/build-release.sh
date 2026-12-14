@@ -32,7 +32,7 @@ build_cpu_bundle() {
   cp -a "$ROOT/third_party/cadical" "$cdir"
   (
     cd "$cdir"
-    rm -rf build
+    rm -rf build makefile src/makefile
     ./configure CXXFLAGS="-O3 -march=${gcc_march} -DNDEBUG" >/dev/null
     make -j"$NPROC" >/dev/null
   )
