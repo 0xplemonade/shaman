@@ -1,6 +1,8 @@
 CXX ?= g++
 OPT_FLAGS ?= -O3 -march=native
-CXXFLAGS ?= $(OPT_FLAGS) -g -std=c++17 -Wall -Wextra -DNDEBUG
+EXTRA_CXXFLAGS ?=
+CXXFLAGS ?= $(OPT_FLAGS) $(EXTRA_CXXFLAGS) -g -std=c++17 -Wall -Wextra -DNDEBUG
+LDFLAGS ?=
 CADICAL ?= third_party/cadical
 OBJ = build/pairtab.o build/model.o build/shaprop.o build/wordwise.o build/main.o
 
@@ -11,7 +13,7 @@ build/%.o: src/%.cpp src/pairtab.hpp src/model.hpp src/shaprop.hpp src/wordwise.
 	$(CXX) $(CXXFLAGS) -I$(CADICAL)/src -c $< -o $@
 
 build/shaman: $(OBJ) $(CADICAL)/build/libcadical.a
-	$(CXX) $(CXXFLAGS) -o $@ $(OBJ) $(CADICAL)/build/libcadical.a -lpthread -rdynamic
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) -o $@ $(OBJ) $(CADICAL)/build/libcadical.a -lpthread -rdynamic
 
 build/test_pairtab: tests/test_pairtab.cpp src/pairtab.cpp src/pairtab.hpp
 	@mkdir -p build
@@ -41,7 +43,7 @@ test-ww-prop: build/test_ww_prop
 
 build/audit: tools/audit.cpp src/model.cpp src/pairtab.cpp src/model.hpp src/pairtab.hpp $(CADICAL)/build/libcadical.a
 	@mkdir -p build
-	$(CXX) $(CXXFLAGS) -I$(CADICAL)/src -o $@ tools/audit.cpp src/model.cpp src/pairtab.cpp $(CADICAL)/build/libcadical.a -lpthread
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) -I$(CADICAL)/src -o $@ tools/audit.cpp src/model.cpp src/pairtab.cpp $(CADICAL)/build/libcadical.a -lpthread
 
 test: build/test_pairtab test-wordwise test-ww-prop
 	build/test_pairtab

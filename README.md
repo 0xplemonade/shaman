@@ -21,7 +21,11 @@ A clean, standalone differential-cryptanalysis SAT toolkit built around an exact
 
 ---
 
-## 1. Build & Test (`shaman` + `shamagic`)
+## 1. Prerequisites, Prebuilt Releases & Building (`docs/BUILDING.md`)
+
+- **What you need to compile from source:** C++17 compiler (`g++ >= 10` or `clang++ >= 13`), `make`, `git`, Python `>= 3.10` (`shamagic` / `pairspec`), Rust `>= 1.75` (`trail-rs`), and NVIDIA CUDA Toolkit (`nvcc >= 11.8`, or **`>= 12.8`** for `sm_120` Blackwell) for `gpu/`.
+- **Prebuilt Releases:** Download ready-to-run Linux binaries on the **[GitHub Releases](https://github.com/0xplemonade/shaman/releases)** page — including **`x86_64-generic`**, **`x86_64-v3` (AVX2/BMI2)**, **`x86_64-v4` (AVX-512)** CPU bundles and **`sm_61` (GTX 1070/1080 Pascal)**, **`sm_80` (Ampere)**, **`sm_89` (RTX 4090/L4 Ada)**, **`sm_90` (H100 Hopper)**, **`sm_120` (RTX 5090 / PRO 6000 Blackwell)**, and universal **`cuda-fatbin`** GPU bundles.
+- **For maximum speed:** prebuilt binaries are great for quick runs, but for heavy campaigns **build locally with `-O3 -march=native -flto` + PGO + LLVM BOLT (`-Wl,--emit-relocs` + `perf` + `llvm-bolt`)** — see **[`docs/BUILDING.md`](docs/BUILDING.md)** for exact copy-paste build, PGO, and BOLT recipes!
 
 ```bash
 # Fetch and build pinned CaDiCaL 3.1.0 (MIT, fetched not vendored):
@@ -112,10 +116,10 @@ See **[`docs/HEURISTICS.md`](docs/HEURISTICS.md)** for a complete guide to:
 - `src/` — `shaman` C++17 solver (`pairtab`, `model`, `shaprop`, `wordwise`, `main`)
 - `tools/` — `shamagic.py` (auto-CNF CLI), `pairspec.py`, `prune_firststep.py`, `audit.cpp`, `fix_characteristic.py`
 - `heuristics/` — premade heuristic presets (`presets.json`) and zero-C++ phase-hint generator (`example_phase_gen.py`)
-- `docs/` — [`HEURISTICS.md`](docs/HEURISTICS.md) (guide to premade & custom heuristics)
+- `docs/` — [`BUILDING.md`](docs/BUILDING.md) (prerequisites, release matrix, PGO & LLVM BOLT guide) and [`HEURISTICS.md`](docs/HEURISTICS.md) (premade & custom heuristics)
 - `trail-rs/` — Rust signed-difference characteristic searcher, SIMD SHA-256 verifier, and replay parity checker
 - `gpu/` — Header-only CUDA/C++17 4-bitplane SHA-256 propagator (`sha256_4bp.cuh`), dual-mapping GPU benchmark (`gpu_trail_prop.cu`), and exhaustive CPU verifier (`verify_cpu_ref.cpp`)
-- `scripts/` — `fetch-deps.sh` (fetches pinned third-party dependencies into ignored `third_party/`)
+- `scripts/` — `fetch-deps.sh` (fetches pinned third-party dependencies into ignored `third_party/`) and `build-release.sh` (multi-CPU & multi-GPU release packager)
 - `tests/` — brute-force pair-table tests, differential word-wise tests against `tests/ww_ref/`, stub propagator tests, and `test_pairspec.py`
 - `examples/` — self-contained reduced-round SHA-256 JSON specs ready to run
 

@@ -1,4 +1,5 @@
 build/
+dist/
 third_party/
 trail-rs/target/
 gpu/verify_cpu_ref
