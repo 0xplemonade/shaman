@@ -1,61 +1,67 @@
 # shaman
 
-A clean, standalone differential-cryptanalysis SAT toolkit built around an exact, SIMD-accelerated **4-bit pair-domain ARX / bit-slice IPASIR-UP propagator** for stock **CaDiCaL 3.1.0**, shipping with full SHA-256 frontends and verifiers:
+A clean, standalone differential-cryptanalysis SAT toolkit built around an exact, SIMD-accelerated **4-bit pair-domain ARX / bit-slice IPASIR-UP propagator** for stock **CaDiCaL 3.1.0**, paired with an auto-CNF compiler (**`shamagic`**), a Rust signed-difference characteristic searcher (**`trail-rs`**), and reusable CUDA 4-bitplane GPU propagation kernels (**`gpu/`**).
 
-1. **`shaman`** (`src/` + `tools/`): Stock **CaDiCaL 3.1.0** coupled via IPASIR-UP with an exact, SIMD-accelerated **4-bit pair-domain propagator** (`pairtab`, `shaprop`, `wordwise` — generic across 32-bit ARX/bit-slice primitives with modular additions and 3-input bit-slices), plus the SHA-256 Nejati model loader & replayer, paired-lane JSON spec compiler (`tools/pairspec.py`), bijective dead-prefix pruner (`tools/prune_firststep.py`), and independent clause auditor (`tools/audit.cpp`).
-2. **`trail`** (`trail-rs/`): A fast **Rust signed-difference characteristic searcher** that reads Li–Liu–Wang / AutoSHA2Collision `.cvc` (STP) models directly, encodes `BVPLUS` cardinality sums as Bailleux–Boufkhad totalisers, searches incrementally in a single CaDiCaL instance across tightening objective bounds, checks every model against the original `.cvc`, and replays/verifies `pairspec` collision witnesses.
+> **Companion Research — SHA-2 Double-Claw Standard-IV Lift:**
+> See **[`0xplemonade/sha2-double-claw`](https://github.com/0xplemonade/sha2-double-claw)** for the machine-checked Lean 4 formalization (`9` all-width theorems, `0 sorry`) and independent FIPS-180-4 verifier of the **Double-Claw + Neutral `E[5..7]` Absorption** standard-IV lifting mechanism discovered and validated alongside `shaman`.
+
+> **Soundness & Cross-Checking Warning:**
+> SAT encoders, custom IPASIR-UP propagators, and GPU filters are complex and **we do find bugs in SAT solving from time to time**. Never rely on a single tool's `SAT` or `UNSAT` verdict for a serious result:
+> - **For every `SAT` hit:** independently replay the message pair through a standalone SHA-256 implementation (`shaman --expect=replay`, `trail check-collision`, or your own FIPS-180-4 script).
+> - **For every `UNSAT` / impossibility claim:** `shaman`'s external propagator does not emit DRAT/LRAT proofs — **always cross-check important `UNSAT` findings with unmodified stock CaDiCaL, Kissat (ideally with DRAT/LRAT proof checking), and/or Z3 (`QF_BV`)**, and audit propagator reasons with `shaman --audit=FILE` + `build/audit`.
 
 ---
 
-## 1. `shaman`: Exact Pair-Domain SHA-256 SAT Solver
+## Components
 
-`shaman` parses the variable-name comments of the Alamgir–Nejati–Bright collision encoder and reconstructs the full SHA-256 compression & message-expansion structure. Every modelled bit position across both message lanes `(x, x')` is represented as a 4-bit pair-domain mask over `{(0,0), (1,0), (0,1), (1,1)}` (the 16 generalized conditions of De Cannière and Rechberger):
+1. **`shaman` (`src/`):** Stock **CaDiCaL 3.1.0** coupled via IPASIR-UP with an exact, SIMD & L1/L2-cache-optimized **4-bit pair-domain propagator** (`pairtab`, `shaprop`, `wordwise` — generic across 32-bit ARX/bit-slice primitives with modular additions and 3-input bit-slices), shipping with the SHA-256 Nejati model builder, `c first_step <S0>` dead-prefix rewind verification, multi-threaded clause sharing, and independent clause auditor (`tools/audit.cpp`).
+2. **`shamagic` (`tools/shamagic.py` + `tools/pairspec.py` + `tools/prune_firststep.py`):** Auto-CNF workflow turning high-level JSON paired-lane specs into Nejati encoder CNFs with Sinz cardinality counters, `mod_zero` modular word relations, AutoSHA2 trail import, optional bijective dead-prefix pruning (`--first-step S0`), solver execution, and independent FIPS-180-4 replay verification.
+3. **`trail` (`trail-rs/`):** Fast **Rust signed-difference characteristic searcher** reading Li–Liu–Wang / AutoSHA2Collision `.cvc` (STP) models directly, encoding `BVPLUS` sums via Bailleux–Boufkhad totalisers, searching incrementally in one CaDiCaL instance across tightening bounds, verifying every model against the `.cvc`, and checking collisions with SIMD SHA-256.
+4. **`gpu/` (`gpu/sha256_4bp.cuh`, `gpu/gpu_trail_prop.cu`, `gpu/verify_cpu_ref.cpp`):** Reusable header-only CUDA / C++17 **4-bitplane generalized-condition propagator** implementing both **Mapping A** (1 warp = 1 state, 32-lane `__shfl_sync` Kogge–Stone carry-pair DP) and **Mapping B** (1 thread = 1 state, `LOP3.LUT` + `SHF.R` parallel LNS / cube-and-conquer & SMEM-resident schedule filtering), verified bit-exact against CPU.
 
-- **Bit-slice filtering:** `XOR3`, `Ch`, and `Maj` columns are filtered via precomputed tables (`src/pairtab.*`).
-- **Whole-addition carry DP:** Modular additions (`T`, `E`, `A`, `W`) are propagated as complete 32-bit chains with a persistent forward–backward carry-pair dynamic programme (`src/shaprop.*`).
-- **T-eliminated A/E relation:** By default (`--ae`), every active step adds the derived relation `A[i+4] + A[i] - E[i+4] - Sigma0 - Maj = 0 (mod 2^32)` eliminating `T`.
-- **Word-wise modular decisions (`--ww-decide=1..4`):** Optional decision heuristic ported from `cadical-sha256` (`src/wordwise.*`) plus dead-state pruning variants (`=3`, `=4`).
-- **Dead-prefix pruning (`c first_step <S0>`):** Semi-free-start instances with common prefix `W[0..S0-1]` and equal entry state `S_{S0}` can strip compression steps `0..S0-1` via `tools/prune_firststep.py`; `shaman` automatically rewinds steps `S0-1..0` during replay to recover and verify the shared chaining value.
-- **Built-in soundness checks:** Before solving, `shaman` verifies that the input CNF implies every relation in its internal model (`0 not implied`). Every `SAT` answer is checked against all input clauses and replayed through an independent SHA-256 implementation (`--expect=replay` exits `10` only when both pass).
+---
 
-### Build & Test (`shaman`)
+## 1. Build & Test (`shaman` + `shamagic`)
 
 ```bash
 # Fetch and build pinned CaDiCaL 3.1.0 (MIT, fetched not vendored):
 scripts/fetch-deps.sh
 
-# Optional: also fetch Nejati's collision encoder + espresso (for tools/pairspec.py)
+# Optional: also fetch Nejati's collision encoder + espresso (needed by shamagic / pairspec)
 # and/or the published SHA-256 encodings (~0.5 GB):
 WITH_ENCODER=1 scripts/fetch-deps.sh
 WITH_DATA=1 scripts/fetch-deps.sh
 
-# Build shaman, auditor, and C++ unit tests:
+# Build shaman, auditor, and run all C++ unit tests (~7.8M differential & brute-force checks):
 make -j"$(nproc)"
 make build/audit test
 ```
 
-### Quick Start (`shaman` + `pairspec` + `prune_firststep`)
+### Quick Start (`shamagic` + `shaman`)
 
 ```bash
+# Compile & solve a JSON paired-lane spec in one command (requires WITH_ENCODER=1):
+python3 tools/shamagic.py run examples/sfs20_demo.json /tmp/sfs20_out --cpu 60
+
+# Auto-build + bijectively prune dead prefix steps 0..7 + solve & verify rewind replay:
+python3 tools/shamagic.py run examples/sfs16_firststep_demo.json /tmp/fs16_out \
+  --first-step 8 --cpu 60 --seed 1 -- --ww-decide=2
+
+# Or build a pruned CNF separately:
+python3 tools/shamagic.py build examples/sfs16_firststep_demo.json /tmp/fs16.cnf --first-step 8
+build/shaman --expect=replay --ww-decide=2 --model --seed=1 /tmp/fs16.cnf
+
 # Run on a published 21-step semi-free-start encoding (requires WITH_DATA=1):
 build/shaman --seed=0 third_party/sha256-data/sfs/encodings/21-sfs.cnf
 
-# Compile and solve a JSON paired-lane spec (requires WITH_ENCODER=1):
-python3 tools/pairspec.py run examples/sfs20_demo.json /tmp/sfs20_out --cpu 60
-
-# Demonstrate bijective dead-prefix pruning (steps 0..7 stripped & rewound on replay):
-python3 tools/pairspec.py build examples/sfs16_firststep_demo.json /tmp/fs16.cnf
-python3 tools/prune_firststep.py /tmp/fs16.cnf /tmp/fs16_pruned.cnf --first-step 8
-build/shaman --expect=replay --ww-decide=2 --model --seed=1 /tmp/fs16_pruned.cnf
-
-# Run the pairspec + prune_firststep integration test suite:
+# Run the pairspec + prune_firststep integration test suite (35 checks):
 python3 tests/test_pairspec.py
 ```
 
-Key CLI options (`build/shaman --help` for the full list):
+Key `shaman` CLI options (`build/shaman --help` for the full list):
 - `--seed=N`, `--time=S`, `--cpu-time=S`, `--conflicts=N`
 - `--threads=N`, `--cores=0,1,...`, `--share=MAX_LEN` (diversified multi-threaded portfolio with clause sharing)
-- `--ww-decide=1..4` (word-wise modular-difference decision heuristic)
+- `--ww-decide=1..4` (word-wise modular-difference decision heuristic ported from `cadical-sha256`, plus dead-state pruning modes)
 - `--model`, `--expect=replay`, `--audit=FILE`, `--assume=FILE`, `--implied=FILE`
 - `--set NAME=VALUE` (pass any CaDiCaL option, e.g. `--set stabilizeonly=1`)
 
@@ -63,47 +69,61 @@ Key CLI options (`build/shaman --help` for the full list):
 
 ## 2. `trail`: Rust Signed-Difference Characteristic Searcher (`trail-rs/`)
 
-`trail` directly reads STP `.cvc` signed-difference models (such as Li–Liu–Wang, EUROCRYPT 2024 / `Peace9911/sha_2_attack` and `Zhang-SDU/AutoSHA2Collision`), encodes them into CNF with Bailleux–Boufkhad totalisers, and incrementally tightens objectives inside a single CaDiCaL 3.1.0 instance.
-
-### Build & Test (`trail`)
-
 ```bash
 cd trail-rs
-cargo build --release          # uses ../third_party/cadical by default, or set CADICAL_DIR=...
+cargo build --release          # links ../third_party/cadical by default, or set CADICAL_DIR=...
 cargo test --release
 python3 -B tests/replay_parity.py target/release/trail
+
+# Verify a pairspec collision witness independently:
+target/release/trail check-collision tests/fixtures/sfs20_pair_result.json 20 19 21
 ```
 
-### Usage (`trail`)
+See [trail-rs/README.md](trail-rs/README.md) for `.cvc` solving, incremental minimization, and neighborhood search (`--keep`/`--free`/`--differ`).
+
+---
+
+## 3. `gpu/`: CUDA 4-Bitplane Propagator (`gpu/`)
 
 ```bash
-# Solve a .cvc signed-difference model:
-trail-rs/target/release/trail solve model.cvc --out run --time 900
-
-# Incrementally minimize differing E bits across steps 8..26:
-trail-rs/target/release/trail solve model.cvc --out run --minimize-vars yd:8-26 --time 1800
-
-# Local neighborhood search around an existing characteristic:
-trail-rs/target/release/trail solve model.cvc --out run --keep trail-1.txt \
-  --free xv:16-26,xd:16-26,yv:16-26,yd:16-26 --differ --minimize-vars xd:16-26,yd:16-26 --time 600
-
-# Verify a pairspec collision result with an independent SHA-256 implementation:
-trail-rs/target/release/trail check-collision trail-rs/tests/fixtures/sfs20_pair_result.json 20 19 21
+cd gpu
+make test-cpu                  # exhaustive CPU verification of sha256_4bp.cuh (no CUDA needed)
+make ARCH=sm_80 test-gpu       # build & run CUDA kernels (set ARCH=sm_61 / sm_80 / sm_89 / sm_90 / sm_120)
 ```
 
-See [trail-rs/README.md](trail-rs/README.md) for detailed `trail` commands and scripts.
+See [gpu/README.md](gpu/README.md) for details on Mapping A (warp Kogge–Stone carry DP) and Mapping B (`LOP3.LUT` + `SHF.R` LNS / SMEM schedule cube filters).
 
 ---
 
 ## Repository Layout
 
 - `src/` — `shaman` C++17 solver (`pairtab`, `model`, `shaprop`, `wordwise`, `main`)
-- `tools/` — `pairspec.py` (JSON spec compiler & verifier), `prune_firststep.py` (dead-prefix pruner), `audit.cpp` (clause auditor), `fix_characteristic.py`
-- `trail-rs/` — Rust signed-difference characteristic searcher, SIMD SHA-256 verifier, and `pairspec` replay parity checker
+- `tools/` — `shamagic.py` (auto-CNF CLI), `pairspec.py`, `prune_firststep.py`, `audit.cpp`, `fix_characteristic.py`
+- `trail-rs/` — Rust signed-difference characteristic searcher, SIMD SHA-256 verifier, and replay parity checker
+- `gpu/` — Header-only CUDA/C++17 4-bitplane SHA-256 propagator (`sha256_4bp.cuh`), dual-mapping GPU benchmark (`gpu_trail_prop.cu`), and exhaustive CPU verifier (`verify_cpu_ref.cpp`)
 - `scripts/` — `fetch-deps.sh` (fetches pinned third-party dependencies into ignored `third_party/`)
-- `tests/` — brute-force pair-table tests, differential word-wise tests against `tests/ww_ref`, stub propagator tests, and `test_pairspec.py`
-- `examples/` — self-contained reduced-round SHA-256 specs ready to run
+- `tests/` — brute-force pair-table tests, differential word-wise tests against `tests/ww_ref/`, stub propagator tests, and `test_pairspec.py`
+- `examples/` — self-contained reduced-round SHA-256 JSON specs ready to run
 
-## License & Attributions
+---
 
-Released under the [MIT License](LICENSE). Third-party dependencies (`CaDiCaL 3.1.0`, `espresso-logic`, Nejati's collision encoder, and `sha256-data`) are fetched via `scripts/fetch-deps.sh` rather than vendored; `tests/ww_ref/` contains two unmodified MIT-licensed reference files from `cadical-sha256` (`7534d9e`) for differential unit testing.
+## Related Repositories
+
+- **[`0xplemonade/sha2-double-claw`](https://github.com/0xplemonade/sha2-double-claw)** — Machine-checked Lean 4 formalization and FIPS-180-4 verifier of the SHA-2 Double-Claw + Neutral `E[5..7]` Absorption standard-IV lift discovered alongside `shaman`.
+- **[`0xplemonade/poseidon-orchard-claw-barriers`](https://github.com/0xplemonade/poseidon-orchard-claw-barriers)** — Lean 4 formal claw impossibility proofs and empirical X-ray on Zcash Orchard Poseidon.
+
+---
+
+## Credits, Acknowledgments & Third-Party Licenses
+
+`shaman` is released under the [MIT License](LICENSE). Full copyright notices and third-party license texts are collected in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) (and [tests/ww_ref/LICENSE](tests/ww_ref/LICENSE)).
+
+Many thanks to the open-source tools and researchers whose work this toolkit builds on or takes inspiration from:
+
+- **CaDiCaL 3.1.0** (`arminbiere/cadical`, MIT License — Armin Biere, Mathias Fleury, Nils Froleyks, Katalin Fazekas, Florian Pollitt, Tobias Faller; fetched via `scripts/fetch-deps.sh`, not vendored).
+- **`cadical-sha256`** (`nahiyan/cadical-sha256`, MIT License — Nahiyan Alamgir, Saeed Nejati, Curtis Bright): inspiration for `--ww-decide`, with two unmodified MIT-licensed reference files in `tests/ww_ref/` for differential unit testing.
+- **Saeed Nejati's SHA-256 Collision Encoder** (`nahiyan/cryptanalysis`, fetched not vendored), **`espresso-logic`** (`classabbyamp/espresso-logic`, MIT License, fetched not vendored), and **`nahiyan/sha256-data`** (published 20-step semi-free-start witness fixture in `tests/data/sfs20_seed1.json`).
+- **Li, Liu & Wang** (EUROCRYPT 2024, `Peace9911/sha_2_attack`) and **Zhang et al.** (`Zhang-SDU/AutoSHA2Collision`) for the signed-difference `.cvc` models consumed by `trail-rs`.
+- **De Cannière & Rechberger** (ASIACRYPT 2006), **Mendel, Nad & Schlaeffer** (ASIACRYPT 2011 / EUROCRYPT 2013), **Bailleux & Boufkhad** (CP 2003), and **Sinz** (CP 2005) for the foundational differential-cryptanalysis and cardinality-encoding methods.
+- **NVIDIA Flare / Hyperflare** (`NVIDIA/hyperflare-inference`, `local-inference-lab/hyperflare-recipes`) for architectural inspiration around zero-Python Rust/CUDA orchestration, L2-aware buffer sizing, and GPU/CPU co-design in our GPU exploration work (no Flare code is included in this repository).
+- **`serde` & `serde_json`** (MIT / Apache-2.0, fetched via Cargo by `trail-rs`).

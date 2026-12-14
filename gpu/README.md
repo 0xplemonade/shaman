@@ -1,0 +1,34 @@
+# `gpu/` — CUDA 4-Bitplane Generalized-Condition Propagator
+
+Reusable header-only CUDA + C++17 4-bitplane generalized-condition propagation kernels extracted from our GPU SHA-256 trail-filtering experiments.
+
+## Architecture
+
+Each 32-bit word is stored across 4 bitplanes `(m00, m01, m10, m11)` encoding all 16 De Cannière–Rechberger generalized conditions across 32 bit positions simultaneously:
+
+- **`sha256_4bp.cuh`** — Header-only C++17 / CUDA implementation of exact 4-bitplane bit-slices (`XOR2`, `Ch`, `Maj` using PTX `LOP3.LUT` and `__funnelshift_r`) and exact 32-bit modular addition carry-pair propagation, usable on both CPU and GPU.
+- **`verify_cpu_ref.cpp`** — Exhaustive CPU reference verifier (`16^3 = 4,096` `XOR2`, `16^4 = 65,536` `Ch`/`Maj`, exhaustive 4-bit + 10,000 randomized 32-bit modular addition checks, plus full 20-step semi-free-start collision and generic 40-step schedule verification).
+- **`gpu_trail_prop.cu`** — Implements and benchmarks two complementary GPU mappings head-to-head, verifying GPU == CPU bit-exact parity:
+  1. **Mapping A (1 warp = 1 state, register-resident Kogge–Stone carry DP):** Exact 32-bit modular addition propagation via 5-step `__shfl_sync` Kogge–Stone prefix scan over an 8 KB constant-memory 4×4 Boolean transition LUT (`bmul4`).
+  2. **Mapping B (1 thread = 1 state, word-parallel `LOP3.LUT` + `SHF.R`):** Parallel LNS / cube-and-conquer trail filter with warp-aggregated `__ballot_sync` / `__popc` compaction (`Kernel 1A-LNS`) and shared-memory-resident 40-step message-schedule cube filter (`Kernel 1B`, `640 B/thread` in SMEM, zero global traffic inside the loop).
+
+## Build & Run
+
+> **Cross-Checking Note:** Custom GPU propagators are fast filters, not proof checkers — we occasionally uncover subtle edge-case bugs in SAT/propagation code. Always cross-check any important `SAT` survivor via independent SHA-256 replay and any critical `UNSAT` pruning claim against unmodified stock **CaDiCaL**, **Kissat**, and/or **Z3**.
+
+```bash
+cd gpu
+
+# 1. Exhaustive CPU reference check (no CUDA toolkit required):
+make test-cpu
+
+# 2. Build & run CUDA propagator (set ARCH=sm_61 / sm_80 / sm_89 / sm_90 / sm_120):
+make ARCH=sm_80 test-gpu
+
+# Optionally pass a custom signed-difference characteristic file to gpu_trail_prop:
+./gpu_trail_prop path/to/characteristic.txt
+```
+
+## Architectural Credits
+
+The GPU/CPU co-design patterns explored alongside these kernels (zero-Python runtime orchestration, L2-aware staging, and persistent GPU/CPU pipelines) were inspired in part by **NVIDIA Flare / Hyperflare** (`NVIDIA/hyperflare-inference`, `local-inference-lab/hyperflare-recipes`); no external Flare code is included in this repository.
