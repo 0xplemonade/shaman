@@ -43,9 +43,10 @@ make build/audit test
 # Compile & solve a JSON paired-lane spec in one command (requires WITH_ENCODER=1):
 python3 tools/shamagic.py run examples/sfs20_demo.json /tmp/sfs20_out --cpu 60
 
-# Auto-build + bijectively prune dead prefix steps 0..7 + solve & verify rewind replay:
+# List premade heuristic presets and run with one (e.g. ww-pruned):
+python3 tools/shamagic.py presets
 python3 tools/shamagic.py run examples/sfs16_firststep_demo.json /tmp/fs16_out \
-  --first-step 8 --cpu 60 --seed 1 -- --ww-decide=2
+  --first-step 8 --preset ww-pruned --cpu 60 --seed 1
 
 # Or build a pruned CNF separately:
 python3 tools/shamagic.py build examples/sfs16_firststep_demo.json /tmp/fs16.cnf --first-step 8
@@ -95,10 +96,23 @@ See [gpu/README.md](gpu/README.md) for details on Mapping A (warp Kogge–Stone 
 
 ---
 
+## 4. Premade Heuristics & Writing New Ones (`heuristics/`, `docs/HEURISTICS.md`)
+
+`shaman` ships with **8 ready-to-use heuristic presets** in [`heuristics/presets.json`](heuristics/presets.json) (`default`, `ww-classic`, `ww-fixed`, `ww-pruned`, `ww-msb`, `mendel-msb`, `step-desc`, `portfolio-4t`) usable via `tools/shamagic.py run ... --preset <NAME>`, plus a template zero-C++ phase-bias generator ([`heuristics/example_phase_gen.py`](heuristics/example_phase_gen.py)).
+
+See **[`docs/HEURISTICS.md`](docs/HEURISTICS.md)** for a complete guide to:
+- selecting and tuning the premade presets,
+- prototyping new heuristics in Python without recompiling (`--phases`, `--decide-phases`, `--char-profile`, `--implied`), and
+- implementing and auditing new native C++ decision heuristics inside `ShaProp::cb_decide()`.
+
+---
+
 ## Repository Layout
 
 - `src/` — `shaman` C++17 solver (`pairtab`, `model`, `shaprop`, `wordwise`, `main`)
 - `tools/` — `shamagic.py` (auto-CNF CLI), `pairspec.py`, `prune_firststep.py`, `audit.cpp`, `fix_characteristic.py`
+- `heuristics/` — premade heuristic presets (`presets.json`) and zero-C++ phase-hint generator (`example_phase_gen.py`)
+- `docs/` — [`HEURISTICS.md`](docs/HEURISTICS.md) (guide to premade & custom heuristics)
 - `trail-rs/` — Rust signed-difference characteristic searcher, SIMD SHA-256 verifier, and replay parity checker
 - `gpu/` — Header-only CUDA/C++17 4-bitplane SHA-256 propagator (`sha256_4bp.cuh`), dual-mapping GPU benchmark (`gpu_trail_prop.cu`), and exhaustive CPU verifier (`verify_cpu_ref.cpp`)
 - `scripts/` — `fetch-deps.sh` (fetches pinned third-party dependencies into ignored `third_party/`)

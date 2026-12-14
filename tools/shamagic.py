@@ -2,9 +2,10 @@
 """shamagic -- auto-CNF compiler, dead-prefix pruner, runner, and verifier for shaman.
 
 Wraps tools/pairspec.py and tools/prune_firststep.py into a single command-line workflow:
+  shamagic.py presets
   shamagic.py build   SPEC.json OUT.cnf [--first-step S0]
   shamagic.py prune   IN.cnf OUT.cnf --first-step S0 [--in-side ...] [--out-side ...]
-  shamagic.py run     SPEC.json OUT_DIR [--first-step S0] [--cpu S] [--core C] [-- SHAMAN_ARGS...]
+  shamagic.py run     SPEC.json OUT_DIR [--preset NAME] [--first-step S0] [--cpu S] [--core C] [-- SHAMAN_ARGS...]
   shamagic.py replay  SPEC.json INSTANCE.cnf MODEL.log
   shamagic.py factory SPEC.json OUT_DIR --seeds LO-HI --jobs N --cpu S [-- SHAMAN_ARGS...]
 """
@@ -24,6 +25,23 @@ sys.path.insert(0, str(TOOLS))
 
 import pairspec as ps  # noqa: E402
 import prune_firststep as pf  # noqa: E402
+
+
+PRESETS_PATH = ROOT / "heuristics/presets.json"
+
+
+def load_presets() -> dict[str, dict]:
+    if not PRESETS_PATH.exists():
+        return {}
+    return json.loads(PRESETS_PATH.read_text())
+
+
+def cmd_presets() -> int:
+    presets = load_presets()
+    for name, info in presets.items():
+        flags = " ".join(info.get("flags", [])) or "(default)"
+        print(f"  {name:14s}  {flags}\n{'':18s}{info.get('description', '')}")
+    return 0
 
 
 def cmd_build(argv: list[str]) -> int:
@@ -67,6 +85,7 @@ def cmd_run(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="shamagic run", description="Build (and optionally prune) a spec and solve with shaman")
     ap.add_argument("spec", type=Path)
     ap.add_argument("out_dir", type=Path)
+    ap.add_argument("--preset", default=None, help="Named heuristic preset from heuristics/presets.json")
     ap.add_argument("--first-step", type=int, default=0,
                     help="Optional S0 >= 1: bijectively prune dead prefix steps 0..S0-1 before solving")
     ap.add_argument("--cpu", type=int, default=300)
@@ -74,9 +93,21 @@ def cmd_run(argv: list[str]) -> int:
     ap.add_argument("--shaman", type=Path, default=ROOT / "build/shaman")
     args, unknown = ap.parse_known_args(head)
 
+    preset_flags: list[str] = []
+    if args.preset:
+        presets = load_presets()
+        if args.preset not in presets:
+            print(f"shamagic: unknown preset {args.preset!r} (available: {', '.join(presets)})", file=sys.stderr)
+            return 2
+        preset_flags = list(presets[args.preset].get("flags", []))
+
     if args.first_step <= 0:
         # Delegate directly to pairspec.py run for full standard reporting & replay
-        sys.argv = [str(TOOLS / "pairspec.py"), "run"] + argv
+        ps_args = [str(args.spec), str(args.out_dir), "--cpu", str(args.cpu), *unknown]
+        all_extra = [*preset_flags, *extra]
+        if all_extra:
+            ps_args += ["--", *all_extra]
+        sys.argv = [str(TOOLS / "pairspec.py"), "run"] + ps_args
         return ps.main()
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -98,6 +129,7 @@ def cmd_run(argv: list[str]) -> int:
         "--model",
         f"--seed={args.seed}",
         f"--cpu-time={args.cpu}",
+        *preset_flags,
         *unknown,
         *extra,
         str(cnf),
@@ -127,6 +159,8 @@ def main(argv: list[str] | None = None) -> int:
         print(__doc__.strip())
         return 0
     sub, rest = argv[0], argv[1:]
+    if sub == "presets":
+        return cmd_presets()
     if sub == "build":
         return cmd_build(rest)
     if sub == "prune":

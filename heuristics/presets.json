@@ -1,0 +1,34 @@
+{
+  "default": {
+    "description": "Exact 4-bit pair-domain propagator (--ae, forgettable reasons) with stock CaDiCaL VSIDS",
+    "flags": []
+  },
+  "ww-classic": {
+    "description": "Published cadical-sha256 word-wise modular-difference heuristic + CaDiCaL stable-only mode (strong on open 23-28 step SFS instances)",
+    "flags": ["--ww-decide=1", "--set", "stabilizeonly=1"]
+  },
+  "ww-fixed": {
+    "description": "Word-wise modular-difference heuristic with three upstream quirks fixed + stable-only mode",
+    "flags": ["--ww-decide=2", "--set", "stabilizeonly=1"]
+  },
+  "ww-pruned": {
+    "description": "Dead-state & hypothesis-pruned word-wise decisions with full-scan rearm parity + stable-only mode",
+    "flags": ["--ww-decide=4", "--ww-rearm", "--ww-prune-hyp", "--set", "stabilizeonly=1"]
+  },
+  "ww-msb": {
+    "description": "MSB-first refined word-wise decisions with dead-state pruning + stable-only mode",
+    "flags": ["--ww-decide=4", "--ww-msb-first", "--ww-rearm", "--set", "stabilizeonly=1"]
+  },
+  "mendel-msb": {
+    "description": "Mendel characteristic-first branching (XOR differences W descending, then A, then E, MSB-first)",
+    "flags": ["--decide=1", "--decide-order=0"]
+  },
+  "step-desc": {
+    "description": "Step-descending characteristic-first branching with root lookahead probing",
+    "flags": ["--decide=1", "--decide-order=2", "--probe=2", "--probe-set=diff"]
+  },
+  "portfolio-4t": {
+    "description": "4-worker multi-core portfolio with learned clause sharing (<= 8 lits) + word-wise mode 2",
+    "flags": ["--threads=4", "--share=8", "--ww-decide=2", "--set", "stabilizeonly=1"]
+  }
+}
