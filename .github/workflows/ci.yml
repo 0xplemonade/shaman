@@ -65,7 +65,8 @@ jobs:
         run: |
           cd trail-rs
           cargo test --release
-          python3 tests/replay_parity.py
+          cargo build --release
+          python3 tests/replay_parity.py target/release/trail
 
       - name: Test shamagic-rs (unit + live selftest)
         run: |
@@ -84,7 +85,7 @@ jobs:
         run: |
           python3 -m py_compile tools/*.py blake3/*.py keccak/*.py heuristics/*.py tests/test_pairspec.py
           python3 tools/shamagic.py presets
-          python3 -c 'import json; d=json.load(open("heuristics/presets.json")); assert len(d["presets"]) >= 8'
+          python3 -c 'import json; d=json.load(open("heuristics/presets.json")); assert len(d) >= 8'
 
       - name: Verify x86-64 baseline build emits 0 AVX/AVX2/AVX-512 instructions
         run: |

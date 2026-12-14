@@ -218,3 +218,39 @@ build/audit instance.cnf /tmp/reasons.dimacs
 
 - Every `SAT` hit must pass independent reference replay (`--expect=collision`, `shamagic.py replay`, `trail check-collision`, `blake3_ref.py`, or `keccak_ref.py`).
 - Every important `UNSAT` / impossibility claim must be confirmed with unmodified stock **CaDiCaL**, **Kissat** (with DRAT/`drat-trim` proof checking), and/or **Z3**.
+
+---
+
+## 10. Practical Playbook — Speeding Up Hard Searches, Mining `UNSAT`s & Divide-and-Conquer / MITM
+
+### 10.1 Exploring Flags & Matching the Searcher to Your Problem
+Every binary prints its full flag reference cleanly:
+```bash
+shaman --help
+python3 tools/shamagic.py --help
+python3 tools/crosscheck.py --help
+trail --help
+blake3/build/blake3_shaman --help
+```
+Pick the right searcher & heuristic combination rather than using default settings blindly:
+- **Open / medium-step SHA-256 SFS (`20–26` steps):** start with `--ww-decide=2 --set stabilizeonly=1` (preset `ww-fixed` — often **10×–38× faster** than plain CaDiCaL or stock word-wise mode).
+- **Sparse or dead-prefix-pruned cores:** try `--ww-decide=4 --ww-rearm --ww-prune-hyp --set stabilizeonly=1` (preset `ww-pruned`) and `--ww-msb-first` (preset `ww-msb`), or Mendel characteristic-first branching (`--decide=1 --decide-order=0`, preset `mendel-msb`).
+- **Stalled single-thread runs:** switch to a diversified multi-core portfolio pinned to physical cores (`--threads=8 --cores=0,1,2,3,4,5,6,7 --share=6`), or run a short multi-seed sweep (`shamagic.py factory ... --seeds 1-32`) — heavy-tailed SAT runtimes mean the fastest seed is frequently **10×–100× faster** than the median!
+- **Need fast in-memory sweeps / LNS without Nejati CNF overhead?** Use **`shamagic-rs`** (`--mode gc` or `--mode lns --free-active-w`) to build compact CNFs in ~6 ms in RAM and probe thousands of neighborhoods quickly.
+- **Need signed-difference characteristics first?** Run **`trail-rs`** on `.cvc` models (`65–74 s` on 39-step SHA-256) before handing the resulting characteristic to `shamagic.py` / `shaman`.
+
+### 10.2 Why Hunting `UNSAT`s (and UNSAT Cores) Dramatically Speeds Up Campaigns
+Do **not** treat `UNSAT` as wasted compute — deliberate `UNSAT` probing is one of the highest-leverage ways to accelerate collision search:
+1. **Prune dead subspaces in milliseconds:** Before burning hours searching for a concrete collision on a candidate message schedule or trail skeleton, run short time-capped `UNSAT` probes on tightened sub-windows (or fixed message words). Killing dead schedules early saves orders of magnitude of CPU time.
+2. **Extract minimal `UNSAT` cores with `--assume=FILE`:** Pass candidate bit/word conditions via `--assume=FILE`. When `shaman` returns `UNSAT`, it prints the exact failing subset of assumptions on an `f ... 0` line — telling you *which* 2–5 bits actually caused the contradiction so you know exactly which constraint to relax!
+3. **Mine forced invariants & lemmas with `--implied=FILE`:** Test hundreds of candidate 1-bit or 2-bit relations in a single warm solver call (`shaman --implied=cands.txt --implied-out=res.txt --conflicts=2000 instance.cnf`). Every clause marked `r` (root) or `i` (implied) is a **proven invariant** you can feed straight back into downstream solves via `--lemmas=FILE` or hard-pin in your JSON spec!
+4. **Always cross-check surprising `UNSAT`s:** Whenever an `UNSAT` rules out a major family, confirm it with `python3 tools/crosscheck.py instance.cnf --audit --drat` so an encoder or propagator bug never silently discards a real solution.
+
+### 10.3 Divide-and-Conquer, Meet-in-the-Middle (MITM) & Cube-and-Conquer
+Monolithic end-to-end SAT encodings blow up exponentially as rounds increase. Break hard problems into smaller, independently checkable pieces:
+- **Bijective dead-prefix pruning (`--first-step S0`):** If `W[0..S0-1]` are common across both lanes, prune steps `0..S0-1` out of the CNF (`shamagic.py build ... --first-step S0` removes ~30–50% of variables & clauses) and connect the chaining value / standard IV afterward (e.g., via single/double-claw neutral absorption or prefix MITM — see [`0xplemonade/sha2-double-claw`](https://github.com/0xplemonade/sha2-double-claw)).
+- **3-stage split (Schedule → Active Core → Entry/Exit MITM):**
+  1. Mine sparse message schedules first (`gpu/sha256_schedule_blaster` or a schedule-only `shamagic` spec),
+  2. Solve the compact active compression core (`lo..hi`) with `shaman` / `shamagic-rs`,
+  3. Match the entry prefix and quiet tail independently (free-start, semi-free-start, or MITM / claw lift on the free prefix words).
+- **GPU Cube-and-Conquer pre-filtering (`gpu/gpu_trail_prop`):** Split a hard core into $3^k$ or $2^k$ assumption cubes on high-fanout backbone bits, filter them at **2–3.8 M cubes/s** on GPU (`Mapping B` 4-bitplane propagator), discard every dead cube immediately, and dispatch only surviving cubes to parallel `shaman` workers!
