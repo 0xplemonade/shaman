@@ -46,6 +46,43 @@ typedef std::array<int, 32> WordPB;
 // bit j).  Over GF(2) they are a linear system in each computation.
 struct XorSys { int col[32]; };
 
+// Lean-4-certified derived signed-delta modular relation:
+//   sum_{k=0}^{n-1} sign_k * Delta(op[k]) == 0  (mod 2^32)
+// where sign_k = -1 if (neg >> k & 1) else +1, and Delta(w) = w_f - w_g.
+//   kind '2' (--elim-e2): 2-step E-eliminated 8-word identity (steps i and i+4)
+//   kind '7' (--comp7):   direct 7-word A identity (eliminating T and K)
+//   kind 'D' (--dual-e2): 2-step dual-E-eliminated 10-word A identity (all +-1 coeffs, steps i and i+4)
+struct DeltaRel {
+  char kind = 0;
+  int step = 0;
+  int n = 0;
+  uint16_t neg = 0;
+  int op[10][32];
+  int kword_pb[32]; // K word whose f == g must be implied by the CNF
+  int src[4];       // source real adders (verified in verify_model)
+  int nsrc = 0;
+};
+
+// Exact O(1) 6-operand derived virtual EW relation (eliminates T[i] between Eq1 & Eq2):
+//   A[i] + E[i] + Sigma1(E[i+3]) + Ch(E[i+3..i+1]) + K[i] + W[i] == E[i+4]  (mod 2^32)
+struct EwRel {
+  int step = 0;
+  int op[6][32]; // A[i], E[i], sg1[i], ch[i], K[i], W[i]
+  int z[32];     // E[i+4]
+  int src[2];    // src[0] = add_T, src[1] = add_E (verified in verify_model)
+};
+
+// Per-step structural indices for joint coupling (--joint-mc) and stride-2 chains (--gauss-stride2).
+struct StepMeta {
+  int sg0_col[32];
+  int sg1_col[32];
+  int ch_col[32];
+  int maj_col[32];
+  int s0_col[32]; // valid for step >= 16, else -1
+  int s1_col[32]; // valid for step >= 16, else -1
+  int add_T = -1, add_E = -1, add_A = -1, add_V = -1;
+};
+
 struct Model {
   int steps = 0;
   int first_step = 0;
@@ -54,6 +91,9 @@ struct Model {
   std::vector<Fn3Col> cols;
   std::vector<Adder> adders;
   std::vector<XorSys> xsys;
+  std::vector<DeltaRel> deltas;
+  std::vector<EwRel> ews;
+  std::vector<StepMeta> step_meta;
   std::vector<WordPB> A, E, W; // A, E: index 0..steps+3 (A[i+4] is the state
                                // word produced by step i), W: 0..steps-1
   std::vector<int> var_pb;     // var -> 4*pb + role, -1 when not modelled
@@ -73,7 +113,10 @@ static const uint32_t USE_ADDER = 0x80000000u;
 //   A[i+4] + A[i] - E[i+4] - Sigma0 - Maj = 0  (mod 2^32)
 // that eliminates T between E[i+4] = A[i] + T and A[i+4] = T + Sigma0 + Maj
 // (the "alternative description" used by Mendel, Nad and Schlaeffer).
-bool build_nejati_model(const Cnf &cnf, Model &m, std::string &err, bool ae_relation = false);
+// With elim_e2 / comp7 / dual_e2, adds the certified DeltaRel constraints.
+bool build_nejati_model(const Cnf &cnf, Model &m, std::string &err, bool ae_relation = false,
+                        bool elim_e2 = false, bool comp7 = false, bool ew_adder = false,
+                        bool w_elim = false, bool dual_e2 = false);
 
 // Check that the clauses of the CNF imply every constraint of the model
 // (each bit-slice relation in each computation, and d = f xor g).  This is

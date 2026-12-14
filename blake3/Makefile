@@ -28,7 +28,25 @@ $(BUILD)/wordwise.o: $(SHAMAN_SRC)/wordwise.cpp $(SHAMAN_SRC)/wordwise.hpp $(SHA
 $(BUILD)/model.o: $(SHAMAN_SRC)/model.cpp $(SHAMAN_SRC)/model.hpp $(SHAMAN_SRC)/shaprop.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(INC) -c $< -o $@
 
-$(BUILD)/blake3_shaman: blake3_shaman.cpp $(BUILD)/pairtab.o $(BUILD)/shaprop.o $(BUILD)/wordwise.o $(BUILD)/model.o $(CADICAL_A) | $(BUILD)
+$(BUILD)/ew_adder.o: $(SHAMAN_SRC)/ew_adder.cpp $(SHAMAN_SRC)/ew_adder.hpp $(SHAMAN_SRC)/pairtab.hpp | $(BUILD)
+	$(CXX) $(CXXFLAGS) $(INC) -c $< -o $@
+
+$(BUILD)/wavefront_mcao.o: $(SHAMAN_SRC)/wavefront_mcao.cpp $(SHAMAN_SRC)/wavefront_mcao.hpp $(SHAMAN_SRC)/model.hpp $(SHAMAN_SRC)/pairtab.hpp | $(BUILD)
+	$(CXX) $(CXXFLAGS) $(INC) -c $< -o $@
+
+$(BUILD)/seismic_optics.o: $(SHAMAN_SRC)/seismic_optics.cpp $(SHAMAN_SRC)/seismic_optics.hpp $(SHAMAN_SRC)/model.hpp $(SHAMAN_SRC)/pairtab.hpp | $(BUILD)
+	$(CXX) $(CXXFLAGS) $(INC) -c $< -o $@
+
+$(BUILD)/carry_knife.o: $(SHAMAN_SRC)/carry_knife.cpp $(SHAMAN_SRC)/carry_knife.hpp $(SHAMAN_SRC)/shaprop.hpp | $(BUILD)
+	$(CXX) $(CXXFLAGS) $(INC) -c $< -o $@
+
+$(BUILD)/bangbang_switch.o: $(SHAMAN_SRC)/bangbang_switch.cpp $(SHAMAN_SRC)/bangbang_switch.hpp $(SHAMAN_SRC)/shaprop.hpp | $(BUILD)
+	$(CXX) $(CXXFLAGS) $(INC) -c $< -o $@
+
+SHAMAN_OBJS := $(BUILD)/pairtab.o $(BUILD)/ew_adder.o $(BUILD)/shaprop.o $(BUILD)/wordwise.o $(BUILD)/model.o \
+               $(BUILD)/wavefront_mcao.o $(BUILD)/seismic_optics.o $(BUILD)/carry_knife.o $(BUILD)/bangbang_switch.o
+
+$(BUILD)/blake3_shaman: blake3_shaman.cpp $(SHAMAN_OBJS) $(CADICAL_A) | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(INC) $^ -o $@ -pthread
 
 $(BUILD)/blake3_diff_opt: blake3_diff_opt.cpp $(CADICAL_A) | $(BUILD)

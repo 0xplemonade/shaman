@@ -189,4 +189,181 @@ int ww_addition(const WwWord *words, int nin, unsigned plus, int mode, int idx[2
   return nopen;
 }
 
+// ---------------------------------------------------------------------------
+// --ww-v2: Upgraded exact 32-bit carry-set DP (no 10-var island cap, bit-31
+// 'x' exact mod-2^32 delta, nopen = 1..6 open words, sound hyp prefix).
+//
+// Each word contributes at most 2 variables per column (from its own bit b
+// and bit b-1), so for nw <= 6 open words:
+//   nv[b] <= 2 * nw <= 12
+//   carry c_b <= 2 * nw - 1 <= 11  (fits in 12 bits of uint32_t)
+//   total c_b + a <= 11 + 12 = 23 < 32 (zero overflow in uint32_t).
+// Constant 'u' bits are folded directly into target K (K -= w[i].u), so nk = 0.
+// ---------------------------------------------------------------------------
+
+static inline uint32_t carry_step_v2(uint32_t in, int nv, int bit) {
+  uint32_t tot = in;
+  int rem = nv;
+  for (int step = 1; rem > 0; step <<= 1) {
+    const int s = step <= rem ? step : rem;
+    tot |= tot << s;
+    rem -= s;
+  }
+  uint32_t x = (tot >> bit) & 0x55555555u;
+  x = (x | (x >> 1)) & 0x33333333u;
+  x = (x | (x >> 2)) & 0x0F0F0F0Fu;
+  x = (x | (x >> 4)) & 0x00FF00FFu;
+  return (x | (x >> 8)) & 0x0000FFFFu;
+}
+
+static inline uint32_t expand_even16(uint32_t x) {
+  x &= 0xFFFFu;
+  x = (x | (x << 8)) & 0x00FF00FFu;
+  x = (x | (x << 4)) & 0x0F0F0F0Fu;
+  x = (x | (x << 2)) & 0x33333333u;
+  return (x | (x << 1)) & 0x55555555u;
+}
+
+int ww_propagate_v2(const WwWord *w, int nw, uint32_t target, WwDerived *out, uint32_t hyp) {
+  for (int i = 0; i < nw; i++) out[i] = WwDerived{};
+  if (nw <= 0 || nw > 6) return -1;
+
+  int nv[32] = {};
+  uint32_t K = target;
+  for (int i = 0; i < nw; i++) {
+    // Lean-4 `bit31_x_exact_delta_sound`: bit 31 'x' has exact mod-2^32 diff 2^31
+    // (moves into K as +0x80000000 and creates no variable at bit 32).
+    // Constant 'u' (+2^b) moves into K as -2^b.
+    K += (w[i].q | w[i].x | w[i].n) - w[i].u;
+    for (uint32_t m = w[i].q; m; m &= m - 1) nv[__builtin_ctz(m)]++;
+    for (uint32_t m = (w[i].q | (w[i].x & 0x7FFFFFFFu)) << 1; m; m &= m - 1) nv[__builtin_ctz(m)]++;
+  }
+
+  uint32_t F[33];
+  F[0] = 1u;
+  int dead = -1;
+  for (int b = 0; b < 32; b++) {
+    F[b + 1] = carry_step_v2(F[b], nv[b], (int) ((K >> b) & 1u));
+    if (!F[b + 1]) {
+      dead = b;
+      break;
+    }
+  }
+
+  // Determine the highest column up to which backward forced-bit derivation is valid:
+  // - If the global 32-bit sum has a solution (dead < 0): derive across all 0..31.
+  // - If dead >= 0 and hyp != 0: any true solution still satisfies the equation
+  //   mod 2^lowh where lowh = ctz(hyp). If dead >= lowh > 0, F[lowh] != 0 and
+  //   backward derivation from B = F[lowh] across 0..lowh-1 is 100% sound for all
+  //   possible values of the intermediate '?' bits.
+  // - If dead >= 0 and (hyp == 0 or dead < lowh): no sound derivation.
+  int b_hi = -1;
+  uint32_t B = 0;
+  if (dead < 0) {
+    b_hi = 31;
+    B = F[32];
+  } else if (hyp) {
+    const int lowh = __builtin_ctz(hyp);
+    if (lowh > 0 && dead >= lowh) {
+      b_hi = lowh - 1;
+      B = F[lowh];
+    }
+  }
+
+  uint32_t known = 0, one = 0;
+  if (b_hi >= 0 && B) {
+    for (int b = b_hi; b >= 0; b--) {
+      const int kb = (int) ((K >> b) & 1u);
+      const uint32_t vt = expand_even16(B) << kb;
+      const int nvb = nv[b];
+      uint32_t nb = 0;
+      if (nvb == 0) {
+        nb = F[b] & vt;
+      } else {
+        bool has0 = false, has_all = false, has_mid = false;
+        for (int a = 0; a <= nvb; a++) {
+          const uint32_t r = F[b] & (vt >> a);
+          if (r) {
+            nb |= r;
+            if (a == 0) has0 = true;
+            else if (a == nvb) has_all = true;
+            else has_mid = true;
+          }
+        }
+        if (has0 && !has_all && !has_mid) known |= 1u << b;
+        else if (has_all && !has0 && !has_mid) {
+          known |= 1u << b;
+          one |= 1u << b;
+        }
+      }
+      B = nb;
+    }
+  }
+
+  // Map forced variables back to refined bit conditions:
+  // - An 'x' bit b < 31 reads its variable at column b + 1.
+  // - A '?' bit b reads v0 at column b; if v0 = 0 is forced AND (for b < 31)
+  //   v1 at column b + 1 is also forced, directly refine to 'u' or 'n', else 'x'.
+  const uint32_t kx = known >> 1, ox = one >> 1;
+  for (int i = 0; i < nw; i++) {
+    WwDerived &o = out[i];
+    const uint32_t xlo = w[i].x & 0x7FFFFFFFu;
+    const uint32_t q0 = w[i].q & known & ~one;
+    const uint32_t q_u = (q0 & 0x7FFFFFFFu) & kx & ox;
+    const uint32_t q_n = (q0 & 0x7FFFFFFFu) & kx & ~ox;
+    o.u = (xlo & kx & ox) | q_u;
+    o.n = (xlo & kx & ~ox) | q_n;
+    o.dash = w[i].q & known & one;
+    o.x = q0 & ~(q_u | q_n);
+  }
+  return dead;
+}
+
+int ww_addition_v2(const WwWord *words, int nin, unsigned plus, int idx[6], WwDerived out[6], bool *dead) {
+  if (dead) *dead = false;
+  WwWord open[6];
+  uint32_t sum = 0; // known output diff minus known input diffs (mod 2^32)
+  uint32_t hyp = 0; // columns where an intermediate input's '?' is read as '-'
+  int nopen = 0;
+  bool out_open = false;
+  for (int k = 0; k <= nin; k++) {
+    WwWord w = words[k];
+    if (k < nin && !(plus >> k & 1)) { // intermediate input: '?' is '-'
+      hyp |= w.q;
+      w.q = 0;
+    }
+    // Lean-4 `bit31_x_exact_delta_sound`: bit-31 'x' has exact delta 2^31!
+    const uint32_t open_mask = w.q | (w.x & 0x7FFFFFFFu);
+    if (open_mask) {
+      if (w.x & 0x80000000u) {
+        sum ^= 0x80000000u; // +2^31 == -2^31 mod 2^32 (sign invariant)
+        w.x &= 0x7FFFFFFFu;
+      }
+      idx[nopen] = k;
+      open[nopen] = w;
+      nopen++;
+      if (k == nin) out_open = true;
+    } else {
+      const uint32_t d = (w.u - w.n) ^ (w.x & 0x80000000u);
+      sum += (k == nin) ? d : (0u - d);
+    }
+  }
+  if (nopen == 0) {
+    if (dead && sum != 0) *dead = true;
+    return 0;
+  }
+  if (nopen > 5) return 0; // cap at nopen <= 5 as designed (also prevents noisy 6-open all-? visits)
+  int d;
+  if (out_open && nopen > 1) {
+    // sum(open inputs) + (-open output) = sum
+    std::swap(open[nopen - 1].u, open[nopen - 1].n);
+    d = ww_propagate_v2(open, nopen, sum, out, hyp);
+    std::swap(out[nopen - 1].u, out[nopen - 1].n);
+  } else {
+    d = ww_propagate_v2(open, nopen, out_open ? (0u - sum) : sum, out, hyp);
+  }
+  if (dead) *dead = d >= 0;
+  return nopen;
+}
+
 } // namespace shaman

@@ -1,7 +1,14 @@
 // shaprop.hpp -- exact SHA-256 pair-domain propagator for CaDiCaL (IPASIR-UP).
 #pragma once
+#include "bangbang_switch.hpp"
 #include "cadical.hpp"
+#include "carry_knife.hpp"
+#include "ew_adder.hpp"
 #include "model.hpp"
+#include "pincer_dir.hpp"
+#include "pincer_heuristics.hpp"
+#include "seismic_optics.hpp"
+#include "wavefront_mcao.hpp"
 #include <array>
 #include <cstdint>
 #include <string>
@@ -42,6 +49,45 @@ struct PropOptions {
   // modes 3 and 4 only: a dead sum also drops the islands that an
   // intermediate input's '?' read as '-' may have misled (wordwise.hpp, hyp)
   bool ww_prune_hyp = false;
+  // Advanced algebraic / directional / adaptive search options (all default off):
+  bool ww_v2 = false;         // upgraded wordwise engine (lift cnt>10, bit-31 'x', nopen=1..5)
+  bool joint_mc = false;      // joint (Maj+Sigma0 -> A/V) and (Ch+Sigma1 -> T) bit-column coupling
+  bool gauss_stride2 = false; // O(1) GF(2) s1 stride-2 & cross-step s0 chain propagation
+  // Pincer-MITM directional cb_decide / word-wise ordering (--dir=...)
+  PincerDir dir = PincerDir::DEFAULT;
+  int first_step = -1; // -1: auto-detect active differential window start
+  int last_step = -1;  // -1: auto-detect active differential window end
+  int cut_lo = -1;     // -1: auto-detect open cavity lower shoulder
+  int cut_hi = -1;     // -1: auto-detect open cavity upper shoulder
+  int dir_guide = 0;
+  int dir_depth = 12;
+  bool dir_seam_first = true;
+  // Analytical <1ms Fourier-Null (w=1,4) Spectral_Prior SAT-Hunter (--spectral-sat)
+  bool spectral_sat = false;
+  double spectral_thresh = 0.04;
+  // High & Low Pincer bit/round heuristics (all default off)
+  int pincer_bits = 0;                               // --pincer-bits=K (0=off, 1..15)
+  PincerBitMode pincer_mode = PincerBitMode::SOFT;   // --pincer-mode=hard|soft
+  float pincer_boost = 4.0f;                         // --pincer-boost=F (soft boost multiplier, e.g. 4x/16x)
+  int pincer_topk = 64;                              // --pincer-topk=N (soft candidate cap; 0=all)
+  int pincer_max_confl = -1;                         // --pincer-max-confl=C (-1=auto: 0 for hard, 64 for soft/round)
+  bool pincer_mrv = true;                            // --pincer-mrv / --no-pincer-mrv
+  PolarPhaseMode polar_phase = PolarPhaseMode::OFF;  // --polar-phase=off|bimodal|all1|all0|ch_sever
+  PolarWordScope polar_scope = PolarWordScope::AE;   // --polar-words=ae|e|aew
+  int polar_release_confl = 0;                       // --polar-release-confl=C (0=persistent, >0=unphase after C confl)
+  bool pincer_round = false;                         // --pincer-round (Outward-In Round Pincer)
+  bool pincer_round_vals = false;                    // --pincer-round-vals (include outer-anchor f vals in round pincer)
+  bool pincer_combo = false;                         // --pincer-combo (Combined Multi-Directional Pincer)
+  bool pincer_any() const {
+    return pincer_bits > 0 || polar_phase != PolarPhaseMode::OFF || pincer_round || pincer_combo;
+  }
+  // Adaptive search & carry-chain modules (ALL default OFF):
+  //   - Exact O(1) EW virtual adder (--ew-adder via Model::ews) + STA/LTA+ETAS restart (--seismic-etas-restart=1)
+  SeismicOptions seismic;
+  //   - Polarized Bang-Bang (--bangbang=cycle|stagnation|bimodal) + Carry-Knife (--carry-knife=5) + MCAO (--wavefront-mcao)
+  WavefrontOptions wf;
+  CarryKnifeConfig ck;
+  SwitchOptions sw;
   // --char-profile: at every conflict, count how much of the open state
   // characteristic is fixed (CharProfile).  It reads the trail and CaDiCaL's
   // conflict counter and returns nothing to the solver: the search is the
@@ -141,7 +187,34 @@ struct PropStats {
   uint64_t gauss_runs = 0, gauss_implied = 0, gauss_confl = 0, gauss_col_implied = 0;
   uint64_t ww_calls = 0, ww_visits = 0, ww_derived = 0, ww_decisions = 0, ticks_ww = 0;
   uint64_t ww_dead = 0; // modes 3 and 4: visits whose sum the scan proved dead
+  uint64_t delta_evals = 0, props_delta = 0, confl_delta = 0;
+  uint64_t props_elim_e2 = 0, confl_elim_e2 = 0, props_comp7 = 0, confl_comp7 = 0;
+  uint64_t props_dual_e2 = 0, confl_dual_e2 = 0, props_w_elim = 0, confl_w_elim = 0;
+  uint64_t joint_evals = 0, joint_checks = 0, props_joint = 0, confl_joint = 0;
+  uint64_t s2_runs = 0, s2_implied = 0, s2_confl = 0;
   uint64_t imported = 0, import_skipped = 0; // clauses taken from `import`, and those left out
+  // Directional & spectral telemetry
+  uint64_t dir_decisions = 0;
+  uint64_t spectral_evals = 0, spectral_phases = 0, ticks_spectral = 0;
+  // Pincer telemetry
+  uint64_t pincer_decisions = 0;
+  uint64_t pincer_polar_low_dec = 0;
+  uint64_t pincer_polar_high_dec = 0;
+  uint64_t pincer_middle_dec = 0;
+  uint64_t pincer_round_outer_dec = 0;
+  uint64_t pincer_round_mid_dec = 0;
+  uint64_t polar_phase_vars = 0;
+  uint64_t polar_phase_zeros = 0;
+  uint64_t polar_phase_ones = 0;
+  uint64_t polar_phase_ch_severs = 0;
+  uint64_t polar_phase_released = 0;
+  uint64_t ticks_pincer = 0;
+  // Adaptive / coupled-adder telemetry
+  uint64_t ew_evals = 0, props_ew = 0, confl_ew = 0;
+  SeismicStats seismic;
+  WavefrontStats wf;
+  CarryKnifeStats ck;
+  SwitchStats sw;
 };
 
 class ShaProp : public CaDiCaL::ExternalPropagator {
@@ -156,6 +229,33 @@ public:
   int cb_decide() override;
   // Initial decision phase of variable v (+v true, -v false); default false.
   void set_decide_phase(int lit);
+  // Record a static daemon initial S->phase(lit) (e.g. S->phase(-pb.d)) so on_new_cube()
+  // restores it instead of wiping it with solver->unphase() (permanent M1/M2 fix!).
+  void record_static_phase(int lit);
+  // Daemon mode hook: reset ALL per-cube v2.3 & v2.5 state before a new CubeJob.
+  void on_new_cube(int first_step, int last_step, int cut_lo, int cut_hi);
+  void seismic_on_learn(const std::vector<int> &lits);
+  void seismic_dump_diagnostics() const { seismic_eng.dump_diagnostics(stats.seismic); }
+  void attach_switch_tracer(SwitchTracerHandle *h) { bind_switch_tracer(h, &sw_eng, &stats.sw); }
+  bool ck_state_is_clean() const {
+    for (float h : ck.prim_heat) if (h != 0.0f) return false;
+    for (uint8_t u : ck.prim_in_hot) if (u != 0) return false;
+    return ck.hot_pool.empty() && ck.last_confl_pbs.empty() && ck.bt_count == 0
+           && ck.decisions_since_bt == 0 && ck.heat_inc == 1.0f
+           && !ck.root_trail_captured && ck.root_trail_sz == 0 && dphase == static_dphase;
+  }
+  bool fusion_state_is_clean() const {
+    if (dphase != static_dphase) return false;
+    if (opt.seismic.active() && !seismic_eng.is_clean()) return false;
+    if (need_wf && !wf_eng.is_clean()) return false;
+    if (need_ck && !ck_state_is_clean()) return false;
+    if (opt.sw.mode != SW_NONE && !sw_eng.is_clean()) return false;
+    return true;
+  }
+  int resolved_first_step() const { return eff_first; }
+  int resolved_last_step() const { return eff_last; }
+  int resolved_cut_lo() const { return eff_cut_lo; }
+  int resolved_cut_hi() const { return eff_cut_hi; }
   int cb_propagate() override;
   int cb_add_reason_clause_lit(int propagated_lit) override;
   // Clauses of `import` go to the solver one at a time, at decision level 0
@@ -175,8 +275,12 @@ public:
   const CharProfile &char_profile();
 
 private:
-  enum { RD_NONE = 0, RD_FN3 = 1, RD_ADD = 2, RD_STORED = 3, RD_GAUSS = 4 };
+  enum { RD_NONE = 0, RD_FN3 = 1, RD_ADD = 2, RD_STORED = 3, RD_GAUSS = 4,
+         RD_DELTA = 5, RD_JOINT = 6, RD_STRIDE2 = 7, RD_EW = 8 };
   // RD_GAUSS: id = XOR system, col = role, aux = the equations summed
+  // RD_DELTA: id = DeltaRel index, lo..hi = window, col = hint column
+  // RD_JOINT: id = JointGroup index, col = bit j (0..31)
+  // RD_STRIDE2: id = Stride2Chain index, col = role, aux = edge bitmask summed
   struct Desc { uint8_t type = RD_NONE, lo = 0, hi = 0, col = 0; uint32_t id = 0, aux = 0; };
   struct Pending { int lit; Desc d; };
   struct Cand { int var; uint32_t stamp; uint8_t role; uint8_t slot; bool keep; };
@@ -196,6 +300,19 @@ private:
   std::vector<int> dcand;     // decision candidates in order
   size_t dnext = 0;           // all candidates before this index are assigned
   std::vector<int8_t> dphase; // decision phase per variable (+1 / -1)
+  std::vector<int8_t> static_dphase;        // initial dphase snapshot (M1/M2 invariant)
+  std::vector<int8_t> static_forced_phase;  // initial S->phase() snapshot (-1/0/+1, M1/M2 invariant)
+  void restore_var_phase(int v);
+
+  // shaman_v2.5 fusion engines
+  bool need_wf = false;
+  bool need_ck = false;
+  SeismicOpticsEngine seismic_eng;
+  std::vector<uint32_t> lbd_seen;
+  uint32_t lbd_epoch = 0;
+  WavefrontEngine wf_eng;
+  CarryKnifeState ck;
+  BangBangSwitchEngine sw_eng;
 
   // Split compact use lists (built from M.use in ctor): bit-slice uses and adder uses separate.
   // Packed 16-bit entries cut use-list memory footprint in half for L1/L2 residency.
@@ -241,6 +358,104 @@ private:
   uint32_t addq_sz = 0;
   std::vector<uint8_t> add_inq;
 
+  // Certified derived signed-delta relations (--elim-e2 / --dual-e2 / --comp7 / --w-elim)
+  struct alignas(64) FastDelta {
+    struct Col { uint32_t op[10]; };
+    Col col[32];
+    uint16_t neg = 0;
+    uint8_t n = 0;
+    char kind = 0;
+  };
+  struct alignas(64) DeltaState {
+    uint64_t F[33], A[33], S[32];
+    uint64_t lastF[32], lastA1[32];
+  };
+  std::vector<FastDelta> fdeltas;
+  std::vector<ChainDirty> ddirty;
+  std::vector<DeltaState> dstate;
+  std::vector<uint32_t> pb_delta_begin;
+  std::vector<uint32_t> pb_delta; // (delta_id << 5) | col
+  std::vector<uint32_t> deltaq_buf;
+  uint32_t deltaq_sz = 0;
+  std::vector<uint8_t> delta_inq;
+  void mark_delta(uint32_t d, int j);
+  void delta_touch(int pb, bool queue);
+  bool run_deltas();
+  int update_delta(uint32_t d);
+  void emit_delta_operands(uint32_t d, const FastDelta &fd, int j, uint64_t need_S);
+  void check_delta(uint32_t d);
+  void conflict_delta(uint32_t d, int lo, int hi);
+  void explain_delta(uint32_t d, int lo, int hi, int target, int hint_col, std::vector<int> &true_lits);
+
+  // Exact O(1) 6-operand derived virtual EW adders (--ew-adder)
+  struct alignas(64) FastEw {
+    struct Col { uint32_t op[6]; uint32_t z; };
+    Col col[32];
+  };
+  struct alignas(64) EwState {
+    uint64_t F[33], A[33], P[32];
+    uint64_t lastF[32], lastA1[32];
+    Mask lastZ[32];
+  };
+  std::vector<FastEw> fews;
+  std::vector<ChainDirty> ewdirty;
+  std::vector<EwState> ewstate;
+  std::vector<uint32_t> pb_ew_begin;
+  std::vector<uint32_t> pb_ew; // (ew_id << 5) | col
+  std::vector<uint32_t> ewq_buf;
+  uint32_t ewq_sz = 0;
+  std::vector<uint8_t> ew_inq;
+  void mark_ew(uint32_t e, int j);
+  void ew_touch(int pb, bool queue);
+  bool run_ews();
+  int update_ew(uint32_t e);
+  void emit_ew_operands(uint32_t e, const FastEw &fe, int j, uint64_t need_P, Mask nz);
+  void check_ew(uint32_t e);
+  void conflict_ew(uint32_t e, int lo, int hi);
+  void explain_ew(uint32_t e, int lo, int hi, int target, int hint_col, std::vector<int> &true_lits);
+
+  // Lean-4 joint (Maj+Sigma0 -> A/V) and (Ch+Sigma1 -> T) coupling (--joint-mc)
+  struct JointGroup {
+    uint32_t adder_id = 0;
+    uint8_t op_sg = 0, op_nl = 0; // operand slots in adder_id
+    uint8_t is_ch = 0;            // 0 = Maj+Sigma0, 1 = Ch+Sigma1
+    int step = 0;
+    uint32_t pb[32];              // shared input bit a3[j] or e3[j]
+    uint32_t col_nl[32];          // Fn3Col index of Maj[j] or Ch[j]
+    uint32_t col_sg[32][3];       // Fn3Col indices of the 3 Sigma columns reading pb[j]
+    uint8_t adder_col[32][4];     // [0]=j (nl), [1..3]=sg column indices in adder_id
+  };
+  std::vector<JointGroup> jgroups;
+  std::vector<uint32_t> pb_joint_begin, pb_joint; // pb -> JointGroup indices
+  std::vector<uint32_t> jointq_buf;
+  uint32_t jointq_sz = 0;
+  std::vector<uint8_t> joint_inq;
+  std::vector<Mask> jmask;        // scratch for explain_joint
+  std::vector<int> jpb_idx;       // scratch for explain_joint (-1 when unused)
+  void joint_init();
+  void joint_touch(int pb);
+  bool run_joint_mc();
+  void conflict_joint(uint32_t gid, int j);
+  void explain_joint(uint32_t gid, int j, int target, std::vector<int> &true_lits);
+
+  // Lean-4 O(1) GF(2) s1 stride-2 & cross-step s0 linear cancellation equations (--gauss-stride2):
+  // Exact 4..7-var XOR parity equations derived by XOR-cancelling 2..5 Fn3Col equations
+  // from s1[i] top-10 stride-2 chains and cross-step s0[i+13] (missed by local run_fn3 and single-system --gauss!).
+  struct Stride2Eq {
+    uint8_t n = 0; // 4..7 pair bits whose XOR is 0 in f, g, and d
+    int pb[8];
+  };
+  std::vector<Stride2Eq> s2eqs;
+  std::vector<uint32_t> pb_s2_begin, pb_s2; // pb -> Stride2Eq indices
+  std::vector<uint32_t> s2q_buf;
+  uint32_t s2q_sz = 0;
+  std::vector<uint8_t> s2_inq;
+  void stride2_init();
+  void stride2_touch(int pb);
+  bool run_stride2();
+  void conflict_stride2(uint32_t eid);
+  void explain_stride2(uint32_t eid, int target, std::vector<int> &true_lits);
+
   struct LSys { int npb; int pb[64]; uint64_t eq[32]; };
   std::vector<LSys> lsys;
   std::vector<uint32_t> pbsys_begin, pbsys; // pair bit -> XOR systems
@@ -261,12 +476,12 @@ private:
   // target was propagated, and the literals behind every mask.
   struct Scratch {
     AdderMasks am;
-    int var[32][8][3];
-    uint32_t st[32][8][3];
-    Mask base_m[32][8];      // base mask, pre-intersected with forbidden (at tslot) and pre-reversed (if neg)
-    Mask rmask[32][8][3];    // ROLE_MASK[r][val > 0], pre-reversed (if neg)
-    uint8_t keep[32][8];     // 3-bit kept-literal mask per cell
-    uint8_t cnt[32][8];
+    int var[32][10][3];
+    uint32_t st[32][10][3];
+    Mask base_m[32][10];      // base mask, pre-intersected with forbidden (at tslot) and pre-reversed (if neg)
+    Mask rmask[32][10][3];    // ROLE_MASK[r][val > 0], pre-reversed (if neg)
+    uint8_t keep[32][10];     // 3-bit kept-literal mask per cell
+    uint8_t cnt[32][10];
   };
   Scratch ex;
   std::vector<int> explain_tl; // reusable buffer for explain_* / conflict_* (avoids heap allocs)
@@ -309,18 +524,90 @@ private:
   // us).  An unmarked addition then yields nothing, and the decision is that
   // of a scan of all additions in order.
   struct WwBits { uint32_t k[3] = {0, 0, 0}, v[3] = {0, 0, 0}; };
-  struct WwAdd { int nin; unsigned plus; int word[6]; }; // operand order of the original, output last
+  struct WwAdd { int nin; unsigned plus; int word[6]; int step = 0; char kind = 0; }; // operand order of the original, output last
   std::vector<WwBits> wwbits;            // per word
   std::vector<std::array<int, 32>> wwpb; // per word: its pair bits
   std::vector<int> ww_of_pb;             // pair bit -> word << 5 | bit, or -1
   std::vector<uint32_t> wwm_begin, wwm;  // pair bit -> additions it marks (CSR)
   std::vector<WwAdd> wwadd;
   std::vector<uint64_t> ww_marked;       // bit set over wwadd
+  std::vector<uint64_t> ww_bridge_mask;  // bit set over wwadd in [eff_cut_lo..eff_cut_hi]
   void ww_init();
+  void ww_rebuild_order();
   void ww_mark_change(int pb, int role, int8_t s);
   void ww_assign(int pb, int role, int8_t s);
   int ww_decide();
-  int ww_visit(uint32_t q);
+  int ww_decide_entropy();
+  int ww_decide_vertical_lsb();
+  int ww_visit(uint32_t q, bool polar_only_pass = false);
+  int ww_visit_min_bit(uint32_t q, int &best_bit);
+
+  // shaman v2.1 unified heuristics: bridge-window auto-detection + Pincer-MITM + WeightCraft + Spectral_Prior
+  bool bounds_ready = false;
+  bool dir_built = false;
+  int cube_first_override = -1, cube_last_override = -1, cube_cut_lo_override = -1, cube_cut_hi_override = -1;
+  int eff_first = 0, eff_last = 0, eff_cut_lo = 0, eff_cut_hi = 0;
+  int last_dir_first = -1, last_dir_last = -1, last_dir_cut_lo = -1, last_dir_cut_hi = -1;
+  std::vector<int> step_order;
+  std::vector<int> step_rank;
+  std::vector<int> dir_dcand;
+  size_t dir_dnext = 0;
+  std::vector<int> seam_cands;
+  std::vector<std::vector<int>> step_dcands;
+  std::vector<int8_t> pb_ae_step;    // pair bit -> SHA-256 step (0..R-1) for A/E words, or -1
+  std::vector<int32_t> step_ent_mb;  // incremental per-step 4BP entropy in millibits (ENTROPY_PINCER)
+  void detect_bridge_bounds();
+  void dir_init_once();
+  int dir_pick_entropy_var();
+  int dir_pick_guide_var();
+
+  bool spectral_ready = false;
+  std::vector<int> spectral_phased_vars;
+  void spectral_init_once();
+
+  // shaman_pincer: High & Low, NEVER in the Middle state
+  struct PincerCand {
+    int pbid;
+    int d;
+    int f;
+    int16_t step;
+    uint8_t bit;
+    uint8_t reg;         // 0=A, 1=E, 2=W
+    uint8_t round_tier;  // 0=outer head/tail, 1=shoulder, 2=congested middle, 3=inactive
+    uint8_t is_polar;    // 1 if bit < K || bit >= 32-K
+    uint8_t is_val_only; // 1 if d was already fixed at root
+    float score;
+  };
+  bool pincer_ready = false;
+  bool pincer_active = false;
+  int64_t pincer_confl0 = 0;
+  RoundPincerZones pincer_zones;
+  std::vector<int> pincer_round_rank;
+  std::vector<PincerCand> pincer_cands;
+  size_t pincer_polar_count = 0;
+  size_t pincer_outer_count = 0;
+  size_t pincer_dnext = 0;
+
+  bool polar_phase_ready = false;
+  bool polar_phase_active = false;
+  int64_t polar_confl0 = 0;
+  std::vector<int> polar_phased_vars;
+
+  void polar_phase_init_once();
+  void polar_phase_maybe_release();
+  void pincer_init_once();
+  int pincer_decide();
+
+  // Lab C CDACK Carry-Knife hooks (defined in carry_knife.cpp)
+  void ck_init();
+  void ck_reset();
+  void ck_backproject_pb(int pb, float weight, bool record_recent);
+  void ck_on_reason(const Desc &d, const std::vector<int> &clause_lits);
+  void ck_on_conflict_adder(uint32_t a, int lo, int hi);
+  void ck_on_conflict_delta(uint32_t d, int lo, int hi);
+  void ck_on_backtrack(size_t old_level, size_t new_level, int popped_dec_var);
+  CarryKnifeProbeRes ck_probe_lit(int pb, int role, bool pos, bool fl_only) const;
+  int ck_decide();
 
   // --char-profile (opt.char_profile; see CharProfile).  Read-only: nothing
   // here is seen by the solver or by the rest of the propagator.

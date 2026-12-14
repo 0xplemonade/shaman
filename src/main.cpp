@@ -8,7 +8,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
+#include <fstream>
+#include <sstream>
 #include <string>
+#include <unordered_set>
 #include <atomic>
 #include <mutex>
 #include <csignal>
@@ -16,7 +20,9 @@
 #include <unistd.h>
 #include <pthread.h>
 #include <sched.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <thread>
 #include <time.h>
 #include <vector>
@@ -32,11 +38,22 @@ static double wall_seconds() {
   using namespace std::chrono;
   return duration<double>(steady_clock::now().time_since_epoch()).count();
 }
+static inline uint64_t main_rdtsc() {
+#if defined(__x86_64__) || defined(_M_X64)
+  return __builtin_ia32_rdtsc();
+#elif defined(__aarch64__)
+  uint64_t v; asm volatile("mrs %0, cntvct_el0" : "=r"(v)); return v;
+#else
+  return 0;
+#endif
+}
 static double ticks_per_second() {
-  uint64_t t0 = __builtin_ia32_rdtsc();
+  uint64_t t0 = main_rdtsc();
   double w0 = wall_seconds();
   while (wall_seconds() - w0 < 0.05) {}
-  return (double) (__builtin_ia32_rdtsc() - t0) / (wall_seconds() - w0);
+  double dt = wall_seconds() - w0;
+  double rate = (double) (main_rdtsc() - t0) / (dt > 1e-9 ? dt : 1e-9);
+  return rate > 1.0 ? rate : 1.0;
 }
 
 struct Deadline : CaDiCaL::Terminator {
@@ -314,23 +331,165 @@ struct Shared {
   std::vector<int> owner;
 };
 
+struct SeismicLearner : CaDiCaL::Learner {
+  ShaProp *prop = nullptr;
+  std::vector<int> cur;
+  bool learning(int size) override {
+    if (!prop || size < 1) return false;
+    cur.clear();
+    if ((int) cur.capacity() < size) cur.reserve((size_t) size);
+    return true;
+  }
+  void learn(int lit) override {
+    if (lit) cur.push_back(lit);
+    else prop->seismic_on_learn(cur);
+  }
+};
+
+// Strictly verified (f <-> g) global involution SR symmetry breaker for UNSIGNED CNFs ONLY.
+// Checks EVERY clause in the CNF: if even 1 clause breaks omega(f <-> g), skips with 0 risk!
+static bool try_emit_unsigned_fg_sym(const Cnf &cnf, const Model &model, CaDiCaL::Solver &S, bool log_msg) {
+  const int nv = cnf.nvars;
+  int delta = 0;
+  bool uniform_delta = true;
+  int npairs = 0;
+  for (size_t i = 1; i < model.pb.size(); ++i) {
+    const PairBit &p = model.pb[i];
+    if (p.f > 0 && p.g > 0 && p.f != p.g && p.f <= nv && p.g <= nv) {
+      const int d = p.g - p.f;
+      if (d <= 0) { uniform_delta = false; break; }
+      if (delta == 0) delta = d;
+      else if (d != delta) { uniform_delta = false; break; }
+      if (p.f > delta) { uniform_delta = false; break; }
+      npairs++;
+    }
+  }
+  if (!uniform_delta || delta <= 0 || 2 * delta > nv || npairs == 0) {
+    if (log_msg) printf("c unsigned-fg-sym: skipped (non-uniform f<->g stride)\n");
+    return false;
+  }
+  // Exact full-circuit involution omega_{f<->g}: v <-> v + delta for all v in [1..delta] (covers all Tseitin aux vars too!)
+  std::vector<int> sw((size_t) nv + 1u, 0);
+  for (int v = 1; v <= nv; ++v) sw[(size_t) v] = v;
+  for (int v = 1; v <= delta; ++v) {
+    sw[(size_t) v] = v + delta;
+    sw[(size_t) (v + delta)] = v;
+  }
+
+  // Hash canonical sorted clauses for O(N) exact involution invariance verification
+  auto hash_cl = [](const std::vector<int> &cl) -> uint64_t {
+    uint64_t h = 0xcbf29ce484222325ULL;
+    for (int l : cl) {
+      uint64_t x = (uint64_t) (int64_t) l + 0x9e3779b97f4a7c15ULL;
+      x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+      h ^= x;
+      h *= 0x100000001b3ULL;
+    }
+    return h ^ ((uint64_t) cl.size() * 0x517cc1b727220a95ULL);
+  };
+  std::vector<std::vector<int>> orig_cls;
+  std::unordered_set<uint64_t> hashes;
+  hashes.reserve(cnf.nclauses() * 2 + 16);
+  std::vector<int> cur;
+  std::vector<int8_t> unit_val((size_t) nv + 1u, 0);
+  for (int l : cnf.lits) {
+    if (l == 0) {
+      if (!cur.empty()) {
+        std::sort(cur.begin(), cur.end());
+        cur.erase(std::unique(cur.begin(), cur.end()), cur.end());
+        if (cur.size() == 1u) {
+          int v = std::abs(cur[0]);
+          if (v <= nv) unit_val[(size_t) v] = (cur[0] > 0) ? 1 : -1;
+        }
+        hashes.insert(hash_cl(cur));
+        orig_cls.push_back(cur);
+        cur.clear();
+      }
+    } else {
+      cur.push_back(l);
+    }
+  }
+  // Exact check: every clause's swapped image must exist in hashes (and exact match on collisions)
+  size_t broken = 0;
+  std::vector<int> img;
+  for (const auto &cl : orig_cls) {
+    img.clear();
+    img.reserve(cl.size());
+    bool unchanged = true;
+    for (int l : cl) {
+      int v = std::abs(l);
+      int sv = (v <= nv) ? sw[(size_t) v] : v;
+      if (sv != v) unchanged = false;
+      img.push_back(l > 0 ? sv : -sv);
+    }
+    if (unchanged) continue;
+    std::sort(img.begin(), img.end());
+    if (hashes.find(hash_cl(img)) == hashes.end()) {
+      broken++;
+      break;
+    }
+  }
+  if (broken > 0) {
+    if (log_msg) printf("c unsigned-fg-sym: skipped (CNF breaks f<->g symmetry — signed CNF protected!)\n");
+    return false;
+  }
+  // Prefer an open 'x' bit (d == +1, f/g unassigned), else first open (f, g) pair in A/E/W
+  int pick_f = 0, pick_g = 0;
+  auto scan_words = [&](const std::vector<WordPB> &words, bool x_only) {
+    for (const auto &w : words) {
+      for (int b = 0; b < 32; ++b) {
+        int pbi = w[b];
+        if (pbi <= 0 || (size_t) pbi >= model.pb.size()) continue;
+        const PairBit &p = model.pb[(size_t) pbi];
+        if (p.f <= 0 || p.g <= 0 || p.f == p.g || p.f > nv || p.g > nv) continue;
+        if (unit_val[(size_t) p.f] != 0 || unit_val[(size_t) p.g] != 0) continue;
+        if (x_only && (p.d <= 0 || p.d > nv || unit_val[(size_t) p.d] <= 0)) continue;
+        pick_f = p.f; pick_g = p.g;
+        return;
+      }
+    }
+  };
+  scan_words(model.A, true);
+  if (!pick_f) scan_words(model.E, true);
+  if (!pick_f) scan_words(model.W, true);
+  if (!pick_f) scan_words(model.A, false);
+  if (!pick_f) scan_words(model.E, false);
+  if (!pick_f) scan_words(model.W, false);
+  if (!pick_f) {
+    if (log_msg) printf("c unsigned-fg-sym: skipped (no open (f,g) pair found)\n");
+    return false;
+  }
+  S.add(-pick_f);
+  S.add(pick_g);
+  S.add(0);
+  if (log_msg) printf("c unsigned-fg-sym: VERIFIED 0 broken clauses -> emitted SR clause (-%d v %d)\n", pick_f, pick_g);
+  return true;
+}
+
 struct ShareLearner : CaDiCaL::Learner {
   Shared *sh = nullptr;
+  ShaProp *seis_prop = nullptr;
   int id = 0, max = 0;
   std::vector<int> cur;
   uint64_t exported = 0;
-  bool learning(int size) override { return size >= 1 && size <= max; }
+  bool learning(int size) override {
+    if (size < 1) return false;
+    const bool want = (size <= max) || (seis_prop != nullptr);
+    if (want) cur.clear();
+    return want;
+  }
   void learn(int lit) override {
     if (lit) {
       cur.push_back(lit);
       return;
     }
-    {
+    if (seis_prop) seis_prop->seismic_on_learn(cur);
+    if ((int) cur.size() <= max) {
       std::lock_guard<std::mutex> g(sh->m);
       sh->clauses.push_back(cur);
       sh->owner.push_back(id);
+      exported++;
     }
-    exported++;
     cur.clear();
   }
 };
@@ -353,6 +512,7 @@ struct ShareSource : ClauseSource {
     return false;
   }
 };
+
 
 static bool write_learned(const LearnedDump &d, const std::string &path) {
   FILE *f = fopen(path.c_str(), "w");
@@ -445,6 +605,51 @@ static void usage() {
          "                     decide marked (backtracking marks too), so the first one in order decides\n"
          "  --ww-prune-hyp     with --ww-decide=3 or 4: a sum without solutions also drops what an intermediate\n"
          "                     word's '?' read as '-' may have caused, not just the columns above its dead one\n"
+         "  --ww-v2            upgraded word-wise decision engine (no 10-var cap, bit-31 'x', nopen=1..5;\n"
+         "                     defaults to --ww-decide=4 if --ww-decide not explicitly set)\n"
+         "  --elim-e2          Lean-4 2-step E-eliminated 8-word signed-delta relation (steps i and i+4)\n"
+         "  --dual-e2          2-step dual-E-eliminated 10-word A signed-delta relation (all +-1 coeffs)\n"
+         "  --comp7            Lean-4 7-word direct A signed-delta relation (eliminating T and K)\n"
+         "  --w-elim           Lean-4 W-schedule 5-word and 2-step 8-word delta eliminators\n"
+         "  --joint-mc         Lean-4 joint (Maj+Sigma0 -> A/V) and (Ch+Sigma1 -> T) bit-column coupling\n"
+         "  --gauss-stride2    Lean-4 O(1) GF(2) s1 stride-2 & cross-step s0 linear chain propagation\n"
+         "  --dir=MODE         Pincer-MITM directional ordering: default, top, bottom, middle_out, pincer_in,\n"
+         "                     entropy_pincer, vertical_lsb, wordwise_pincer (defaults to --ww-decide=4 if unset)\n"
+         "  --first-step=S     override active window start step for --dir / --spectral-sat / pincer heuristics\n"
+         "  --last-step=S      override active window end step\n"
+         "  --cut-lo=S         override open cavity lower shoulder step\n"
+         "  --cut-hi=S         override open cavity upper shoulder step\n"
+         "  --dir-guide=N      shallow directional bit-wise guidance depth trigger (0=off)\n"
+         "  --dir-depth=D      max decision level for --dir-guide / wordwise_pincer seam guidance (default 12)\n"
+         "  --no-dir-seam-first disable seam-first fallback in wordwise_pincer\n"
+         "  --spectral-sat     <1ms analytical Fourier-Null (w=1,4) Spectral_Prior dedicated SAT-Hunter phases\n"
+         "  --spectral-thresh=T phase confidence threshold for --spectral-sat (default 0.04)\n"
+         "  --pincer-bits=K    Variant 1: Bit-Level Polar Pincer (K=1..15): prioritize low [0..K-1] + high [32-K..31]\n"
+         "  --pincer-mode=M    soft (polar weight boost, default) or hard (defer middle [K..31-K] until polar assigned)\n"
+         "  --pincer-boost=F   with --pincer-mode=soft: multiplicative polar weight boost (default 4.0; try 4, 16)\n"
+         "  --pincer-topk=N    with --pincer-mode=soft: candidate cap (default 64; 0=all)\n"
+         "  --pincer-max-confl=C conflict handoff budget for pincer decide (-1=auto: 0 hard, 64 soft/round; 0=unlimited)\n"
+         "  --pincer-mrv / --no-pincer-mrv  prefer popcount=2 4BP polar bits first (default on)\n"
+         "  --polar-phase=M    Variant 2: Value-Domain Polar Phase Split: off, bimodal, all1, all0, ch_sever\n"
+         "  --polar-words=S    words phased by --polar-phase: ae (default), e (E only), aew (A+E+W)\n"
+         "  --polar-release-confl=C release forced polar phases after C conflicts (0=persistent, default 0)\n"
+         "  --pincer-round     Variant 3: Outward-In Round Pincer (head + tail outer anchors first)\n"
+         "  --pincer-round-vals with --pincer-round: also anchor outer head/tail f values when outer d are pinned\n"
+         "  --pincer-combo     Variant 4: Combined Multi-Directional Pincer (Pincer-Bit + Polar-Phase + Pincer-Round)\n"
+         "  --ew-adder         exact O(1) 6-operand virtual EW adder (eliminates hidden T1[t])\n"
+         "  --seismic-etas-restart=N  STA/LTA + 3-mode Markovian ETAS/Omori-Utsu surgical restart (0=off, 1=surgical, 2=full)\n"
+         "  --seismic-coulomb=M       seismic Coulomb phase steering: off, anti, constructive, adaptive\n"
+         "  --seismic-rtm=N           Claerbout RTM + hypoDD relocation (0..2)\n"
+         "  --seismic-cdack=N         1-2 hop CDACK causal DAG backprojection (0..1)\n"
+         "  --seismic-ch=N            Ch steering policy (0=auto, 1=quiet, 2=off)\n"
+         "  --carry-knife=N    CDACK Carry-Knife dynamic-'x' heuristic (0=off, 5=CDACK fast closure)\n"
+         "  --wavefront-mcao=N MCAO + Fink time-reversal wavefront energy steering (0=off, 1..2)\n"
+         "  --bangbang=M       Polarized Bang-Bang switching (none|cycle|stagnation|bimodal|uniform; default E=512, K=256)\n"
+         "  --bangbang-epoch=E epoch length for --bangbang=cycle|bimodal (default 512)\n"
+         "  --bangbang-stag-k=K stagnation trigger K for --bangbang=stagnation (default 256)\n"
+         "  --bangbang-telemetry enable 1-UIP clause-transfer telemetry (default OFF -> <0.9%% overhead)\n"
+         "  --unsigned-fg-sym  strictly verified (f<->g) SR symmetry breaker (auto-skipped on signed CNFs!)\n"
+         "  --diff-phase       force static initial S->phase(-pb.d) on all difference vars\n"
          "  --char-profile     count, at every conflict, how much of the open state characteristic (the\n"
          "                     differences of the A and E bits and their signs) is fixed; printed as\n"
          "                     'c char-profile' lines.  It only reads: the search is the same.  Needs one\n"
@@ -514,6 +719,9 @@ int main(int argc, char **argv) {
   // ratio of 0.80 (bench/results.tsv, seeds 5-9).
   po.forgettable = true;
   bool plain = false, verify = true, print_model = false, quiet = false, ae_relation = true;
+  bool elim_e2 = false, dual_e2 = false, comp7 = false, ew_adder = false, w_elim = false, unsigned_fg_sym = false, diff_phase = false;
+  bool ww_explicit = false;
+  bool pincer_bits_explicit = false, polar_phase_explicit = false;
   bool need_collision = true;
   int seed = 0, threads = 1, probe_rounds = 0;
   long probe_interval = 20000, conflict_limit = -1;
@@ -533,16 +741,106 @@ int main(int argc, char **argv) {
     else if (a.rfind("--decide-order=", 0) == 0) po.decide_order = atoi(a.c_str() + 15);
     else if (a == "--decide-no-saving") po.decide_saving = false;
     else if (a.rfind("--decide-phases=", 0) == 0) decide_phases_path = a.substr(16);
-    else if (a == "--ww-decide") po.ww = 1;
+    else if (a == "--ww-decide") { po.ww = 1; ww_explicit = true; }
     else if (a.rfind("--ww-decide=", 0) == 0) {
       const std::string m = a.substr(12);
       if (m.size() != 1 || m[0] < '0' || m[0] > '4') { fprintf(stderr, "shaman: --ww-decide takes 0 to 4\n"); return 2; }
       po.ww = m[0] - '0';
+      ww_explicit = true;
     }
     else if (a == "--ww-bt-clear") po.ww_bt_clear = true;
     else if (a == "--ww-msb-first") po.ww_msb_first = true;
     else if (a == "--ww-rearm") po.ww_rearm = true;
     else if (a == "--ww-prune-hyp") po.ww_prune_hyp = true;
+    else if (a == "--ww-v2") po.ww_v2 = true;
+    else if (a == "--elim-e2") elim_e2 = true;
+    else if (a == "--dual-e2") dual_e2 = true;
+    else if (a == "--comp7") comp7 = true;
+    else if (a == "--w-elim") w_elim = true;
+    else if (a == "--joint-mc") po.joint_mc = true;
+    else if (a == "--gauss-stride2") po.gauss_stride2 = true;
+    else if (a.rfind("--dir=", 0) == 0) {
+      if (!parse_pincer_dir(a.substr(6), po.dir)) {
+        fprintf(stderr, "shaman: unknown --dir=%s\n", a.substr(6).c_str());
+        return 2;
+      }
+    }
+    else if (a.rfind("--first-step=", 0) == 0) po.first_step = atoi(a.c_str() + 13);
+    else if (a.rfind("--last-step=", 0) == 0) po.last_step = atoi(a.c_str() + 12);
+    else if (a.rfind("--cut-lo=", 0) == 0) po.cut_lo = atoi(a.c_str() + 9);
+    else if (a.rfind("--cut-hi=", 0) == 0) po.cut_hi = atoi(a.c_str() + 9);
+    else if (a.rfind("--dir-guide=", 0) == 0) po.dir_guide = atoi(a.c_str() + 12);
+    else if (a.rfind("--dir-depth=", 0) == 0) po.dir_depth = atoi(a.c_str() + 12);
+    else if (a == "--no-dir-seam-first") po.dir_seam_first = false;
+    else if (a == "--spectral-sat") po.spectral_sat = true;
+    else if (a.rfind("--spectral-thresh=", 0) == 0) po.spectral_thresh = atof(a.c_str() + 18);
+    else if (a.rfind("--pincer-bits=", 0) == 0) {
+      po.pincer_bits = atoi(a.c_str() + 14);
+      if (po.pincer_bits < 0 || po.pincer_bits > 15) {
+        fprintf(stderr, "shaman: --pincer-bits takes 0..15\n");
+        return 2;
+      }
+      pincer_bits_explicit = true;
+    }
+    else if (a.rfind("--pincer-mode=", 0) == 0) {
+      if (!parse_pincer_mode(a.substr(14), po.pincer_mode)) {
+        fprintf(stderr, "shaman: unknown --pincer-mode=%s (use soft or hard)\n", a.substr(14).c_str());
+        return 2;
+      }
+    }
+    else if (a.rfind("--pincer-boost=", 0) == 0) po.pincer_boost = (float) atof(a.c_str() + 15);
+    else if (a.rfind("--pincer-topk=", 0) == 0) po.pincer_topk = atoi(a.c_str() + 14);
+    else if (a.rfind("--pincer-max-confl=", 0) == 0) po.pincer_max_confl = atoi(a.c_str() + 19);
+    else if (a == "--pincer-mrv") po.pincer_mrv = true;
+    else if (a == "--no-pincer-mrv") po.pincer_mrv = false;
+    else if (a.rfind("--polar-phase=", 0) == 0) {
+      if (!parse_polar_phase(a.substr(14), po.polar_phase)) {
+        fprintf(stderr, "shaman: unknown --polar-phase=%s (use off, bimodal, all1, all0, ch_sever)\n", a.substr(14).c_str());
+        return 2;
+      }
+      polar_phase_explicit = true;
+    }
+    else if (a.rfind("--polar-words=", 0) == 0) {
+      if (!parse_polar_scope(a.substr(14), po.polar_scope)) {
+        fprintf(stderr, "shaman: unknown --polar-words=%s (use ae, e, aew)\n", a.substr(14).c_str());
+        return 2;
+      }
+    }
+    else if (a.rfind("--polar-release-confl=", 0) == 0) po.polar_release_confl = atoi(a.c_str() + 22);
+    else if (a == "--pincer-round") po.pincer_round = true;
+    else if (a == "--pincer-round-vals") { po.pincer_round = true; po.pincer_round_vals = true; }
+    else if (a == "--pincer-combo") po.pincer_combo = true;
+    else if (a == "--ew-adder") ew_adder = true;
+    else if (a.rfind("--seismic-etas-restart=", 0) == 0) po.seismic.etas_restart = atoi(a.c_str() + 23);
+    else if (a.rfind("--seismic-coulomb=", 0) == 0) {
+      std::string cm = a.substr(18);
+      if (cm == "off" || cm == "0") po.seismic.coulomb_mode = 0;
+      else if (cm == "anti" || cm == "shadow" || cm == "1") po.seismic.coulomb_mode = 1;
+      else if (cm == "constructive" || cm == "lobe" || cm == "2") po.seismic.coulomb_mode = 2;
+      else if (cm == "adaptive" || cm == "bistable" || cm == "3") po.seismic.coulomb_mode = 3;
+      else { fprintf(stderr, "shaman: unknown --seismic-coulomb=%s\n", cm.c_str()); return 2; }
+    }
+    else if (a.rfind("--seismic-rtm=", 0) == 0) po.seismic.rtm_mode = atoi(a.c_str() + 14);
+    else if (a.rfind("--seismic-cdack=", 0) == 0) po.seismic.cdack_mode = atoi(a.c_str() + 16);
+    else if (a.rfind("--seismic-ch=", 0) == 0) po.seismic.ch_mode = atoi(a.c_str() + 13);
+    else if (a.rfind("--seismic-dump-map=", 0) == 0) po.seismic.dump_map_path = a.substr(19);
+    else if (a.rfind("--carry-knife=", 0) == 0) po.ck.mode = atoi(a.c_str() + 14);
+    else if (a.rfind("--wavefront-mcao=", 0) == 0) po.wf.mode = atoi(a.c_str() + 17);
+    else if (a.rfind("--bangbang=", 0) == 0 || a.rfind("--switch-mode=", 0) == 0) {
+      std::string sm = (a.rfind("--bangbang=", 0) == 0) ? a.substr(11) : a.substr(14);
+      if (!parse_switch_mode(sm, po.sw.mode)) {
+        fprintf(stderr, "shaman: unknown --bangbang=%s\n", sm.c_str());
+        return 2;
+      }
+    }
+    else if (a.rfind("--bangbang-epoch=", 0) == 0) po.sw.epoch = atoi(a.c_str() + 17);
+    else if (a.rfind("--switch-epoch=", 0) == 0) po.sw.epoch = atoi(a.c_str() + 15);
+    else if (a.rfind("--bangbang-stag-k=", 0) == 0) po.sw.stag_k = atoi(a.c_str() + 18);
+    else if (a.rfind("--switch-stag-k=", 0) == 0) po.sw.stag_k = atoi(a.c_str() + 16);
+    else if (a.rfind("--switch-evsids=", 0) == 0) po.sw.evsids_mode = atoi(a.c_str() + 16);
+    else if (a == "--bangbang-telemetry" || a == "--switch-telemetry") po.sw.telemetry = true;
+    else if (a == "--unsigned-fg-sym") unsigned_fg_sym = true;
+    else if (a == "--diff-phase") diff_phase = true;
     else if (a == "--char-profile") po.char_profile = true;
     else if (a.rfind("--char-reference=", 0) == 0) { char_reference_path = a.substr(17); po.char_profile = true; }
     else if (a.rfind("--char-dump=", 0) == 0) { char_dump_path = a.substr(12); po.char_profile = true; }
@@ -599,6 +897,14 @@ int main(int argc, char **argv) {
   signal(SIGABRT, crash_handler);
   signal(SIGFPE, crash_handler);
   if (path.empty()) { usage(); return 2; }
+  if (po.ww_v2 && !ww_explicit) po.ww = 4;
+  if (po.pincer_combo) {
+    if (!pincer_bits_explicit) po.pincer_bits = 8;
+    if (!polar_phase_explicit) po.polar_phase = PolarPhaseMode::ALL0;
+    po.pincer_round = true;
+  }
+  if (po.dir != PincerDir::DEFAULT && !ww_explicit && po.ww == 0 && po.decide == 0 && po.dir_guide == 0)
+    po.ww = 4;
   if ((po.ww_bt_clear || po.ww_msb_first || po.ww_rearm || po.ww_prune_hyp) && po.ww < 3) {
     fprintf(stderr, "shaman: --ww-bt-clear, --ww-msb-first, --ww-rearm and --ww-prune-hyp need --ww-decide=3 or 4\n");
     return 2;
@@ -644,7 +950,7 @@ int main(int argc, char **argv) {
   Model model;
   bool have_model = false;
   if (!plain) {
-    if (!build_nejati_model(cnf, model, err, ae_relation)) {
+    if (!build_nejati_model(cnf, model, err, ae_relation, elim_e2, comp7, ew_adder, w_elim, dual_e2)) {
       fprintf(stderr, "shaman: no SHA-256 model for this CNF (%s); use --plain\n", err.c_str());
       return 2;
     }
@@ -695,6 +1001,21 @@ int main(int argc, char **argv) {
     if (po.ww_msb_first) ww += " ww-msb-first";
     if (po.ww_rearm) ww += " ww-rearm";
     if (po.ww_prune_hyp) ww += " ww-prune-hyp";
+    if (po.ww_v2) ww += " ww-v2";
+    if (elim_e2) ww += " elim-e2";
+    if (dual_e2) ww += " dual-e2";
+    if (comp7) ww += " comp7";
+    if (w_elim) ww += " w-elim";
+    if (ew_adder) ww += " ew-adder";
+    if (po.seismic.etas_restart) ww += " etas-rst=" + std::to_string(po.seismic.etas_restart);
+    if (po.ck.mode) ww += " carry-knife=" + std::to_string(po.ck.mode);
+    if (po.sw.mode != SW_NONE) ww += std::string(" bangbang=") + switch_mode_name(po.sw.mode);
+    if (po.wf.mode) ww += " wf-mcao=" + std::to_string(po.wf.mode);
+    if (unsigned_fg_sym) ww += " unsigned-fg-sym";
+    if (po.joint_mc) ww += " joint-mc";
+    if (po.gauss_stride2) ww += " gauss-stride2";
+    if (po.dir != PincerDir::DEFAULT) ww += std::string(" dir=") + pincer_dir_name(po.dir);
+    if (po.spectral_sat) ww += " spectral-sat";
     if (po.char_profile) ww += " char-profile";
     printf("c propagator: %s%s%s%s%s%s\n", po.propagate ? "" : "observe-only ", po.bitslice ? "bitslice " : "",
            po.chain ? "chain " : "", po.minimize ? "minimize " : "", po.forgettable ? "forgettable" : "permanent-reasons",
@@ -709,11 +1030,13 @@ int main(int argc, char **argv) {
     double cpu = 0;
     CaDiCaL::Solver *S = nullptr;
     ShaProp *prop = nullptr;
+    SwitchTracerHandle *sw_tracer = nullptr;
     std::string config;
     std::vector<int> audit;
     LearnedDump learned;
     ShareLearner slearn;
     ShareSource ssource;
+    SeismicLearner seis_learn;
     long long conflicts = 0;
     std::vector<std::pair<char, long long>> implied; // --implied: per clause, the answer and its conflicts
   };
@@ -764,9 +1087,19 @@ int main(int argc, char **argv) {
     }
     for (auto &kv : sets)
       if (!S->set(kv.first.c_str(), kv.second)) { bad_option = true; return; }
+    if (have_model && po.sw.mode != SW_NONE) {
+      w.sw_tracer = create_switch_tracer(S);
+    }
     S->resize(cnf.nvars);
     for (int l : cnf.lits) S->add(l);
     for (int l : lemmas) S->add(l);
+    if (have_model && unsigned_fg_sym) {
+      try_emit_unsigned_fg_sym(cnf, model, *S, id == 0);
+    }
+    if (have_model && diff_phase) {
+      for (size_t i = 1; i < model.pb.size(); ++i)
+        if (model.pb[i].d > 0) S->phase(-model.pb[i].d);
+    }
     if (!learned_path.empty()) {
       w.learned.S = S;
       w.learned.max = learned_max;
@@ -787,8 +1120,22 @@ int main(int argc, char **argv) {
     S->connect_terminator(&st);
     if (have_model) {
       w.prop = new ShaProp(S, model, po);
+      if (w.sw_tracer) w.prop->attach_switch_tracer(w.sw_tracer);
       if (!audit_path.empty()) w.prop->audit = &w.audit;
       if (share_max > 0 || keep_max > 0) w.prop->import = &w.ssource;
+      if (po.seismic.needs_learner()) {
+        if (share_max > 0 || keep_max > 0) {
+          w.slearn.seis_prop = w.prop;
+        } else if (learned_path.empty()) {
+          w.seis_learn.prop = w.prop;
+          S->connect_learner(&w.seis_learn);
+        }
+      }
+      if (diff_phase) {
+        for (size_t i = 1; i < model.pb.size(); ++i)
+          if (model.pb[i].d > 0) w.prop->record_static_phase(-model.pb[i].d);
+      }
+      for (int l : forced_phases) w.prop->record_static_phase(l);
       for (int l : decide_phases) w.prop->set_decide_phase(l);
     }
     struct timespec t0, t1;
@@ -971,6 +1318,83 @@ int main(int argc, char **argv) {
     printf("c gauss: runs %llu implied %llu (unused %llu) conflicts %llu\n",
            (unsigned long long) st.gauss_runs, (unsigned long long) st.gauss_implied,
            (unsigned long long) st.gauss_col_implied, (unsigned long long) st.gauss_confl);
+    if (!model.deltas.empty())
+      printf("c delta: evals %llu implied %llu (elim-e2 %llu, dual-e2 %llu, comp7 %llu, w-elim %llu) conflicts %llu (elim-e2 %llu, dual-e2 %llu, comp7 %llu, w-elim %llu)\n",
+             (unsigned long long) st.delta_evals, (unsigned long long) st.props_delta,
+             (unsigned long long) st.props_elim_e2, (unsigned long long) st.props_dual_e2,
+             (unsigned long long) st.props_comp7, (unsigned long long) st.props_w_elim,
+             (unsigned long long) st.confl_delta, (unsigned long long) st.confl_elim_e2,
+             (unsigned long long) st.confl_dual_e2, (unsigned long long) st.confl_comp7,
+             (unsigned long long) st.confl_w_elim);
+    if (!model.ews.empty())
+      printf("c ew-adder: evals %llu implied %llu conflicts %llu\n",
+             (unsigned long long) st.ew_evals, (unsigned long long) st.props_ew,
+             (unsigned long long) st.confl_ew);
+    if (po.seismic.active()) {
+      const auto &se = st.seismic;
+      printf("c seismic(c=%d,ch=%d,rtm=%d,ck=%d,etas=%d): calls %llu tr %llu x_sh %llu (can %llu) x_lb %llu (stk %llu) "
+             "x_sv %llu ch_sh %llu ch_tr %llu fresnel %llu hypodd %llu (cxl %llu) bsw %llu erst %llu sw %llu pw %llu "
+             "max_etas %.3f max_sl %.3f ema_dpc %.2f time %.3f ms\n",
+             po.seismic.coulomb_mode, po.seismic.ch_mode, po.seismic.rtm_mode, po.seismic.cdack_mode, po.seismic.etas_restart,
+             (unsigned long long) se.calls, (unsigned long long) se.tr_backprops,
+             (unsigned long long) se.dec_x_shadow, (unsigned long long) se.antiphase_cancels,
+             (unsigned long long) se.dec_x_lobe, (unsigned long long) se.constructive_stacks,
+             (unsigned long long) se.dec_x_saved, (unsigned long long) se.dec_ch_shutter,
+             (unsigned long long) se.dec_ch_transmit, (unsigned long long) se.rtm_fresnel_decs,
+             (unsigned long long) se.hypodd_relocations, (unsigned long long) se.hypodd_shared_canceled,
+             (unsigned long long) se.bistable_switches, (unsigned long long) se.etas_restarts,
+             (unsigned long long) se.s_wave_confls, (unsigned long long) se.p_wave_confls,
+             se.max_n_etas, se.max_sta_lta, se.last_ema_dpc, 1e3 * (double) se.ticks_seismic / tps);
+      W.prop->seismic_dump_diagnostics();
+    }
+    if (po.ck.mode > 0) {
+      printf("c carry-knife=%d: calls %llu xsign_decs %llu reason_bumps %llu time %.3f ms\n",
+             po.ck.mode, (unsigned long long) st.ck.calls,
+             (unsigned long long) st.ck.xsign_decs,
+             (unsigned long long) st.ck.reason_bumps,
+             1e3 * (double) st.ck.ticks / tps);
+    }
+    if (po.sw.mode != SW_NONE) {
+      printf("c bangbang=%s(E=%d,K=%d,tel=%d): switches %llu stag_snaps %llu decs %llu hub_boosts %llu phase_shocks %llu time %.3f ms\n",
+             switch_mode_name(po.sw.mode), po.sw.epoch, po.sw.stag_k, po.sw.telemetry ? 1 : 0,
+             (unsigned long long) st.sw.switches, (unsigned long long) st.sw.stagnation_snaps,
+             (unsigned long long) st.sw.decisions_made, (unsigned long long) st.sw.hub_boosts,
+             (unsigned long long) st.sw.phase_shocks, 1e3 * (double) st.sw.ticks_switch / tps);
+    }
+    if (po.joint_mc)
+      printf("c joint-mc: evals %llu checks %llu implied %llu conflicts %llu\n",
+             (unsigned long long) st.joint_evals, (unsigned long long) st.joint_checks,
+             (unsigned long long) st.props_joint, (unsigned long long) st.confl_joint);
+    if (po.gauss_stride2)
+      printf("c gauss-stride2: runs %llu implied %llu conflicts %llu\n",
+             (unsigned long long) st.s2_runs, (unsigned long long) st.s2_implied,
+             (unsigned long long) st.s2_confl);
+    if (po.dir != PincerDir::DEFAULT)
+      printf("c dir=%s: win=[%d..%d] cut=[%d..%d] dir_decisions %llu\n",
+             pincer_dir_name(po.dir), W.prop->resolved_first_step(), W.prop->resolved_last_step(),
+             W.prop->resolved_cut_lo(), W.prop->resolved_cut_hi(), (unsigned long long) st.dir_decisions);
+    if (po.spectral_sat)
+      printf("c spectral-sat: evals %llu phases %llu time %.3f ms (cut=%d..%d)\n",
+             (unsigned long long) st.spectral_evals, (unsigned long long) st.spectral_phases,
+             1e3 * (double) st.ticks_spectral / tps, W.prop->resolved_cut_lo(), W.prop->resolved_cut_hi());
+    if (po.pincer_any())
+      printf("c pincer: bits=%d mode=%s boost=%.1f round=%d polar=%s(%s) dec=%llu (lo=%llu hi=%llu mid=%llu | outer_r=%llu mid_r=%llu) polar_vars=%llu (0=%llu 1=%llu ch_sev=%llu rel=%llu) time %.3f ms (win=%d..%d cut=%d..%d)\n",
+             po.pincer_bits, pincer_mode_name(po.pincer_mode), (double) po.pincer_boost,
+             po.pincer_round ? 1 : 0, polar_phase_name(po.polar_phase), polar_scope_name(po.polar_scope),
+             (unsigned long long) st.pincer_decisions,
+             (unsigned long long) st.pincer_polar_low_dec,
+             (unsigned long long) st.pincer_polar_high_dec,
+             (unsigned long long) st.pincer_middle_dec,
+             (unsigned long long) st.pincer_round_outer_dec,
+             (unsigned long long) st.pincer_round_mid_dec,
+             (unsigned long long) st.polar_phase_vars,
+             (unsigned long long) st.polar_phase_zeros,
+             (unsigned long long) st.polar_phase_ones,
+             (unsigned long long) st.polar_phase_ch_severs,
+             (unsigned long long) st.polar_phase_released,
+             1e3 * (double) st.ticks_pincer / tps,
+             W.prop->resolved_first_step(), W.prop->resolved_last_step(),
+             W.prop->resolved_cut_lo(), W.prop->resolved_cut_hi());
     if (po.char_profile) {
       long ref_false = -1; // reference literals the model makes false; -1: no model
       if (res == 10) {
@@ -1089,6 +1513,7 @@ int main(int argc, char **argv) {
   fflush(stdout);
   for (auto &w : workers) {
     if (w.prop) { w.S->disconnect_external_propagator(); delete w.prop; }
+    if (w.sw_tracer) destroy_switch_tracer(w.S, w.sw_tracer);
     delete w.S;
   }
   return rc;

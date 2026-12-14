@@ -37,6 +37,15 @@ public:
   virtual bool terminate() = 0;
 };
 
+struct Tracer {
+  virtual ~Tracer() {}
+};
+
+struct InternalTracer : public Tracer {
+  virtual void add_derived_clause(uint64_t, bool, const std::vector<int> &, const std::vector<uint64_t> &) {}
+  virtual void conclude_unsat(int, const std::vector<uint64_t> &) {}
+};
+
 class Solver {
 public:
   void connect_external_propagator(ExternalPropagator *) {}
@@ -44,11 +53,15 @@ public:
   void add_observed_var(int) {}
   void connect_terminator(Terminator *) {}
   void disconnect_terminator() {}
+  void connect_proof_tracer(InternalTracer *, bool, bool = false) {}
+  bool disconnect_proof_tracer(Tracer *) { return true; }
+  void force_backtrack(int) {}
   bool set(const char *, int) { return true; }
   bool limit(const char *, int) { return true; }
   void resize(int) {}
   void add(int) {}
   void phase(int) {}
+  void unphase(int) {}
   void assume(int) {}
   int solve() { return 0; }
   int propagate() { return 0; }

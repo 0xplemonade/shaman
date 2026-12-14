@@ -24,6 +24,12 @@ python3 tools/shamagic.py run examples/sfs16_firststep_demo.json /tmp/out \
 | `mendel-msb` | `--decide=1 --decide-order=0` | Fixing XOR-difference characteristic (`W` descending, then `A`, then `E`) before value bits |
 | `step-desc` | `--decide=1 --decide-order=2 --probe=2 --probe-set=diff` | Backward-constrained collision tails with root & periodic lookahead probing |
 | `portfolio-4t` | `--threads=4 --share=8 --ww-decide=2 --set stabilizeonly=1` | Multi-core search running 4 workers with the same `--ww-decide=2` policy on distinct seeds (`SEED..SEED+3`) and level-0 sharing of short learned clauses (`<= 8` literals); omit `--share` to enable mixed per-worker policies |
+| `ww-v2` | `--ww-v2 --w-elim --elim-e2 --comp7 --ew-adder --gauss-stride2 --set stabilizeonly=1` | Upgraded word-wise engine (exact 32-bit carry-set DP, no 10-var cap, bit-31 `x`, up to 6 open words) + full algebraic delta propagation |
+| `hybrid-middleout` | `--w-elim --elim-e2 --dual-e2 --comp7 --ew-adder --joint-mc --gauss-stride2 --dir=middle_out --bangbang=cycle --bangbang-epoch=512` | Full algebraic/coupled-adder propagation + middle-out cavity steering + Polarized Bang-Bang epoch switching |
+| `carry-knife` | `--w-elim --elim-e2 --comp7 --ew-adder --gauss-stride2 --carry-knife=5` | CDACK Carry-Knife dynamic-`x` surgical propagator for rapid carry-chain closure |
+| `wavefront-energy` | `--w-elim --elim-e2 --comp7 --ew-adder --wavefront-mcao=1` | MCAO + Fink time-reversed wavefront energy steering |
+| `seismic-etas` | `--w-elim --elim-e2 --comp7 --ew-adder --seismic-etas-restart=1 --seismic-rtm=1 --seismic-coulomb=adaptive` | STA/LTA + ETAS surgical restarts with Claerbout RTM / hypoDD energy relocation |
+| `pincer-combo` | `--w-elim --elim-e2 --comp7 --ew-adder --pincer-combo --spectral-sat` | Multi-directional Pincer (polar bits + polar phase + outward-in rounds) + analytical Fourier-null (`w=1,4`) phase hints |
 
 ---
 
@@ -32,7 +38,7 @@ python3 tools/shamagic.py run examples/sfs16_firststep_demo.json /tmp/out \
 Before writing C++, you can prototype most search heuristics directly from Python or JSON:
 
 1. **Add a custom preset to `heuristics/presets.json`:**
-   Combine any `shaman` decision flag (`--ww-decide=1..4`, `--decide=1..2`, `--decide-order=0..2`, `--probe=R`, `--keep=K`, `--share=K`) with any CaDiCaL option (`--set stabilizeonly=1`, `--set phase=0`, `--set rephase=0`, `--set restartint=N`, `--set congruence=1`).
+   Combine any `shaman` decision/propagator flag (`--ww-decide=1..4`, `--ww-v2`, `--w-elim`, `--elim-e2`, `--dual-e2`, `--comp7`, `--ew-adder`, `--joint-mc`, `--gauss-stride2`, `--dir=*`, `--first-step=N`, `--bangbang=*`, `--carry-knife=N`, `--wavefront-mcao=N`, `--seismic-*`, `--pincer-*`, `--spectral-sat`, `--decide=1..2`, `--probe=R`, `--keep=K`, `--share=K`) with any CaDiCaL option (`--set stabilizeonly=1`, `--set phase=0`, `--set rephase=0`, `--set restartint=N`, `--set congruence=1`).
 2. **Generate custom phase-bias files (`--phases=FILE` / `--decide-phases=FILE`):**
    See [`heuristics/example_phase_gen.py`](../heuristics/example_phase_gen.py) for a working template that reads the CNF's `c <name> <var>` comments and biases specific registers/steps toward sparse (`0`) or active (`1`) XOR differences:
    - `--phases=FILE` sets CaDiCaL's fallback VSIDS polarity hints (it does **not** override signed literals chosen by `--ww-decide`).

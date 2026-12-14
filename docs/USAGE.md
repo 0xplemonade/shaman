@@ -18,6 +18,7 @@ For installation, native `-march=native` / PGO / LLVM BOLT builds, and CPU/GPU a
 | Find SHA-3 / Keccak-$f[1600]$ differential or Period-32 internal-diff trails | `keccak_shaman`, `keccak_intdiff_shaman` | `keccak/build/` |
 | GPU 4-bitplane trail filtering or `R=16..64` SHA-256 schedule mining | `gpu_trail_prop`, `sha256_schedule_blaster` | `gpu/` |
 | Cross-check `SAT`/`UNSAT` against stock CaDiCaL, Kissat (+ DRAT), Z3 & `audit` | `crosscheck.py` | `tools/crosscheck.py` |
+| Exact integer FIPS-180-4 4BP cavity energy scorer (JAX + pure-Python verifier) | `sha256_exact_energy.py` | `tools/sha256_exact_energy.py` |
 
 ### Exit Codes (`shaman`, `blake3_shaman`, `keccak_shaman`)
 - **`10`** — `s SATISFIABLE` (note: in bash scripts with `set -e`, handle exit code `10` explicitly, e.g., `shaman ... || test $? -eq 10`).
@@ -55,7 +56,7 @@ shamagic-rs --mode selftest
 `tools/shamagic.py` requires Nejati's encoder + `espresso` (`WITH_ENCODER=1 scripts/fetch-deps.sh`):
 
 ```bash
-# List the 8 built-in heuristic presets:
+# List the 14 built-in heuristic presets:
 python3 tools/shamagic.py presets
 
 # Build + solve the 20-step demo spec:
@@ -102,13 +103,28 @@ python3 tools/shamagic.py replay examples/sfs16_firststep_demo.json /tmp/fs16_ou
 |---|---|---|
 | `--ww-decide=2` | Fixed word-wise modular-difference decision heuristic | Best default for open 20–26 step & SFS collision searches |
 | `--ww-decide=4 --ww-msb-first` | Dead-state pruning + MSB-first refinement | Strong on sparse/high-step characteristics |
+| `--ww-v2` | Upgraded word-wise engine (exact 32-bit carry-set DP, no 10-var cap, bit-31 `x`, up to 6 open words) | Deep/wide open differential cavities where legacy 10-var islands stall |
+| `--w-elim --elim-e2 --dual-e2 --comp7 --ew-adder` | Lean-4-certified W-schedule eliminators, 2-step E/dual-E eliminators, 7-word direct A delta & 6-term virtual EW adder | Tighter propagation & shorter reason clauses on multi-step bridges |
+| `--joint-mc --gauss-stride2` | Joint `(Maj+Σ0)/(Ch+Σ1)` bit-column coupling & O(1) GF(2) `s1` stride-2 / `s0` chain propagation | Coupled schedule + state windows (`R >= 24`) |
+| `--dir=middle_out --first-step=N` | Directional branching (`top`, `bottom`, `middle_out`, `pincer_in`, `entropy_pincer`, `vertical_lsb`, `wordwise_pincer`) + window/cavity bounds (`--last-step`, `--cut-lo`, `--cut-hi`) | Steering open cavities from the seam outward or from both shoulders inward |
+| `--bangbang=cycle --bangbang-epoch=512` | Polarized Bang-Bang epoch switching (`cycle`, `stagnation`, `bimodal`, `uniform`) | Escaping deep local stalls on long runs (`--time=7200`) |
+| `--carry-knife=5` / `--wavefront-mcao=1` / `--seismic-*` | CDACK carry-knife dynamic-`x` closure, MCAO time-reversed wavefront energy steering, and STA/LTA+ETAS/RTM/hypoDD seismic restarts | Advanced portfolio diversity alongside `--ww-decide` / `--dir` |
+| `--pincer-combo --spectral-sat` | Polar high/low bit + outward-in round pincer + Fourier-null (`w=1,4`) phase hints | Opening-phase guidance on long differential cavities |
 | `--set stabilizeonly=1` | Disables CaDiCaL focused/stabilize alternation | Huge speedup paired with `--ww-decide=2` on hard SFS instances |
 | `--threads=N --cores=0,1,...` | Portfolio pinned to physical cores (diversified policies when `--share` is unset) | Multi-core workstations / servers (avoid SMT siblings) |
-| `--share=6` | Runs N workers with the same config on distinct seeds (`SEED..SEED+N-1`) sharing clauses `<= 6` lits | Multi-core hard SAT/UNSAT solves |
+| `--share=8` | Runs N workers with the same config on distinct seeds (`SEED..SEED+N-1`) sharing clauses `<= 8` lits | Multi-core hard SAT/UNSAT solves |
 | `--expect=collision` / `replay` | Verifies every SAT hit is a real SHA-256 collision (default) or valid pairspec replay | Use `replay` for `shamagic`/`pairspec` specs; `collision` for standard encodings |
 | `--assume=FILE` | Solves under literal assumptions & prints UNSAT core (`f ... 0`) | Diagnosing which pinned bits/rounds make a trail impossible |
 | `--audit=FILE` | Dumps every propagator reason clause for `build/audit` | Verifying propagator soundness on any new instance |
 | `--plain` | Runs unmodified CaDiCaL inside `shaman` (propagator off) | Fast A/B baseline and soundness cross-check |
+
+Example full hybrid middle-out portfolio command:
+
+```bash
+build/shaman --w-elim --elim-e2 --comp7 --ew-adder --gauss-stride2 \
+  --first-step=9 --dir=middle_out --bangbang=cycle --bangbang-epoch=512 \
+  --threads=4 --share=8 --cores=0,1,2,3 --expect=replay --model --seed=1 --time=3600 -q instance.cnf
+```
 
 ---
 

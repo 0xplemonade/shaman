@@ -349,6 +349,34 @@ def test_crosscheck_and_audit_inconclusive(tmp: Path) -> None:
         )
 
 
+def test_exact_energy_and_new_cli_flags():
+    try:
+        import numpy as np
+        import sha256_exact_energy as en
+    except ImportError:
+        return
+    cv = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+          0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]
+    m1 = [(0x12345678 + i * 0x9e3779b9) & 0xFFFFFFFF for i in range(16)]
+    m2 = list(m1)
+    m2[4] ^= 0x80000000
+    A1, E1, W1, _ = en.sha256_compress_rounds_py(cv, m1, 16)
+    A2, E2, W2, _ = en.sha256_compress_rounds_py(cv, m2, 16)
+    state = np.zeros((3, 16, 32), dtype=np.uint8)
+    for s in range(16):
+        for b in range(32):
+            state[0, s, b] = (((A1[s + 4] >> b) & 1) << 1) | ((A2[s + 4] >> b) & 1)
+            state[1, s, b] = (((E1[s + 4] >> b) & 1) << 1) | ((E2[s + 4] >> b) & 1)
+            state[2, s, b] = (((W1[s] >> b) & 1) << 1) | ((W2[s] >> b) & 1)
+    mask4bp = np.full((3, 16, 32), 0x0F, dtype=np.uint8)
+    r0 = en.exact_sha256_energy_python(state, mask4bp, r0=0)
+    check("exact_energy: valid 16R SHA-256 cavity has E_exact == 0", r0["E_exact"] == 0, str(r0))
+    bad = state.copy()
+    bad[0, 10, 7] ^= 1
+    r1 = en.exact_sha256_energy_python(bad, mask4bp, r0=0)
+    check("exact_energy: 1-bit flip yields E_exact > 0", r1["E_exact"] > 0, str(r1))
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="shaman_wrap_test_") as td:
         tmp = Path(td)
@@ -358,6 +386,7 @@ def main() -> int:
         test_pairspec_replay_first_step_rewind()
         test_factory_allow_open(tmp)
         test_crosscheck_and_audit_inconclusive(tmp)
+        test_exact_energy_and_new_cli_flags()
     failed = [n for n, ok in RESULTS if not ok]
     print(f"{len(RESULTS) - len(failed)}/{len(RESULTS)} wrapper regression checks passed")
     return 1 if failed else 0

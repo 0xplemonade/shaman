@@ -30,5 +30,29 @@
   "portfolio-4t": {
     "description": "4-worker multi-core portfolio with learned clause sharing (<= 8 lits) + word-wise mode 2",
     "flags": ["--threads=4", "--share=8", "--ww-decide=2", "--set", "stabilizeonly=1"]
+  },
+  "ww-v2": {
+    "description": "Upgraded word-wise engine (exact 32-bit carry-set DP, no 10-var cap, bit-31 'x', up to 6 open words) + algebraic delta relations",
+    "flags": ["--ww-v2", "--w-elim", "--elim-e2", "--comp7", "--ew-adder", "--gauss-stride2", "--set", "stabilizeonly=1"]
+  },
+  "hybrid-middleout": {
+    "description": "Full algebraic delta + coupled EW adder + stride-2 GF(2) + middle-out directional ordering + Polarized Bang-Bang cycle switching",
+    "flags": ["--w-elim", "--elim-e2", "--dual-e2", "--comp7", "--ew-adder", "--joint-mc", "--gauss-stride2", "--dir=middle_out", "--bangbang=cycle", "--bangbang-epoch=512"]
+  },
+  "carry-knife": {
+    "description": "CDACK Carry-Knife dynamic-'x' surgical propagator + algebraic delta relations",
+    "flags": ["--w-elim", "--elim-e2", "--comp7", "--ew-adder", "--gauss-stride2", "--carry-knife=5"]
+  },
+  "wavefront-energy": {
+    "description": "MCAO time-reversed wavefront energy steering + algebraic delta relations",
+    "flags": ["--w-elim", "--elim-e2", "--comp7", "--ew-adder", "--wavefront-mcao=1"]
+  },
+  "seismic-etas": {
+    "description": "STA/LTA + ETAS surgical restarts + Claerbout RTM / hypoDD energy relocation + coupled EW adder",
+    "flags": ["--w-elim", "--elim-e2", "--comp7", "--ew-adder", "--seismic-etas-restart=1", "--seismic-rtm=1", "--seismic-coulomb=adaptive"]
+  },
+  "pincer-combo": {
+    "description": "Combined multi-directional Pincer (polar high/low bits + polar phase + outward-in rounds) + spectral Fourier-null phases",
+    "flags": ["--w-elim", "--elim-e2", "--comp7", "--ew-adder", "--pincer-combo", "--spectral-sat"]
   }
 }

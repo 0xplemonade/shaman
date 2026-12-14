@@ -91,9 +91,12 @@ python3 tests/test_pairspec.py
 
 Key `shaman` CLI options (`build/shaman --help` for the full list):
 - `--seed=N`, `--time=S`, `--cpu-time=S`, `--conflicts=N`
-- `--threads=N`, `--cores=0,1,...`, `--share=MAX_LEN` (diversified multi-threaded portfolio with clause sharing)
-- `--ww-decide=1..4` (word-wise modular-difference decision heuristic ported from `cadical-sha256`, plus dead-state pruning modes)
-- `--model`, `--expect=replay`, `--audit=FILE`, `--assume=FILE`, `--implied=FILE`
+- `--threads=N`, `--cores=0,1,...`, `--share=MAX_LEN` (multi-threaded portfolio with clause sharing)
+- `--ww-decide=1..4`, `--ww-v2` (word-wise modular-difference decision heuristic ported from `cadical-sha256`, dead-state pruning, and upgraded exact 32-bit carry-set DP `ww-v2`)
+- `--w-elim`, `--elim-e2`, `--dual-e2`, `--comp7`, `--ew-adder`, `--joint-mc`, `--gauss-stride2` (Lean-4-verified W-schedule, 2-step E/dual-E, 7-word compression, 6-term EW adder, joint Maj/Ch, and stride-2 GF(2) propagators)
+- `--dir=middle_out|top|bottom|pincer_in|entropy_pincer|vertical_lsb|wordwise_pincer`, `--first-step=N`, `--last-step=N`, `--cut-lo=N`, `--cut-hi=N` (directional & cavity-window steering)
+- `--bangbang=cycle|stagnation|bimodal|uniform`, `--bangbang-epoch=E`, `--carry-knife=N`, `--wavefront-mcao=N`, `--seismic-*`, `--pincer-*`, `--spectral-sat` (adaptive epoch switching, carry-knife, time-reversed wavefront energy, seismic ETAS/RTM/hypoDD restarts, polar pincer, and Fourier-null phase priors)
+- `--model`, `--expect=replay`, `--audit=FILE`, `--assume=FILE`, `--implied=FILE`, `-q`
 - `--set NAME=VALUE` (pass any CaDiCaL option, e.g. `--set stabilizeonly=1`)
 
 ---
@@ -128,7 +131,7 @@ See [gpu/README.md](gpu/README.md) for details on Mapping A (warp Kogge–Stone 
 
 ## 4. Premade Heuristics & Writing New Ones (`heuristics/`, `docs/HEURISTICS.md`)
 
-`shaman` ships with **8 ready-to-use heuristic presets** in [`heuristics/presets.json`](heuristics/presets.json) (`default`, `ww-classic`, `ww-fixed`, `ww-pruned`, `ww-msb`, `mendel-msb`, `step-desc`, `portfolio-4t`) usable via `tools/shamagic.py run ... --preset <NAME>`, plus a template zero-C++ phase-bias generator ([`heuristics/example_phase_gen.py`](heuristics/example_phase_gen.py)).
+`shaman` ships with **14 ready-to-use heuristic presets** in [`heuristics/presets.json`](heuristics/presets.json) (`default`, `ww-classic`, `ww-fixed`, `ww-pruned`, `ww-msb`, `mendel-msb`, `step-desc`, `portfolio-4t`, `ww-v2`, `hybrid-middleout`, `carry-knife`, `wavefront-energy`, `seismic-etas`, `pincer-combo`) usable via `tools/shamagic.py run ... --preset <NAME>`, plus a template zero-C++ phase-bias generator ([`heuristics/example_phase_gen.py`](heuristics/example_phase_gen.py)).
 
 See **[`docs/HEURISTICS.md`](docs/HEURISTICS.md)** for a complete guide to:
 - selecting and tuning the premade presets,
@@ -139,10 +142,10 @@ See **[`docs/HEURISTICS.md`](docs/HEURISTICS.md)** for a complete guide to:
 
 ## Repository Layout
 
-- `src/` — `shaman` C++17 solver (`pairtab`, `model`, `shaprop`, `wordwise`, `main`)
+- `src/` — `shaman` C++17 solver (`pairtab`, `ew_adder`, `model`, `shaprop`, `wordwise`, `wavefront_mcao`, `seismic_optics`, `carry_knife`, `bangbang_switch`, `pincer_*`, `spectral_prior`, `main`)
 - `blake3/` — BLAKE3 (`R=1..7`) ARX port (`blake3_shaman`, `blake3_diff_opt`, `gen_blake3_cnf.py`, `gen_blake3_diff_cnf.py`, `blake3_ref.py`)
 - `keccak/` — SHA-3 / Keccak-$f[1600]$ IPASIR-UP differential & internal-differential trail solvers (`keccak_shaman`, `keccak_intdiff_shaman`, `keccak_ref.{c,py}`)
-- `tools/` — `shamagic.py` (auto-CNF CLI), `crosscheck.py` (multi-solver CaDiCaL/Kissat/Z3/audit cross-checker), `pairspec.py`, `prune_firststep.py`, `audit.cpp`, `fix_characteristic.py`
+- `tools/` — `shamagic.py` (auto-CNF CLI), `crosscheck.py` (multi-solver CaDiCaL/Kissat/Z3/audit cross-checker), `sha256_exact_energy.py` (exact integer FIPS-180-4 4BP cavity energy in JAX + pure Python), `pairspec.py`, `prune_firststep.py`, `audit.cpp`, `fix_characteristic.py`
 - `shamagic-rs/` — Pure-Rust in-memory dual-lane SHA-256 GC SAT encoder, 2-bit Parity UF propagator, and hybrid CNF extender
 - `proofs/` — Pure-kernel Lean 4 (`0 sorry`, `0 bv_decide`, `0 native_decide`) soundness proofs for `shamagic-rs` 2-bit Parity UF / CNF gates, SHA-2 Quotient/`T1`-elim/dead-prefix/zero-spine bijections, and the all-width probability-1 BLAKE3 Round-2 MSB eraser + concrete `61 vs 63 B` `Fact P` witness
 - `heuristics/` — premade heuristic presets (`presets.json`) and zero-C++ phase-hint generator (`example_phase_gen.py`)

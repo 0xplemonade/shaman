@@ -73,4 +73,13 @@ int ww_propagate(const WwWord *w, int nw, uint32_t target, int mode, WwDerived *
 int ww_addition(const WwWord *words, int nin, unsigned plus, int mode, int idx[2], WwDerived out[2],
                 bool prune_hyp = false, bool *dead = nullptr);
 
+// Upgraded word-wise decision engine (--ww-v2):
+//  - Lifts the legacy 10-variable island cap (exact 32-bit uint32_t carry-set DP)
+//  - Lean-4-certified bit-31 'x' exact signed-delta (+2^31 == -2^31 mod 2^32)
+//  - Extends beyond nopen > 2 (supports nopen = 1..6 open words)
+//  - Sound hyp prefix derivation when a sum with intermediate '?' is proved dead
+int ww_propagate_v2(const WwWord *w, int nw, uint32_t target, WwDerived *out, uint32_t hyp = 0);
+int ww_addition_v2(const WwWord *words, int nin, unsigned plus, int idx[6], WwDerived out[6],
+                   bool *dead = nullptr);
+
 } // namespace shaman

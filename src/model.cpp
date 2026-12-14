@@ -135,7 +135,8 @@ struct Builder {
 
 static const uint32_t AE_CONST = 0xFFFFFFFDu; // -3: three complemented operands
 
-bool build_nejati_model(const Cnf &cnf, Model &m, std::string &err, bool ae_relation) {
+bool build_nejati_model(const Cnf &cnf, Model &m, std::string &err, bool ae_relation,
+                        bool elim_e2, bool comp7, bool ew_adder, bool w_elim, bool dual_e2) {
   Builder b(cnf, m);
   if (!cnf.names.count("order")) { err = "no 'c order <steps>' comment: not a Nejati collision encoding"; return false; }
   const int R_W = (int) cnf.names.at("order");
@@ -148,27 +149,95 @@ bool build_nejati_model(const Cnf &cnf, Model &m, std::string &err, bool ae_rela
   m.free_start = cnf.names.count("full_collision") && cnf.names.at("full_collision") == 0;
   m.pb.push_back(PairBit()); // constant zero
   m.A.resize(R + 4); m.E.resize(R + 4); m.W.resize(R_W);
+  m.step_meta.resize(R_W);
+  for (int i = 0; i < R_W; i++) {
+    for (int j = 0; j < 32; j++) {
+      m.step_meta[i].sg0_col[j] = m.step_meta[i].sg1_col[j] = -1;
+      m.step_meta[i].ch_col[j] = m.step_meta[i].maj_col[j] = -1;
+      m.step_meta[i].s0_col[j] = m.step_meta[i].s1_col[j] = -1;
+    }
+  }
   for (int k = S0; k < R + 4; k++) { m.A[k] = b.word("A", k); m.E[k] = b.word("E", k); }
   for (int i = 0; i < R_W; i++) m.W[i] = b.word("W", i);
+  std::vector<WordPB> all_s0(R_W), all_s1(R_W);
+  std::vector<int> add_W(R_W, -1);
   for (int i = 16; i < R_W; i++) {
     WordPB s0 = b.word("s0", i), s1 = b.word("s1", i);
+    all_s0[i] = s0; all_s1[i] = s1;
     WordPB r0 = b.word("add.W.r0", i), r1 = b.word("add.W.r1", i);
     const WordPB &x = m.W[i - 15], &y = m.W[i - 2];
     XorSys xs0, xs1;
     for (int j = 0; j < 32; j++) {
       xs0.col[j] = (int) m.cols.size();
+      m.step_meta[i].s0_col[j] = xs0.col[j];
       b.xor3(s0, j, x[(j + 7) % 32], x[(j + 18) % 32], j < 29 ? x[j + 3] : 0);
       xs1.col[j] = (int) m.cols.size();
+      m.step_meta[i].s1_col[j] = xs1.col[j];
       b.xor3(s1, j, y[(j + 17) % 32], y[(j + 19) % 32], j < 22 ? y[j + 10] : 0);
     }
     m.xsys.push_back(xs0);
     m.xsys.push_back(xs1);
+    add_W[i] = (int) m.adders.size();
     b.adder('W', i, m.W[i], {&m.W[i - 16], &s0, &m.W[i - 7], &s1}, r0, &r1);
   }
+  if (w_elim) {
+    // Lean-4 `sha256_w_step_delta_sound` & `sha256_w_elim_delta_sound` (Gc2BitSound.lean):
+    // 1. Single-step 5-word W delta (strips common W[0..8], W[15..16], W[20..24] out of reasons!):
+    //    Delta(W[i]) - Delta(W[i-16]) - Delta(s0[i]) - Delta(W[i-7]) - Delta(s1[i]) == 0
+    for (int i = 16; i < R_W; i++) {
+      DeltaRel dr{};
+      dr.kind = 'w'; dr.step = i; dr.n = 5; dr.neg = 0x1E; dr.nsrc = 1;
+      dr.src[0] = add_W[i];
+      for (int j = 0; j < 32; j++) {
+        dr.op[0][j] = m.W[i][j];
+        dr.op[1][j] = m.W[i - 16][j];
+        dr.op[2][j] = all_s0[i][j];
+        dr.op[3][j] = m.W[i - 7][j];
+        dr.op[4][j] = all_s1[i][j];
+      }
+      m.deltas.push_back(dr);
+    }
+    // 2. 2-step W[i-7]-eliminated 8-word delta (e.g. i=24 => Delta(s0(W[9])) + Delta(W[10]) == 0):
+    for (int i = 23; i < R_W; i++) {
+      DeltaRel dr{};
+      dr.kind = 'x'; dr.step = i; dr.n = 8; dr.neg = 0xFE; dr.nsrc = 2;
+      dr.src[0] = add_W[i]; dr.src[1] = add_W[i - 7];
+      for (int j = 0; j < 32; j++) {
+        dr.op[0][j] = m.W[i][j];
+        dr.op[1][j] = m.W[i - 16][j];
+        dr.op[2][j] = all_s0[i][j];
+        dr.op[3][j] = all_s1[i][j];
+        dr.op[4][j] = m.W[i - 23][j];
+        dr.op[5][j] = all_s0[i - 7][j];
+        dr.op[6][j] = m.W[i - 14][j];
+        dr.op[7][j] = all_s1[i - 7][j];
+      }
+      m.deltas.push_back(dr);
+    }
+    // 3. 2-step W[i-16]-eliminated 8-word delta (e.g. i=33 => Delta(W[10])+Delta(s0(W[18]))==0, i=35 => Delta(W[12])+Delta(s1(W[17]))+Delta(W[28])==0):
+    for (int i = 32; i < R_W; i++) {
+      DeltaRel dr{};
+      dr.kind = 'y'; dr.step = i; dr.n = 8; dr.neg = 0xFE; dr.nsrc = 2;
+      dr.src[0] = add_W[i]; dr.src[1] = add_W[i - 16];
+      for (int j = 0; j < 32; j++) {
+        dr.op[0][j] = m.W[i][j];
+        dr.op[1][j] = all_s0[i][j];
+        dr.op[2][j] = m.W[i - 7][j];
+        dr.op[3][j] = all_s1[i][j];
+        dr.op[4][j] = m.W[i - 32][j];
+        dr.op[5][j] = all_s0[i - 16][j];
+        dr.op[6][j] = m.W[i - 23][j];
+        dr.op[7][j] = all_s1[i - 16][j];
+      }
+      m.deltas.push_back(dr);
+    }
+  }
+  std::vector<WordPB> all_sg0(R), all_sg1(R), all_ch(R), all_maj(R), all_K(R);
   for (int i = S0; i < R; i++) {
     WordPB sg0 = b.word("sigma0", i), sg1 = b.word("sigma1", i);
     WordPB ifw = b.word("if", i), majw = b.word("maj", i);
     WordPB Tw = b.word("T", i), Kw = b.word("K", i);
+    all_sg0[i] = sg0; all_sg1[i] = sg1; all_ch[i] = ifw; all_maj[i] = majw; all_K[i] = Kw;
     WordPB tr0 = b.word("add.T.r0", i), tr1 = b.word("add.T.r1", i);
     WordPB er0 = b.word("add.E.r0", i);
     WordPB ar0 = b.word("add.A.r0", i), ar1 = b.word("add.A.r1", i);
@@ -177,34 +246,150 @@ bool build_nejati_model(const Cnf &cnf, Model &m, std::string &err, bool ae_rela
     XorSys xg0, xg1;
     for (int j = 0; j < 32; j++) {
       xg0.col[j] = (int) m.cols.size();
+      m.step_meta[i].sg0_col[j] = xg0.col[j];
       b.xor3(sg0, j, a3[(j + 2) % 32], a3[(j + 13) % 32], a3[(j + 22) % 32]);
       xg1.col[j] = (int) m.cols.size();
+      m.step_meta[i].sg1_col[j] = xg1.col[j];
       b.xor3(sg1, j, e3[(j + 6) % 32], e3[(j + 11) % 32], e3[(j + 25) % 32]);
       Fn3Col c; c.fn = FN_CH; c.in[0] = e3[j]; c.in[1] = e2[j]; c.in[2] = e1[j]; c.out = ifw[j];
+      m.step_meta[i].ch_col[j] = (int) m.cols.size();
       m.cols.push_back(c);
       c.fn = FN_MAJ; c.in[0] = a3[j]; c.in[1] = a2[j]; c.in[2] = a1[j]; c.out = majw[j];
+      m.step_meta[i].maj_col[j] = (int) m.cols.size();
       m.cols.push_back(c);
     }
     m.xsys.push_back(xg0);
     m.xsys.push_back(xg1);
+    m.step_meta[i].add_T = (int) m.adders.size();
     b.adder('T', i, Tw, {&m.E[i], &sg1, &ifw, &Kw, &m.W[i]}, tr0, &tr1);
+    m.step_meta[i].add_E = (int) m.adders.size();
     b.adder('E', i, m.E[i + 4], {&m.A[i], &Tw}, er0, nullptr);
+    m.step_meta[i].add_A = (int) m.adders.size();
     b.adder('A', i, m.A[i + 4], {&Tw, &sg0, &majw}, ar0, &ar1);
     if (ae_relation) {
       // A[i+4] + A[i] + ~E[i+4] + ~Sigma0 + ~Maj = -3  (mod 2^32)
-      const int ia = (int) m.adders.size() - 1, ie = ia - 1;
+      const int ia = m.step_meta[i].add_A, ie = m.step_meta[i].add_E;
       WordPB vt, vT, cz;
       for (int j = 0; j < 32; j++) {
         vt[j] = b.virtual_pb();
         vT[j] = b.virtual_pb();
         cz[j] = (AE_CONST >> j & 1) ? b.one_pb() : 0;
       }
+      m.step_meta[i].add_V = (int) m.adders.size();
       b.adder('V', i, cz, {&m.A[i + 4], &m.A[i], &m.E[i + 4], &sg0, &majw}, vt, &vT);
       Adder &v = m.adders.back();
       v.neg = 0x1C;
       v.virt = true;
       v.src[0] = ie;
       v.src[1] = ia;
+    }
+  }
+  if (elim_e2) {
+    // Lean-4 `sha256_2step_elim_e_sound`:
+    //   Delta(E[i+8]) - 2*Delta(A[i+4]) - Delta(A[i]) + Delta(sg0[i]) + Delta(maj[i])
+    //     - Delta(W[i+4]) - Delta(sg1[i+4]) - Delta(ch[i+4]) == 0 (mod 2^32)
+    for (int i = S0; i + 4 < R; i++) {
+      DeltaRel dr{};
+      dr.kind = '2';
+      dr.step = i;
+      dr.n = 8;
+      dr.neg = 0xE6; // bits 1,2,5,6,7 negated
+      dr.nsrc = 4;
+      dr.src[0] = m.step_meta[i].add_E;
+      dr.src[1] = m.step_meta[i].add_A;
+      dr.src[2] = m.step_meta[i + 4].add_T;
+      dr.src[3] = m.step_meta[i + 4].add_E;
+      for (int j = 0; j < 32; j++) {
+        dr.op[0][j] = m.E[i + 8][j];
+        dr.op[1][j] = (j == 0) ? 0 : m.A[i + 4][j - 1];
+        dr.op[2][j] = m.A[i][j];
+        dr.op[3][j] = all_sg0[i][j];
+        dr.op[4][j] = all_maj[i][j];
+        dr.op[5][j] = m.W[i + 4][j];
+        dr.op[6][j] = all_sg1[i + 4][j];
+        dr.op[7][j] = all_ch[i + 4][j];
+        dr.kword_pb[j] = all_K[i + 4][j];
+      }
+      m.deltas.push_back(dr);
+    }
+  }
+  if (dual_e2) {
+    // 2-step dual-E-eliminated 10-word signed-delta relation (all +-1 coefficients!):
+    //   Delta(A[i+8]) - Delta(A[i+4]) - Delta(A[i]) - Delta(sg0[i+4]) - Delta(maj[i+4])
+    //     + Delta(sg0[i]) + Delta(maj[i]) - Delta(sg1[i+4]) - Delta(ch[i+4]) - Delta(W[i+4]) == 0 (mod 2^32)
+    // Eliminates BOTH E[i+4] and T[i], T[i+4] directly into A[i+8]; collapses to a 4-word (or 2-word!)
+    // root invariant on zero-A-spine CNFs.
+    for (int i = S0; i + 4 < R; i++) {
+      DeltaRel dr{};
+      dr.kind = 'D';
+      dr.step = i;
+      dr.n = 10;
+      dr.neg = 0x39Eu; // bits 1,2,3,4,7,8,9 negated
+      dr.nsrc = 4;
+      dr.src[0] = m.step_meta[i].add_E;
+      dr.src[1] = m.step_meta[i].add_A;
+      dr.src[2] = m.step_meta[i + 4].add_T;
+      dr.src[3] = m.step_meta[i + 4].add_A;
+      for (int j = 0; j < 32; j++) {
+        dr.op[0][j] = m.A[i + 8][j];
+        dr.op[1][j] = m.A[i + 4][j];
+        dr.op[2][j] = m.A[i][j];
+        dr.op[3][j] = all_sg0[i + 4][j];
+        dr.op[4][j] = all_maj[i + 4][j];
+        dr.op[5][j] = all_sg0[i][j];
+        dr.op[6][j] = all_maj[i][j];
+        dr.op[7][j] = all_sg1[i + 4][j];
+        dr.op[8][j] = all_ch[i + 4][j];
+        dr.op[9][j] = m.W[i + 4][j];
+        dr.kword_pb[j] = all_K[i + 4][j];
+      }
+      m.deltas.push_back(dr);
+    }
+  }
+  if (comp7) {
+    // Lean-4 `sha256_comp_delta_7word_sound`:
+    //   Delta(E[i]) + Delta(sg1[i]) + Delta(ch[i]) + Delta(W[i])
+    //     + Delta(sg0[i]) + Delta(maj[i]) - Delta(A[i+4]) == 0 (mod 2^32)
+    for (int i = S0; i < R; i++) {
+      DeltaRel dr{};
+      dr.kind = '7';
+      dr.step = i;
+      dr.n = 7;
+      dr.neg = 0x40; // bit 6 (-A[i+4]) negated
+      dr.nsrc = 2;
+      dr.src[0] = m.step_meta[i].add_T;
+      dr.src[1] = m.step_meta[i].add_A;
+      for (int j = 0; j < 32; j++) {
+        dr.op[0][j] = m.E[i][j];
+        dr.op[1][j] = all_sg1[i][j];
+        dr.op[2][j] = all_ch[i][j];
+        dr.op[3][j] = m.W[i][j];
+        dr.op[4][j] = all_sg0[i][j];
+        dr.op[5][j] = all_maj[i][j];
+        dr.op[6][j] = m.A[i + 4][j];
+        dr.kword_pb[j] = all_K[i][j];
+      }
+      m.deltas.push_back(dr);
+    }
+  }
+  if (ew_adder) {
+    // Exact 6-operand derived EW relation eliminating T[i] between Eq1 (add_T) and Eq2 (add_E):
+    //   A[i] + E[i] + sg1[i] + ch[i] + K[i] + W[i] == E[i+4]  (mod 2^32)
+    for (int i = S0; i < R; i++) {
+      EwRel er{};
+      er.step = i;
+      er.src[0] = m.step_meta[i].add_T;
+      er.src[1] = m.step_meta[i].add_E;
+      for (int j = 0; j < 32; j++) {
+        er.op[0][j] = m.A[i][j];
+        er.op[1][j] = m.E[i][j];
+        er.op[2][j] = all_sg1[i][j];
+        er.op[3][j] = all_ch[i][j];
+        er.op[4][j] = all_K[i][j];
+        er.op[5][j] = m.W[i][j];
+        er.z[j] = m.E[i + 4][j];
+      }
+      m.ews.push_back(er);
     }
   }
   if (!b.err.empty()) { err = b.err; return false; }
@@ -271,9 +456,12 @@ std::string Model::describe() const {
   size_t nv = 0, npb = 0;
   for (const Adder &a : adders) nv += a.virt;
   for (size_t i = 1; i < pb.size(); i++) npb += pb[i].f || pb[i].g || pb[i].d;
-  snprintf(b, sizeof b, "%d steps, %s, %zu pair bits, %zu bit-slice columns, %zu additions + %zu derived relations",
+  std::string extra;
+  if (!deltas.empty()) extra += " + " + std::to_string(deltas.size()) + " delta relations";
+  if (!ews.empty()) extra += " + " + std::to_string(ews.size()) + " EW virtual adders";
+  snprintf(b, sizeof b, "%d steps, %s, %zu pair bits, %zu bit-slice columns, %zu additions + %zu derived relations%s",
            steps, free_start ? "free start (semi-free-start collision)" : "fixed IV",
-           npb, cols.size(), adders.size() - nv, nv);
+           npb, cols.size(), adders.size() - nv, nv, extra.c_str());
   return b;
 }
 
@@ -433,6 +621,202 @@ bool verify_model(const Cnf &cnf, const Model &m, std::string &report) {
         });
         if (!ok) fail(std::string("addition ") + ad.kind + " step " + std::to_string(ad.step) + " column " + std::to_string(j) + " not implied by the CNF");
       }
+  }
+  // Lean-4 derived signed-delta relations
+  for (size_t di = 0; di < m.deltas.size(); di++) {
+    const DeltaRel &dr = m.deltas[di];
+    V.checked++;
+    bool ok = false;
+    if (dr.kind == '2' && dr.n == 8 && dr.neg == 0xE6 && dr.nsrc == 4) {
+      ok = true;
+      for (int k = 0; k < 4; k++)
+        if (dr.src[k] < 0 || (size_t) dr.src[k] >= m.adders.size()) ok = false;
+      if (ok) {
+        const Adder &Ei = m.adders[(size_t) dr.src[0]], &Ai = m.adders[(size_t) dr.src[1]];
+        const Adder &Tp = m.adders[(size_t) dr.src[2]], &Ep = m.adders[(size_t) dr.src[3]];
+        ok = !Ei.virt && !Ai.virt && !Tp.virt && !Ep.virt
+             && Ei.kind == 'E' && Ai.kind == 'A' && Tp.kind == 'T' && Ep.kind == 'E'
+             && Ei.step == dr.step && Ai.step == dr.step && Tp.step == dr.step + 4 && Ep.step == dr.step + 4
+             && Ei.n == 2 && Ai.n == 3 && Tp.n == 5 && Ep.n == 2;
+        for (int j = 0; ok && j < 32; j++) {
+          ok = Ei.op[1][j] == Ai.op[0][j]         // shared T[i]
+               && Ei.z[j] == Tp.op[0][j]          // eliminated E[i+4]
+               && Tp.z[j] == Ep.op[1][j]          // shared T[i+4]
+               && Ai.z[j] == Ep.op[0][j]          // shared A[i+4] (coeff 2)
+               && dr.op[0][j] == Ep.z[j]
+               && dr.op[1][j] == (j == 0 ? 0 : Ai.z[j - 1])
+               && dr.op[2][j] == Ei.op[0][j]
+               && dr.op[3][j] == Ai.op[1][j]
+               && dr.op[4][j] == Ai.op[2][j]
+               && dr.op[5][j] == Tp.op[4][j]
+               && dr.op[6][j] == Tp.op[1][j]
+               && dr.op[7][j] == Tp.op[2][j]
+               && dr.kword_pb[j] == Tp.op[3][j];
+        }
+        // Check that K[i+4]_f == K[i+4]_g is implied by the CNF
+        for (int j = 0; ok && j < 32; j++) {
+          const PairBit &kp = m.pb[(size_t) dr.kword_pb[j]];
+          if (!kp.f || !kp.g || !V.implied({kp.f, kp.g}, [](uint32_t a) { return ((a & 1) == ((a >> 1) & 1)); }))
+            ok = false;
+        }
+        // Check algebraic identity on pseudo-random words
+        uint64_t x = 0xD1B54A32D192ED03ULL ^ (uint64_t) di;
+        for (int it = 0; ok && it < 256; it++) {
+          auto rnd = [&]() { x ^= x << 13; x ^= x >> 7; x ^= x << 17; return (uint32_t) x; };
+          uint32_t a0L = rnd(), t1L = rnd(), s0L = rnd(), mjL = rnd(), s1pL = rnd(), chpL = rnd(), w4L = rnd();
+          uint32_t a0R = rnd(), t1R = rnd(), s0R = rnd(), mjR = rnd(), s1pR = rnd(), chpR = rnd(), w4R = rnd();
+          uint32_t k4 = rnd();
+          uint32_t e4L = a0L + t1L, a4L = t1L + s0L + mjL, e8L = a4L + (e4L + s1pL + chpL + k4 + w4L);
+          uint32_t e4R = a0R + t1R, a4R = t1R + s0R + mjR, e8R = a4R + (e4R + s1pR + chpR + k4 + w4R);
+          uint32_t chk = (e8L - e8R) - 2u * (a4L - a4R) - (a0L - a0R) + (s0L - s0R) + (mjL - mjR)
+                       - (w4L - w4R) - (s1pL - s1pR) - (chpL - chpR);
+          ok = chk == 0u;
+        }
+      }
+    } else if (dr.kind == 'D' && dr.n == 10 && dr.neg == 0x39Eu && dr.nsrc == 4) {
+      ok = true;
+      for (int k = 0; k < 4; k++)
+        if (dr.src[k] < 0 || (size_t) dr.src[k] >= m.adders.size()) ok = false;
+      if (ok) {
+        const Adder &Ei = m.adders[(size_t) dr.src[0]], &Ai = m.adders[(size_t) dr.src[1]];
+        const Adder &Tp = m.adders[(size_t) dr.src[2]], &Ap = m.adders[(size_t) dr.src[3]];
+        ok = !Ei.virt && !Ai.virt && !Tp.virt && !Ap.virt
+             && Ei.kind == 'E' && Ai.kind == 'A' && Tp.kind == 'T' && Ap.kind == 'A'
+             && Ei.step == dr.step && Ai.step == dr.step && Tp.step == dr.step + 4 && Ap.step == dr.step + 4
+             && Ei.n == 2 && Ai.n == 3 && Tp.n == 5 && Ap.n == 3;
+        for (int j = 0; ok && j < 32; j++) {
+          ok = Ei.op[1][j] == Ai.op[0][j]         // shared T[i]
+               && Ei.z[j] == Tp.op[0][j]          // eliminated E[i+4]
+               && Tp.z[j] == Ap.op[0][j]          // eliminated T[i+4]
+               && dr.op[0][j] == Ap.z[j]          // +A[i+8]
+               && dr.op[1][j] == Ai.z[j]          // -A[i+4]
+               && dr.op[2][j] == Ei.op[0][j]      // -A[i]
+               && dr.op[3][j] == Ap.op[1][j]      // -sg0[i+4]
+               && dr.op[4][j] == Ap.op[2][j]      // -maj[i+4]
+               && dr.op[5][j] == Ai.op[1][j]      // +sg0[i]
+               && dr.op[6][j] == Ai.op[2][j]      // +maj[i]
+               && dr.op[7][j] == Tp.op[1][j]      // -sg1[i+4]
+               && dr.op[8][j] == Tp.op[2][j]      // -ch[i+4]
+               && dr.op[9][j] == Tp.op[4][j]      // -W[i+4]
+               && dr.kword_pb[j] == Tp.op[3][j];  // K[i+4]
+        }
+        for (int j = 0; ok && j < 32; j++) {
+          const PairBit &kp = m.pb[(size_t) dr.kword_pb[j]];
+          if (!kp.f || !kp.g || !V.implied({kp.f, kp.g}, [](uint32_t a) { return ((a & 1) == ((a >> 1) & 1)); }))
+            ok = false;
+        }
+        uint64_t x = 0x517CC1B727220A95ULL ^ (uint64_t) di;
+        for (int it = 0; ok && it < 256; it++) {
+          auto rnd = [&]() { x ^= x << 13; x ^= x >> 7; x ^= x << 17; return (uint32_t) x; };
+          uint32_t a0L = rnd(), t1L = rnd(), s0L = rnd(), mjL = rnd(), s1pL = rnd(), chpL = rnd(), w4L = rnd(), s0pL = rnd(), mjpL = rnd();
+          uint32_t a0R = rnd(), t1R = rnd(), s0R = rnd(), mjR = rnd(), s1pR = rnd(), chpR = rnd(), w4R = rnd(), s0pR = rnd(), mjpR = rnd();
+          uint32_t k4 = rnd();
+          uint32_t e4L = a0L + t1L, a4L = t1L + s0L + mjL, a8L = (e4L + s1pL + chpL + k4 + w4L) + s0pL + mjpL;
+          uint32_t e4R = a0R + t1R, a4R = t1R + s0R + mjR, a8R = (e4R + s1pR + chpR + k4 + w4R) + s0pR + mjpR;
+          uint32_t chk = (a8L - a8R) - (a4L - a4R) - (a0L - a0R) - (s0pL - s0pR) - (mjpL - mjpR)
+                       + (s0L - s0R) + (mjL - mjR) - (s1pL - s1pR) - (chpL - chpR) - (w4L - w4R);
+          ok = chk == 0u;
+        }
+      }
+    } else if (dr.kind == '7' && dr.n == 7 && dr.neg == 0x40 && dr.nsrc == 2) {
+      ok = true;
+      for (int k = 0; k < 2; k++)
+        if (dr.src[k] < 0 || (size_t) dr.src[k] >= m.adders.size()) ok = false;
+      if (ok) {
+        const Adder &Ti = m.adders[(size_t) dr.src[0]], &Ai = m.adders[(size_t) dr.src[1]];
+        ok = !Ti.virt && !Ai.virt && Ti.kind == 'T' && Ai.kind == 'A'
+             && Ti.step == dr.step && Ai.step == dr.step && Ti.n == 5 && Ai.n == 3;
+        for (int j = 0; ok && j < 32; j++) {
+          ok = Ti.z[j] == Ai.op[0][j]             // eliminated T[i]
+               && dr.op[0][j] == Ti.op[0][j]
+               && dr.op[1][j] == Ti.op[1][j]
+               && dr.op[2][j] == Ti.op[2][j]
+               && dr.op[3][j] == Ti.op[4][j]
+               && dr.op[4][j] == Ai.op[1][j]
+               && dr.op[5][j] == Ai.op[2][j]
+               && dr.op[6][j] == Ai.z[j]
+               && dr.kword_pb[j] == Ti.op[3][j];
+        }
+        for (int j = 0; ok && j < 32; j++) {
+          const PairBit &kp = m.pb[(size_t) dr.kword_pb[j]];
+          if (!kp.f || !kp.g || !V.implied({kp.f, kp.g}, [](uint32_t a) { return ((a & 1) == ((a >> 1) & 1)); }))
+            ok = false;
+        }
+        uint64_t x = 0x94D049BB133111EBULL ^ (uint64_t) di;
+        for (int it = 0; ok && it < 256; it++) {
+          auto rnd = [&]() { x ^= x << 13; x ^= x >> 7; x ^= x << 17; return (uint32_t) x; };
+          uint32_t eL = rnd(), s1L = rnd(), chL = rnd(), wL = rnd(), s0L = rnd(), mjL = rnd();
+          uint32_t eR = rnd(), s1R = rnd(), chR = rnd(), wR = rnd(), s0R = rnd(), mjR = rnd();
+          uint32_t k0 = rnd();
+          uint32_t a4L = (eL + s1L + chL + k0 + wL) + s0L + mjL;
+          uint32_t a4R = (eR + s1R + chR + k0 + wR) + s0R + mjR;
+          uint32_t chk = (eL - eR) + (s1L - s1R) + (chL - chR) + (wL - wR) + (s0L - s0R) + (mjL - mjR) - (a4L - a4R);
+          ok = chk == 0u;
+        }
+      }
+    } else if (dr.kind == 'w' && dr.n == 5 && dr.neg == 0x1E && dr.nsrc == 1 &&
+               dr.src[0] >= 0 && (size_t) dr.src[0] < m.adders.size()) {
+      const Adder &Wi = m.adders[(size_t) dr.src[0]];
+      ok = !Wi.virt && Wi.kind == 'W' && Wi.step == dr.step && Wi.n == 4;
+      for (int j = 0; ok && j < 32; j++) {
+        ok = dr.op[0][j] == Wi.z[j] && dr.op[1][j] == Wi.op[0][j] &&
+             dr.op[2][j] == Wi.op[1][j] && dr.op[3][j] == Wi.op[2][j] && dr.op[4][j] == Wi.op[3][j];
+      }
+    } else if ((dr.kind == 'x' || dr.kind == 'y') && dr.n == 8 && dr.neg == 0xFE && dr.nsrc == 2 &&
+               dr.src[0] >= 0 && dr.src[1] >= 0 &&
+               (size_t) dr.src[0] < m.adders.size() && (size_t) dr.src[1] < m.adders.size()) {
+      const Adder &Wi = m.adders[(size_t) dr.src[0]], &Wm = m.adders[(size_t) dr.src[1]];
+      const int shift = (dr.kind == 'x') ? 7 : 16;
+      ok = !Wi.virt && !Wm.virt && Wi.kind == 'W' && Wm.kind == 'W' &&
+           Wi.step == dr.step && Wm.step == dr.step - shift && Wi.n == 4 && Wm.n == 4;
+      for (int j = 0; ok && j < 32; j++) {
+        if (dr.kind == 'x') {
+          ok = Wm.z[j] == Wi.op[2][j] &&
+               dr.op[0][j] == Wi.z[j] && dr.op[1][j] == Wi.op[0][j] &&
+               dr.op[2][j] == Wi.op[1][j] && dr.op[3][j] == Wi.op[3][j] &&
+               dr.op[4][j] == Wm.op[0][j] && dr.op[5][j] == Wm.op[1][j] &&
+               dr.op[6][j] == Wm.op[2][j] && dr.op[7][j] == Wm.op[3][j];
+        } else {
+          ok = Wm.z[j] == Wi.op[0][j] &&
+               dr.op[0][j] == Wi.z[j] && dr.op[1][j] == Wi.op[1][j] &&
+               dr.op[2][j] == Wi.op[2][j] && dr.op[3][j] == Wi.op[3][j] &&
+               dr.op[4][j] == Wm.op[0][j] && dr.op[5][j] == Wm.op[1][j] &&
+               dr.op[6][j] == Wm.op[2][j] && dr.op[7][j] == Wm.op[3][j];
+        }
+      }
+    }
+    if (!ok) { V.failed++; fail("delta relation " + std::string(1, dr.kind) + " of step " + std::to_string(dr.step) + " not verified"); }
+  }
+  // Exact 6-operand derived EW virtual adders
+  for (size_t ei = 0; ei < m.ews.size(); ei++) {
+    const EwRel &er = m.ews[ei];
+    V.checked++;
+    bool ok = er.src[0] >= 0 && er.src[1] >= 0 &&
+              (size_t) er.src[0] < m.adders.size() && (size_t) er.src[1] < m.adders.size();
+    if (ok) {
+      const Adder &Ti = m.adders[(size_t) er.src[0]], &Ei = m.adders[(size_t) er.src[1]];
+      ok = !Ti.virt && !Ei.virt && Ti.kind == 'T' && Ei.kind == 'E' &&
+           Ti.step == er.step && Ei.step == er.step && Ti.n == 5 && Ei.n == 2;
+      for (int j = 0; ok && j < 32; j++) {
+        ok = Ti.z[j] == Ei.op[1][j] &&
+             er.op[0][j] == Ei.op[0][j] &&
+             er.op[1][j] == Ti.op[0][j] &&
+             er.op[2][j] == Ti.op[1][j] &&
+             er.op[3][j] == Ti.op[2][j] &&
+             er.op[4][j] == Ti.op[3][j] &&
+             er.op[5][j] == Ti.op[4][j] &&
+             er.z[j] == Ei.z[j];
+      }
+      uint64_t x = 0xA5A55A5AF00DFACEULL ^ (uint64_t) ei;
+      for (int it = 0; ok && it < 256; it++) {
+        auto rnd = [&]() { x ^= x << 13; x ^= x >> 7; x ^= x << 17; return (uint32_t) x; };
+        uint32_t a0 = rnd(), e0 = rnd(), sg1 = rnd(), ch = rnd(), k0 = rnd(), w0 = rnd();
+        uint32_t t1 = e0 + sg1 + ch + k0 + w0;
+        uint32_t e4 = a0 + t1;
+        ok = (uint32_t) (a0 + e0 + sg1 + ch + k0 + w0) == e4;
+      }
+    }
+    if (!ok) { V.failed++; fail("EW virtual adder of step " + std::to_string(er.step) + " not verified"); }
   }
   char b[256];
   snprintf(b, sizeof b, "model check: %ld local relations, %ld not implied by the CNF", V.checked, V.failed);
