@@ -1,0 +1,220 @@
+# How to Use `shaman` — Complete User Guide
+
+This guide walks through every day-to-day workflow in **`shaman`**: running prebuilt release binaries, compiling JSON differential specs with `shamagic`, solving SHA-256 / BLAKE3 / Keccak instances, mining sparse SHA-256 message schedules on NVIDIA GPUs, and independently auditing every `SAT` and `UNSAT` result.
+
+For installation, native `-march=native` / PGO / LLVM BOLT builds, and CPU/GPU architecture porting, see [`docs/BUILDING.md`](BUILDING.md). For heuristic presets and writing custom decision strategies, see [`docs/HEURISTICS.md`](HEURISTICS.md).
+
+---
+
+## 1. Quick Decision Matrix — Which Tool Do I Run?
+
+| Goal | Tool | Where |
+|---|---|---|
+| Solve a SHA-256 semi-free-start / paired-lane CNF | `shaman` | `build/shaman` (or release `bin/shaman`) |
+| Turn a JSON paired-lane spec into a pruned CNF & run presets | `shamagic.py` | `tools/shamagic.py` |
+| Pure-Rust in-memory GC encoder / 2-bit Parity UF / hybrid CNF extender | `shamagic-rs` | `shamagic-rs/target/release/shamagic-rs` |
+| Search signed-difference SHA-256 characteristics (`.cvc` models) & check collisions | `trail` | `trail-rs/target/release/trail` |
+| Solve BLAKE3 (`R=1..7`) collisions or find optimal `xdp+2`/`xdp+3` trails | `blake3_shaman`, `blake3_diff_opt` | `blake3/build/` |
+| Find SHA-3 / Keccak-$f[1600]$ differential or Period-32 internal-diff trails | `keccak_shaman`, `keccak_intdiff_shaman` | `keccak/build/` |
+| GPU 4-bitplane trail filtering or `R=16..64` SHA-256 schedule mining | `gpu_trail_prop`, `sha256_schedule_blaster` | `gpu/` |
+| Cross-check `SAT`/`UNSAT` against stock CaDiCaL, Kissat (+ DRAT), Z3 & `audit` | `crosscheck.py` | `tools/crosscheck.py` |
+
+### Exit Codes (`shaman`, `blake3_shaman`, `keccak_shaman`)
+- **`10`** — `s SATISFIABLE` (note: in bash scripts with `set -e`, handle exit code `10` explicitly, e.g., `shaman ... || test $? -eq 10`).
+- **`20`** — `s UNSATISFIABLE`.
+- **`0`** — `s UNKNOWN` (hit `--time`, `--cpu-time`, or `--conflicts` limit).
+
+---
+
+## 2. Using a Prebuilt Release Bundle (Zero Compilation)
+
+Download the matching CPU and/or CUDA tarball + `SHA256SUMS.txt` from [GitHub Releases](https://github.com/0xplemonade/shaman/releases):
+
+```bash
+# Verify checksums first:
+sha256sum -c SHA256SUMS.txt --ignore-missing
+
+# Extract a CPU bundle (e.g. x86_64-v3-avx2, or x86_64-generic for any x86-64 CPU):
+tar -xzf shaman-v0.1.0-linux-x86_64-v3-avx2.tar.gz
+export PATH="$PWD/shaman-v0.1.0-linux-x86_64-v3-avx2/bin:$PATH"
+
+# Quick sanity checks:
+shaman --help | head -n 10
+verify_cpu_ref
+shamagic-rs --mode selftest
+```
+
+*(For CUDA GPU bundles, `--cudart static` is baked in — you only need a working NVIDIA driver, no full CUDA Toolkit installation.)*
+
+---
+
+## 3. Workflow A — SHA-256 Paired-Lane Specs (`shamagic.py` + `shaman`)
+
+### 3.1 One-Command Build, Prune, Solve & Replay
+
+`tools/shamagic.py` requires Nejati's encoder + `espresso` (`WITH_ENCODER=1 scripts/fetch-deps.sh`):
+
+```bash
+# List the 8 built-in heuristic presets:
+python3 tools/shamagic.py presets
+
+# Build + solve the 20-step demo spec:
+python3 tools/shamagic.py run examples/sfs20_demo.json /tmp/sfs20_out --cpu 60 --seed 1
+
+# Build + bijectively prune dead prefix W[0..7] + solve with the ww-pruned preset:
+python3 tools/shamagic.py run examples/sfs16_firststep_demo.json /tmp/fs16_out \
+  --first-step 8 --preset ww-pruned --cpu 60 --seed 1
+```
+
+### 3.2 Two-Step Build & Direct `shaman` Execution
+
+Build a reusable CNF once, then sweep solver flags or seeds directly:
+
+```bash
+# 1. Compile JSON spec -> pruned DIMACS CNF:
+python3 tools/shamagic.py build examples/sfs16_firststep_demo.json /tmp/fs16.cnf --first-step 8
+
+# 2. Solve with single-core word-wise decisions + stabilize-only + model replay:
+build/shaman --expect=replay --ww-decide=2 --set stabilizeonly=1 --seed=1 --time=60 --model /tmp/fs16.cnf
+
+# 3. Solve with an 8-core pinned portfolio sharing short clauses (<= 6 lits):
+build/shaman --expect=replay --ww-decide=2 --set stabilizeonly=1 \
+  --threads=8 --cores=0,1,2,3,4,5,6,7 --share=6 --seed=1 --time=300 --model /tmp/fs16.cnf
+```
+
+### 3.3 Multi-Seed Campaign (`factory`) & Replay Verification
+
+```bash
+# Run seeds 1..16 across 4 parallel jobs (30s CPU each):
+python3 tools/shamagic.py factory examples/sfs16_firststep_demo.json /tmp/fs16_sweep \
+  --seeds 1-16 --jobs 4 --cpu 30 -- --ww-decide=2 --set stabilizeonly=1
+
+# Independently replay a saved model log back to FIPS-180-4 message words & chaining value:
+python3 tools/shamagic.py replay examples/sfs16_firststep_demo.json /tmp/fs16_out/instance.cnf /tmp/fs16_out/model.log
+```
+
+### 3.4 Most Useful `shaman` Flags
+
+| Flag | What It Does | When to Use |
+|---|---|---|
+| `--ww-decide=2` | Fixed word-wise modular-difference decision heuristic | Best default for open 20–26 step & SFS collision searches |
+| `--ww-decide=4 --ww-msb-first` | Dead-state pruning + MSB-first refinement | Strong on sparse/high-step characteristics |
+| `--set stabilizeonly=1` | Disables CaDiCaL focused/stabilize alternation | Huge speedup paired with `--ww-decide=2` on hard SFS instances |
+| `--threads=N --cores=0,1,...` | Diversified portfolio pinned to physical cores | Multi-core workstations / servers (avoid SMT siblings) |
+| `--share=6` | Shares learned clauses of length `<= 6` between workers | Multi-core hard SAT/UNSAT solves |
+| `--expect=collision` / `replay` | Verifies every SAT hit is a real SHA-256 collision (default) or valid pairspec replay | Use `replay` for `shamagic`/`pairspec` specs; `collision` for standard encodings |
+| `--assume=FILE` | Solves under literal assumptions & prints UNSAT core (`f ... 0`) | Diagnosing which pinned bits/rounds make a trail impossible |
+| `--audit=FILE` | Dumps every propagator reason clause for `build/audit` | Verifying propagator soundness on any new instance |
+| `--plain` | Runs unmodified CaDiCaL inside `shaman` (propagator off) | Fast A/B baseline and soundness cross-check |
+
+---
+
+## 4. Workflow B — Pure-Rust In-Memory GC Encoder (`shamagic-rs`)
+
+`shamagic-rs` builds compact dual-lane SHA-256 CNFs directly in RAM (~6 ms, zero Nejati/`espresso` dependency) and includes a rollbackable 2-bit Parity Union-Find propagator (`gc2bit`):
+
+```bash
+# Verify built-in FIPS-180-4, 2-bit Parity UF, and compact model self-tests:
+shamagic-rs --mode selftest
+
+# Append auxiliary-free prime-implicant message-expansion clauses up to step N onto a compact CNF:
+shamagic-rs --mode append-exp40 --in-cnf in.cnf --out-cnf out.cnf --order 32
+
+# Run multi-threaded GC + 2-bit Parity UF + in-memory CaDiCaL search on a GC spec file:
+shamagic-rs --mode gc --spec my_spec.txt --threads 4 --time 300 --out-hit hit.json
+
+# Run warm-incremental LNS mode (optionally relaxing active W words inside the core window):
+shamagic-rs --mode lns --spec my_spec.txt --threads 4 --time 300 --free-active-w --out-hit hit.json
+```
+
+---
+
+## 5. Workflow C — Signed-Difference Characteristics (`trail-rs`)
+
+`trail` consumes Li–Liu–Wang / AutoSHA2Collision `.cvc` models directly without STP:
+
+```bash
+# Search incrementally for tightening signed-difference characteristics:
+trail solve path/to/model.cvc --out /tmp/trail_out --time 120 --seed 1
+
+# Translate a .cvc model to DIMACS CNF + variable map:
+trail cnf path/to/model.cvc --out /tmp/model.cnf --map /tmp/model.map
+
+# Verify a characteristic solution against the .cvc model:
+trail check path/to/model.cvc /tmp/trail_out/solution.txt
+
+# Independently verify a collision JSON at specific round counts (SIMD SHA-256):
+trail check-collision result.json 29 30
+```
+
+---
+
+## 6. Workflow D — BLAKE3 Collisions & Differential Trails (`blake3/`)
+
+```bash
+# 1. Generate a twin-instance full 256-bit BLAKE3-R1 collision CNF:
+python3 blake3/gen_blake3_cnf.py --mode collide --rounds 1 --len1 64 --len2 64 \
+  --trunc-bits 256 --out /tmp/b3_r1.cnf
+
+# 2. Solve with blake3_shaman (~0.07 s on 1 core, with automatic verify_model() check):
+blake3/build/blake3_shaman --seed=1 --threads=1 /tmp/b3_r1.cnf > /tmp/b3_r1.out || test $? -eq 10
+
+# 3. Independently verify the concrete BLAKE3-R1 collision against blake3_ref.py:
+python3 blake3/gen_blake3_cnf.py --mode collide --rounds 1 --len1 64 --len2 64 \
+  --trunc-bits 256 --out /tmp/b3_r1.cnf --verify-output /tmp/b3_r1.out
+
+# 4. Search minimum-weight BLAKE3 differential trails (exact xdp+3 DFA + Lipmaa-Moriai xdp+2):
+blake3/build/blake3_diff_opt --rounds 2 --max-weight 40 --threads 4 --time 60 --json-out /tmp/b3_r2_trail.json
+```
+
+---
+
+## 7. Workflow E — SHA-3 / Keccak-$f[1600]$ Differential Trails (`keccak/`)
+
+```bash
+# Verify 24-round NIST FIPS-202 reference, L^-1, and chi_5 DDT:
+python3 keccak/keccak_ref.py
+
+# Search for a low-weight 3-round Keccak-f[1600] differential trail (zero CNF cardinality counters):
+keccak/build/keccak_shaman --r-trail 3 --w1-max 16 --w-tot-max 40 --timeout 30 --seed 1 --out /tmp/k3.json
+
+# Search for Period-32 internal-differential trails for 6-round SHA3-256:
+keccak/build/keccak_intdiff_shaman --timeout 60 --seed 1 --out /tmp/k6_intdiff.json
+```
+
+*(For standalone 5-round & 6-round SHA3-256 and 255-bit Pallas Poseidon-Orchard concrete collision solvers, see [`0xplemonade/hash-collision-solvers`](https://github.com/0xplemonade/hash-collision-solvers).)*
+
+---
+
+## 8. Workflow F — CUDA GPU Propagation & Schedule Mining (`gpu/`)
+
+```bash
+# 1. Exhaustive CPU reference verification (no GPU required):
+make -C gpu test-cpu
+
+# 2. Run GPU 4-bitplane Mapping A + Mapping B benchmark & parity check (set ARCH for your GPU):
+make -C gpu ARCH=sm_89 test-gpu   # sm_61 (GTX 1070), sm_80 (A100/30xx), sm_89 (4090), sm_90 (H100), sm_120 (Blackwell)
+
+# 3. Mine sparse SHA-256 differential message schedules across ALL rounds R = 16..64:
+make -C gpu ARCH=sm_89 sha256_schedule_blaster
+# Runs pure de-novo even if seeds.bin does not exist (60s budget):
+gpu/sha256_schedule_blaster ./seeds.bin ./atlas_raw.json ./telemetry.jsonl 60.0
+```
+
+---
+
+## 9. Workflow G — Soundness Auditing & Multi-Solver Cross-Checking (Always Do This!)
+
+Because custom IPASIR-UP propagators and SAT encoders occasionally have subtle edge-case bugs, **never rely on a single solver's verdict for an important result**:
+
+```bash
+# 1. One-command multi-solver cross-check (shaman vs shaman --plain vs stock cadical + DRAT vs kissat vs z3 + build/audit):
+python3 tools/crosscheck.py instance.cnf --audit --drat --timeout 60
+
+# 2. Manual reason-clause audit on a single run:
+build/shaman --expect=replay --audit=/tmp/reasons.dimacs instance.cnf
+build/audit instance.cnf /tmp/reasons.dimacs
+```
+
+- Every `SAT` hit must pass independent reference replay (`--expect=collision`, `shamagic.py replay`, `trail check-collision`, `blake3_ref.py`, or `keccak_ref.py`).
+- Every important `UNSAT` / impossibility claim must be confirmed with unmodified stock **CaDiCaL**, **Kissat** (with DRAT/`drat-trim` proof checking), and/or **Z3**.

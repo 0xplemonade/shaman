@@ -2,6 +2,8 @@
 
 A clean, standalone differential-cryptanalysis SAT toolkit built around an exact, SIMD-accelerated **4-bit pair-domain ARX / bit-slice IPASIR-UP propagator** for stock **CaDiCaL 3.1.0**, paired with an auto-CNF compiler (**`shamagic`**), a Rust signed-difference characteristic searcher (**`trail-rs`**), and reusable CUDA 4-bitplane GPU propagation kernels (**`gpu/`**).
 
+> **Documentation:** **[How to Use `shaman` (`docs/USAGE.md`)](docs/USAGE.md)** · **[Building, PGO, LLVM BOLT & Arch Porting (`docs/BUILDING.md`)](docs/BUILDING.md)** · **[Premade & Custom Heuristics (`docs/HEURISTICS.md`)](docs/HEURISTICS.md)** · **[Contributing (`CONTRIBUTING.md`)](CONTRIBUTING.md)**
+
 > **Companion Research — SHA-2 Double-Claw Standard-IV Lift:**
 > **`shaman` was the main catalyst behind discovering the Double-Claw.** Rapid SFS-core probing and exact 4-bit pair-domain carry auditing in `shaman` led directly to the **Double-Claw + Neutral `E[5..7]` Absorption** standard-IV lifting construction — formalized in Lean 4 (`9` all-width theorems, `0 sorry`) and independently verified in **[`0xplemonade/sha2-double-claw`](https://github.com/0xplemonade/sha2-double-claw)**.
 
@@ -143,7 +145,7 @@ See **[`docs/HEURISTICS.md`](docs/HEURISTICS.md)** for a complete guide to:
 - `tools/` — `shamagic.py` (auto-CNF CLI), `crosscheck.py` (multi-solver CaDiCaL/Kissat/Z3/audit cross-checker), `pairspec.py`, `prune_firststep.py`, `audit.cpp`, `fix_characteristic.py`
 - `shamagic-rs/` — Pure-Rust in-memory dual-lane SHA-256 GC SAT encoder, 2-bit Parity UF propagator, and hybrid CNF extender
 - `heuristics/` — premade heuristic presets (`presets.json`) and zero-C++ phase-hint generator (`example_phase_gen.py`)
-- `docs/` — [`BUILDING.md`](docs/BUILDING.md) (prerequisites, release matrix, PGO, LLVM BOLT & architecture porting guide) and [`HEURISTICS.md`](docs/HEURISTICS.md) (premade & custom heuristics)
+- `docs/` — [`USAGE.md`](docs/USAGE.md) (complete how-to-use guide), [`BUILDING.md`](docs/BUILDING.md) (prerequisites, release matrix, PGO, LLVM BOLT & architecture porting guide), and [`HEURISTICS.md`](docs/HEURISTICS.md) (premade & custom heuristics)
 - `trail-rs/` — Rust signed-difference characteristic searcher, SIMD SHA-256 verifier, and replay parity checker
 - `gpu/` — Header-only CUDA/C++17 4-bitplane SHA-256 propagator (`sha256_4bp.cuh`), dual-mapping GPU benchmark (`gpu_trail_prop.cu`), `R=16..64` CUDA schedule blaster (`sha256_schedule_blaster.cu`), and exhaustive CPU verifier (`verify_cpu_ref.cpp`)
 - `scripts/` — `fetch-deps.sh` (fetches pinned third-party dependencies into ignored `third_party/`) and `build-release.sh` (multi-CPU & multi-GPU release packager)
