@@ -1,0 +1,17 @@
+[package]
+name = "shamagic-rs"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Native Rust in-memory dual-lane SHA-256 GC SAT encoder, 2-bit Parity Union-Find propagator, and hybrid CNF builder"
+publish = false
+
+[[bin]]
+name = "shamagic-rs"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"

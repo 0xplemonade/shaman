@@ -37,29 +37,43 @@ build_cpu_bundle() {
     make -j"$NPROC" >/dev/null
   )
 
-  # Build shaman & audit against this exact-ISA CaDiCaL static library
+  # Build shaman, audit, and blake3 tools against this exact-ISA CaDiCaL static library
   make -C "$ROOT" clean >/dev/null
   make -C "$ROOT" -j"$NPROC" \
     CADICAL="$cdir" \
     OPT_FLAGS="-O3 -march=${gcc_march} -flto" \
     LDFLAGS="-flto" \
     build/shaman build/audit >/dev/null
+  make -C "$ROOT/blake3" clean >/dev/null
+  make -C "$ROOT/blake3" -j"$NPROC" \
+    CADICAL="$cdir" \
+    OPT_FLAGS="-O3 -march=${gcc_march} -flto" \
+    LDFLAGS="-flto" \
+    all >/dev/null
 
   # Build CPU 4-bitplane verifier
   g++ -O3 -march="${gcc_march}" -flto -std=c++17 -Wall -Wextra \
     "$ROOT/gpu/verify_cpu_ref.cpp" -o "$bdir/bin/verify_cpu_ref"
 
-  # Build trail-rs against this exact-ISA CaDiCaL static library
+  # Build trail-rs and shamagic-rs against this exact-ISA CaDiCaL static library
   (
     cd "$ROOT/trail-rs"
     CADICAL_DIR="$cdir" RUSTFLAGS="-C target-cpu=${rust_cpu}" \
       cargo build --release --target-dir "$WORK/cargo_${label}" >/dev/null
   )
+  (
+    cd "$ROOT/shamagic-rs"
+    CADICAL_DIR="$cdir" RUSTFLAGS="-C target-cpu=${rust_cpu}" \
+      cargo build --release --target-dir "$WORK/cargo_shamagic_${label}" >/dev/null
+  )
 
   cp "$ROOT/build/shaman" "$bdir/bin/shaman"
   cp "$ROOT/build/audit" "$bdir/bin/audit"
+  cp "$ROOT/blake3/build/blake3_shaman" "$bdir/bin/blake3_shaman"
+  cp "$ROOT/blake3/build/blake3_diff_opt" "$bdir/bin/blake3_diff_opt"
   cp "$WORK/cargo_${label}/release/trail" "$bdir/bin/trail"
-  strip "$bdir/bin/shaman" "$bdir/bin/audit" "$bdir/bin/verify_cpu_ref" "$bdir/bin/trail"
+  cp "$WORK/cargo_shamagic_${label}/release/shamagic-rs" "$bdir/bin/shamagic-rs"
+  strip "$bdir/bin/shaman" "$bdir/bin/audit" "$bdir/bin/blake3_shaman" "$bdir/bin/blake3_diff_opt" "$bdir/bin/verify_cpu_ref" "$bdir/bin/trail" "$bdir/bin/shamagic-rs"
 
   cp "$ROOT/LICENSE" "$ROOT/THIRD_PARTY_LICENSES.md" "$ROOT/README.md" "$bdir/"
   cat > "$bdir/BUILD_INFO.txt" <<EOF
@@ -102,11 +116,12 @@ build_cpu_bundle "x86_64-generic"   "x86-64"    "x86-64"
 build_cpu_bundle "x86_64-v3-avx2"   "x86-64-v3" "x86-64-v3"
 build_cpu_bundle "x86_64-v4-avx512" "x86-64-v4" "x86-64-v4"
 
-# Clean repo build dir after CPU loop
+# Clean repo build dirs after CPU loop
 make -C "$ROOT" clean >/dev/null
+make -C "$ROOT/blake3" clean >/dev/null
 
 # 2. CUDA GPU bundles (Pascal GTX 1070 -> Blackwell RTX 5090/PRO 6000 + universal fatbin)
-if [ -x "$NVCC" ]; then
+if [ -n "$NVCC" ] && [ -f "$NVCC" ] && [ -x "$NVCC" ]; then
   build_gpu_bundle "cuda-sm61-pascal"     -arch=sm_61
   build_gpu_bundle "cuda-sm80-ampere"     -arch=sm_80
   build_gpu_bundle "cuda-sm89-ada"        -arch=sm_89

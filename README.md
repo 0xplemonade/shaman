@@ -3,29 +3,52 @@
 A clean, standalone differential-cryptanalysis SAT toolkit built around an exact, SIMD-accelerated **4-bit pair-domain ARX / bit-slice IPASIR-UP propagator** for stock **CaDiCaL 3.1.0**, paired with an auto-CNF compiler (**`shamagic`**), a Rust signed-difference characteristic searcher (**`trail-rs`**), and reusable CUDA 4-bitplane GPU propagation kernels (**`gpu/`**).
 
 > **Companion Research — SHA-2 Double-Claw Standard-IV Lift:**
-> See **[`0xplemonade/sha2-double-claw`](https://github.com/0xplemonade/sha2-double-claw)** for the machine-checked Lean 4 formalization (`9` all-width theorems, `0 sorry`) and independent FIPS-180-4 verifier of the **Double-Claw + Neutral `E[5..7]` Absorption** standard-IV lifting mechanism discovered and validated alongside `shaman`.
+> **`shaman` was the main catalyst behind discovering the Double-Claw.** Rapid SFS-core probing and exact 4-bit pair-domain carry auditing in `shaman` led directly to the **Double-Claw + Neutral `E[5..7]` Absorption** standard-IV lifting construction — formalized in Lean 4 (`9` all-width theorems, `0 sorry`) and independently verified in **[`0xplemonade/sha2-double-claw`](https://github.com/0xplemonade/sha2-double-claw)**.
 
 > **Soundness & Cross-Checking Warning:**
 > SAT encoders, custom IPASIR-UP propagators, and GPU filters are complex and **we do find bugs in SAT solving from time to time**. Never rely on a single tool's `SAT` or `UNSAT` verdict for a serious result:
 > - **For every `SAT` hit:** independently replay the message pair through a standalone SHA-256 implementation (`shaman --expect=replay`, `trail check-collision`, or your own FIPS-180-4 script).
-> - **For every `UNSAT` / impossibility claim:** `shaman`'s external propagator does not emit DRAT/LRAT proofs — **always cross-check important `UNSAT` findings with unmodified stock CaDiCaL, Kissat (ideally with DRAT/LRAT proof checking), and/or Z3 (`QF_BV`)**, and audit propagator reasons with `shaman --audit=FILE` + `build/audit`.
+> - **For every `UNSAT` / impossibility claim:** `shaman`'s external propagator does not emit DRAT/LRAT proofs — **always cross-check important `UNSAT` findings with unmodified stock CaDiCaL, Kissat (ideally with DRAT/LRAT proof checking), and/or Z3 (`QF_BV`)**, and audit propagator reasons with `shaman --audit=FILE` + `build/audit`. We include a one-command cross-checker ([`tools/crosscheck.py`](tools/crosscheck.py)):
+  ```bash
+  python3 tools/crosscheck.py instance.cnf --audit --drat --timeout 60
+  ```
+
+---
+
+## Research Highlights & Measured Impact
+
+What `shaman`, `shamagic`, `blake3_shaman`, and `trail-rs` have enabled so far:
+
+- **Catalyst for the SHA-2 Double-Claw ([`0xplemonade/sha2-double-claw`](https://github.com/0xplemonade/sha2-double-claw)):** Using `shaman` to rapidly audit semi-free-start cores, carry propagation, and UNSAT assumption cores led directly to the all-width **Double-Claw + Neutral `E[5..7]` Absorption** standard-IV lift (up to `4w` simultaneous free bits — `<= 128` bits on SHA-256 — even at `s = 9` with `W[0..8]` common).
+- **Major speedups across reduced-round SHA-256 (`R=20..39`, including `R=37`, `R=38`, and `R=39`):**
+  - **4×–28× faster** than the 2024 `cadical-sha256` programmatic solver on published 20–25 step semi-free-start encodings, and **10×–50× faster** than plain CaDiCaL / Kissat / AE-Kissat-MAB / CryptoMiniSat on 20–22 step benchmarks.
+  - With `--ww-decide` + `--set stabilizeonly=1`, **38× faster** on open 23–25 step encodings and **35–78 s** on open 26-step encodings (vs 6,100–10,000 s reported previously).
+  - **`R=37`, `R=38`, and `R=39` SHA-256 collision & characteristic speedups:** `trail-rs` translates Li–Liu–Wang / AutoSHA2Collision `.cvc` models in **0.4 s** (`431k` clauses vs STP's `32–100 s` / `2.3M` clauses) and finds **39-step signed-difference characteristics in 65–74 s** on one core (vs `281–295 s` + `100 s` STP translation). Together with `shaman`, `shamagic-rs`, bijective dead-prefix pruning (`~30–47%` fewer vars / `~32–50%` fewer clauses), and Double-Claw standard-IV lifting, these tools drove major complexity and wall-clock breakthroughs across **37-step, 38-step, and 39-step SHA-256** collision research.
+- **Record-setting reduced-round BLAKE3 & SHA3-256 (Keccak) collision results:**
+  - **BLAKE3 ([`blake3/`](blake3/)):** Reusing `shaman`'s exact 4-bit pair-domain propagator (`blake3_shaman`) solves full 256-bit BLAKE3-R1 collisions in **`0.066–0.11 s`** on 1 core (**`14.7×` faster** than stock CaDiCaL and **`8.0×` faster** than CryptoMiniSat5); paired with `blake3_diff_opt` (exact `xdp+3` DFA + Lipmaa–Moriai `xdp+2` optimizer), this workflow directly supported **world-record reduced-round BLAKE3** collision complexities on the HashSmash frontier alongside machine-checked Lean 4 obstructions.
+  - **SHA3-256 (Keccak) R=6:** The companion SAT/algebraic differential workflow — paired with linearized $\chi_5$ derivative analysis formalized in `Chi5DerivativeLinearization.lean` — directly supported **world-record 6-round SHA3-256** collision complexities on the HashSmash frontier.
+- **Machine-checked Lean 4 proof corpus ([`0xplemonade/hash-collision-frontier`](https://github.com/0xplemonade/hash-collision-frontier)):** 17 zero-`sorry` Lean 4 modules (13 newly added across PRs #1–#7) formalizing the Double-Claw, Single-Claw, Dual-E, Stride-9 & 3-step `W`-eliminations, solver soundness, BLAKE3 ARX/fold/parity obstructions, $\chi_5$ linearization, and Poseidon-Orchard claw barriers.
 
 ---
 
 ## Components
 
 1. **`shaman` (`src/`):** Stock **CaDiCaL 3.1.0** coupled via IPASIR-UP with an exact, SIMD & L1/L2-cache-optimized **4-bit pair-domain propagator** (`pairtab`, `shaprop`, `wordwise` — generic across 32-bit ARX/bit-slice primitives with modular additions and 3-input bit-slices), shipping with the SHA-256 Nejati model builder, `c first_step <S0>` dead-prefix rewind verification, multi-threaded clause sharing, and independent clause auditor (`tools/audit.cpp`).
-2. **`shamagic` (`tools/shamagic.py` + `tools/pairspec.py` + `tools/prune_firststep.py`):** Auto-CNF workflow turning high-level JSON paired-lane specs into Nejati encoder CNFs with Sinz cardinality counters, `mod_zero` modular word relations, AutoSHA2 trail import, optional bijective dead-prefix pruning (`--first-step S0`), solver execution, and independent FIPS-180-4 replay verification.
+2. **`shamagic` (`tools/shamagic.py` + `shamagic-rs/`):**
+   - **`tools/shamagic.py`** (`pairspec.py` + `prune_firststep.py`): Auto-CNF workflow turning high-level JSON paired-lane specs into Nejati encoder CNFs with Sinz cardinality counters, `mod_zero` modular word relations, AutoSHA2 trail import, bijective dead-prefix pruning (`--first-step S0`), preset execution (`--preset NAME`), and FIPS-180-4 replay verification.
+   - **`shamagic-rs/`**: Pure-Rust (zero Cargo deps) in-memory dual-lane SHA-256 GC SAT encoder (~7–8× smaller CNFs with zero Nejati/`espresso` dependency), rollbackable 2-bit Parity Union-Find propagator (`gc2bit`), and prime-implicant hybrid CNF extender (`append-exp40`).
+   - **`tools/crosscheck.py`**: One-command multi-solver cross-checker comparing `shaman`, `shaman --plain`, stock `cadical` (+ optional DRAT/`drat-trim`), `kissat`, and `z3`, plus `build/audit`.
 3. **`trail` (`trail-rs/`):** Fast **Rust signed-difference characteristic searcher** reading Li–Liu–Wang / AutoSHA2Collision `.cvc` (STP) models directly, encoding `BVPLUS` sums via Bailleux–Boufkhad totalisers, searching incrementally in one CaDiCaL instance across tightening bounds, verifying every model against the `.cvc`, and checking collisions with SIMD SHA-256.
-4. **`gpu/` (`gpu/sha256_4bp.cuh`, `gpu/gpu_trail_prop.cu`, `gpu/verify_cpu_ref.cpp`):** Reusable header-only CUDA / C++17 **4-bitplane generalized-condition propagator** implementing both **Mapping A** (1 warp = 1 state, 32-lane `__shfl_sync` Kogge–Stone carry-pair DP) and **Mapping B** (1 thread = 1 state, `LOP3.LUT` + `SHF.R` parallel LNS / cube-and-conquer & SMEM-resident schedule filtering), verified bit-exact against CPU.
+4. **`blake3/` (`blake3/blake3_shaman.cpp`, `blake3/blake3_diff_opt.cpp`, `blake3/gen_blake3_cnf.py`, `blake3/gen_blake3_diff_cnf.py`, `blake3/blake3_ref.py`):** Full **BLAKE3 (`R=1..7`) ARX port** reusing `shaman`'s exact 4-bit pair-domain propagator and word-wise engine (`14.7×` faster than stock CaDiCaL on BLAKE3-R1 full 256-bit collisions), plus an incremental CaDiCaL 3.1.0 `xdp+3` DFA + Lipmaa–Moriai `xdp+2` differential trail optimizer.
+5. **`gpu/` (`gpu/sha256_4bp.cuh`, `gpu/gpu_trail_prop.cu`, `gpu/verify_cpu_ref.cpp`):** Reusable header-only CUDA / C++17 **4-bitplane generalized-condition propagator** implementing both **Mapping A** (1 warp = 1 state, 32-lane `__shfl_sync` Kogge–Stone carry-pair DP) and **Mapping B** (1 thread = 1 state, `LOP3.LUT` + `SHF.R` parallel LNS / cube-and-conquer & SMEM-resident schedule filtering), verified bit-exact against CPU.
 
 ---
 
 ## 1. Prerequisites, Prebuilt Releases & Building (`docs/BUILDING.md`)
 
-- **What you need to compile from source:** C++17 compiler (`g++ >= 10` or `clang++ >= 13`), `make`, `git`, Python `>= 3.10` (`shamagic` / `pairspec`), Rust `>= 1.75` (`trail-rs`), and NVIDIA CUDA Toolkit (`nvcc >= 11.8`, or **`>= 12.8`** for `sm_120` Blackwell) for `gpu/`.
+- **What you need to compile from source:** C++17 compiler (`g++ >= 10` or `clang++ >= 13`), `make`, `git`, Python `>= 3.10` (`shamagic` / `pairspec` / `crosscheck`), Rust `>= 1.75` (`trail-rs` / `shamagic-rs`), and NVIDIA CUDA Toolkit (`nvcc >= 11.8`, or **`>= 12.8`** for `sm_120` Blackwell) for `gpu/`.
 - **Prebuilt Releases:** Download ready-to-run Linux binaries on the **[GitHub Releases](https://github.com/0xplemonade/shaman/releases)** page — including **`x86_64-generic`**, **`x86_64-v3` (AVX2/BMI2)**, **`x86_64-v4` (AVX-512)** CPU bundles and **`sm_61` (GTX 1070/1080 Pascal)**, **`sm_80` (Ampere)**, **`sm_89` (RTX 4090/L4 Ada)**, **`sm_90` (H100 Hopper)**, **`sm_120` (RTX 5090 / PRO 6000 Blackwell)**, and universal **`cuda-fatbin`** GPU bundles.
-- **For maximum speed:** prebuilt binaries are great for quick runs, but for heavy campaigns **build locally with `-O3 -march=native -flto` + PGO + LLVM BOLT (`-Wl,--emit-relocs` + `perf` + `llvm-bolt`)** — see **[`docs/BUILDING.md`](docs/BUILDING.md)** for exact copy-paste build, PGO, and BOLT recipes!
+- **For maximum speed & architecture porting:** prebuilt binaries are great for quick runs, but for heavy campaigns **build locally with `-O3 -march=native -flto` + PGO + LLVM BOLT (`-Wl,--emit-relocs` + `perf` + `llvm-bolt`)** and tune for your exact CPU/GPU micro-architecture (Intel AVX-512/BMI2/SHA-NI, AMD Zen 2/3/4/5 CCX/BMI2, ARM64/Apple Silicon `mcpu=native` + `EOR3`/`BCAX`, NVIDIA `LOP3.LUT`/`SHF.R`/SMEM across `sm_61..sm_120`, or porting `shaman` to new ARX ciphers) — see **[`docs/BUILDING.md`](docs/BUILDING.md)**!
 
 ```bash
 # Fetch and build pinned CaDiCaL 3.1.0 (MIT, fetched not vendored):
@@ -114,9 +137,11 @@ See **[`docs/HEURISTICS.md`](docs/HEURISTICS.md)** for a complete guide to:
 ## Repository Layout
 
 - `src/` — `shaman` C++17 solver (`pairtab`, `model`, `shaprop`, `wordwise`, `main`)
-- `tools/` — `shamagic.py` (auto-CNF CLI), `pairspec.py`, `prune_firststep.py`, `audit.cpp`, `fix_characteristic.py`
+- `blake3/` — BLAKE3 (`R=1..7`) ARX port (`blake3_shaman`, `blake3_diff_opt`, `gen_blake3_cnf.py`, `gen_blake3_diff_cnf.py`, `blake3_ref.py`)
+- `tools/` — `shamagic.py` (auto-CNF CLI), `crosscheck.py` (multi-solver CaDiCaL/Kissat/Z3/audit cross-checker), `pairspec.py`, `prune_firststep.py`, `audit.cpp`, `fix_characteristic.py`
+- `shamagic-rs/` — Pure-Rust in-memory dual-lane SHA-256 GC SAT encoder, 2-bit Parity UF propagator, and hybrid CNF extender
 - `heuristics/` — premade heuristic presets (`presets.json`) and zero-C++ phase-hint generator (`example_phase_gen.py`)
-- `docs/` — [`BUILDING.md`](docs/BUILDING.md) (prerequisites, release matrix, PGO & LLVM BOLT guide) and [`HEURISTICS.md`](docs/HEURISTICS.md) (premade & custom heuristics)
+- `docs/` — [`BUILDING.md`](docs/BUILDING.md) (prerequisites, release matrix, PGO, LLVM BOLT & architecture porting guide) and [`HEURISTICS.md`](docs/HEURISTICS.md) (premade & custom heuristics)
 - `trail-rs/` — Rust signed-difference characteristic searcher, SIMD SHA-256 verifier, and replay parity checker
 - `gpu/` — Header-only CUDA/C++17 4-bitplane SHA-256 propagator (`sha256_4bp.cuh`), dual-mapping GPU benchmark (`gpu_trail_prop.cu`), and exhaustive CPU verifier (`verify_cpu_ref.cpp`)
 - `scripts/` — `fetch-deps.sh` (fetches pinned third-party dependencies into ignored `third_party/`) and `build-release.sh` (multi-CPU & multi-GPU release packager)
@@ -127,8 +152,28 @@ See **[`docs/HEURISTICS.md`](docs/HEURISTICS.md)** for a complete guide to:
 
 ## Related Repositories
 
-- **[`0xplemonade/sha2-double-claw`](https://github.com/0xplemonade/sha2-double-claw)** — Machine-checked Lean 4 formalization and FIPS-180-4 verifier of the SHA-2 Double-Claw + Neutral `E[5..7]` Absorption standard-IV lift discovered alongside `shaman`.
+- **[`0xplemonade/hash-trail-atlas`](https://github.com/0xplemonade/hash-trail-atlas)** — Verified companion dataset of **158** GPU-mined SHA-256 differential schedule champions (`R=16..39` and `R=41..64`), R=28/29/38/39 signed-difference characteristics & specs, and BLAKE3 R=1..3 collision witnesses and differential trails (kept separate so `shaman` stays lean).
+- **[`0xplemonade/sha2-double-claw`](https://github.com/0xplemonade/sha2-double-claw)** — Machine-checked Lean 4 formalization and FIPS-180-4 verifier of the SHA-2 Double-Claw + Neutral `E[5..7]` Absorption standard-IV lift discovered via `shaman`.
+- **[`0xplemonade/hash-collision-frontier`](https://github.com/0xplemonade/hash-collision-frontier)** — Merged Lean 4 proof corpus (`17` zero-`sorry` modules: upstream + our 13 newly added modules across PRs #1–#7) on SHA-256, BLAKE3, SHA3/Keccak $\chi_5$, Poseidon-Orchard, and CDCL/4BP solver soundness.
 - **[`0xplemonade/poseidon-orchard-claw-barriers`](https://github.com/0xplemonade/poseidon-orchard-claw-barriers)** — Lean 4 formal claw impossibility proofs and empirical X-ray on Zcash Orchard Poseidon.
+
+---
+
+## Citing & Giving Credit
+
+If you find a collision, differential trail, impossibility proof, speedup, or anything else of value using **`shaman`** (`shaman`, `shamagic`, `shamagic-rs`, `blake3_shaman`, `blake3_diff_opt`, `trail-rs`, or `gpu/`), **please mention `shaman` (`https://github.com/0xplemonade/shaman`) in your report, write-up, benchmark, or paper** to give credit!
+
+You can also use GitHub's **"Cite this repository"** button ([`CITATION.cff`](CITATION.cff)) or the BibTeX entry below:
+
+```bibtex
+@software{shaman_arx_sat,
+  author  = {0xplemonade},
+  title   = {shaman: 4-Bit Pair-Domain ARX SAT Toolkit for SHA-256 and BLAKE3 Cryptanalysis},
+  url     = {https://github.com/0xplemonade/shaman},
+  version = {0.1.0},
+  year    = {2026}
+}
+```
 
 ---
 
@@ -142,6 +187,6 @@ Many thanks to the open-source tools and researchers whose work this toolkit bui
 - **`cadical-sha256`** (`nahiyan/cadical-sha256`, MIT License — Nahiyan Alamgir, Saeed Nejati, Curtis Bright): inspiration for `--ww-decide`, with two unmodified MIT-licensed reference files in `tests/ww_ref/` for differential unit testing.
 - **Saeed Nejati's SHA-256 Collision Encoder** (`nahiyan/cryptanalysis`, fetched not vendored), **`espresso-logic`** (`classabbyamp/espresso-logic`, MIT License, fetched not vendored), and **`nahiyan/sha256-data`** (published 20-step semi-free-start witness fixture in `tests/data/sfs20_seed1.json`).
 - **Li, Liu & Wang** (EUROCRYPT 2024, `Peace9911/sha_2_attack`) and **Zhang et al.** (`Zhang-SDU/AutoSHA2Collision`) for the signed-difference `.cvc` models consumed by `trail-rs`.
-- **De Cannière & Rechberger** (ASIACRYPT 2006), **Mendel, Nad & Schlaeffer** (ASIACRYPT 2011 / EUROCRYPT 2013), **Bailleux & Boufkhad** (CP 2003), and **Sinz** (CP 2005) for the foundational differential-cryptanalysis and cardinality-encoding methods.
+- **De Cannière & Rechberger** (ASIACRYPT 2006), **Mendel, Nad & Schlaeffer** (ASIACRYPT 2011 / EUROCRYPT 2013), **Lipmaa & Moriai** (FSE 2001, `xdp+`), **O'Connor, Aumasson, Neves & Wilcox-O'Hearn** (BLAKE3 specification), **Bailleux & Boufkhad** (CP 2003), and **Sinz** (CP 2005) for the foundational differential-cryptanalysis, ARX, and cardinality-encoding methods.
 - **NVIDIA Flare / Hyperflare** (`NVIDIA/hyperflare-inference`, `local-inference-lab/hyperflare-recipes`) for architectural inspiration around zero-Python Rust/CUDA orchestration, L2-aware buffer sizing, and GPU/CPU co-design in our GPU exploration work (no Flare code is included in this repository).
 - **`serde` & `serde_json`** (MIT / Apache-2.0, fetched via Cargo by `trail-rs`).

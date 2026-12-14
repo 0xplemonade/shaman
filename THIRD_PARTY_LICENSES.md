@@ -85,7 +85,12 @@ foundational research and architectural inspiration:
 - **Zhi Li, Fukang Liu & Gaoli Wang** (EUROCRYPT 2024, ePrint 2024/349, `Peace9911/sha_2_attack`)
   and **Zhang et al.** (`Zhang-SDU/AutoSHA2Collision`) — signed-difference STP `.cvc` models
   read natively by `trail-rs`.
-- **Olivier Bailleux & Yacine Boufkhad** (CP 2003) — totalizer cardinality encodings (`trail-rs`).
+- **Helger Lipmaa & Shiho Moriai** (*Efficient Algorithms for Computing Differential Properties
+  of Addition*, FSE 2001) — exact `xdp+` differential addition criteria (`blake3/`).
+- **Jack O'Connor, Jean-Philippe Aumasson, Samuel Neves & Zooko Wilcox-O'Hearn** (*BLAKE3:
+  One Function, Fast Everywhere*, 2020) — official BLAKE3 specification and public test vectors
+  verified in `blake3/blake3_ref.py`.
+- **Olivier Bailleux & Yacine Boufkhad** (CP 2003) — totalizer cardinality encodings (`trail-rs`, `blake3/`).
 - **Carsten Sinz** (CP 2005) — sequential counter cardinality encodings (`tools/pairspec.py`).
 - **NVIDIA Flare / Hyperflare** (`NVIDIA/hyperflare-inference`, `local-inference-lab/hyperflare-recipes`) —
   architectural inspiration for zero-Python Rust/CUDA orchestration, L2-aware buffer sizing,

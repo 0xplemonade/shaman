@@ -1,7 +1,9 @@
 build/
+blake3/build/
 dist/
 third_party/
 trail-rs/target/
+shamagic-rs/target/
 gpu/verify_cpu_ref
 gpu/gpu_trail_prop
 __pycache__/

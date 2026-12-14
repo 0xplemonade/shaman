@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+title: "shaman: 4-Bit Pair-Domain ARX SAT Toolkit for SHA-256 and BLAKE3 Cryptanalysis"
+message: "If you find anything of value using shaman, shamagic, shamagic-rs, blake3_shaman, trail-rs, or gpu/, please mention and cite this repository in your report, write-up, or paper."
+type: software
+authors:
+  - alias: "0xplemonade"
+repository-code: "https://github.com/0xplemonade/shaman"
+url: "https://github.com/0xplemonade/shaman"
+license: MIT
+version: 0.1.0
+keywords:
+  - sha256
+  - blake3
+  - cryptanalysis
+  - sat-solver
+  - cadical
+  - ipasir-up
+  - differential-cryptanalysis
+  - cuda
