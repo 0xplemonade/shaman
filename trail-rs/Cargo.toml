@@ -1,0 +1,20 @@
+[package]
+name = "trail"
+version = "0.1.0"
+edition = "2021"
+description = "Signed-difference characteristic search for SHA-256: reads the CVC models of Li-Liu-Wang and AutoSHA2Collision, writes CNF with named variables and searches it incrementally with CaDiCaL"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[[bin]]
+name = "trail"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+debug = 1

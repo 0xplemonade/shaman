@@ -1,0 +1,12 @@
+build/
+third_party/
+trail-rs/target/
+__pycache__/
+*.pyc
+*.o
+*.a
+*.log
+*.cnf
+*.cnf.json
+*.out
+.DS_Store
