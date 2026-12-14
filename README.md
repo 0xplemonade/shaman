@@ -27,7 +27,7 @@ What `shaman`, `shamagic`, `blake3_shaman`, and `trail-rs` have enabled so far:
 - **Record-setting reduced-round BLAKE3 & SHA3-256 (Keccak) collision results:**
   - **BLAKE3 ([`blake3/`](blake3/)):** Reusing `shaman`'s exact 4-bit pair-domain propagator (`blake3_shaman`) solves full 256-bit BLAKE3-R1 collisions in **`0.066–0.11 s`** on 1 core (**`14.7×` faster** than stock CaDiCaL and **`8.0×` faster** than CryptoMiniSat5); paired with `blake3_diff_opt` (exact `xdp+3` DFA + Lipmaa–Moriai `xdp+2` optimizer), this workflow directly supported **world-record reduced-round BLAKE3** collision complexities on the HashSmash frontier alongside machine-checked Lean 4 obstructions.
   - **SHA3-256 (Keccak) R=6:** The companion SAT/algebraic differential workflow — paired with linearized $\chi_5$ derivative analysis formalized in `Chi5DerivativeLinearization.lean` — directly supported **world-record 6-round SHA3-256** collision complexities on the HashSmash frontier.
-- **Machine-checked Lean 4 proof corpus ([`0xplemonade/hash-collision-frontier`](https://github.com/0xplemonade/hash-collision-frontier)):** 17 zero-`sorry` Lean 4 modules (13 newly added across PRs #1–#7) formalizing the Double-Claw, Single-Claw, Dual-E, Stride-9 & 3-step `W`-eliminations, solver soundness, BLAKE3 ARX/fold/parity obstructions, $\chi_5$ linearization, and Poseidon-Orchard claw barriers.
+- **Machine-checked Lean 4 proof corpus (our merged fork [`0xplemonade/hash-collision-frontier`](https://github.com/0xplemonade/hash-collision-frontier)):** `17` zero-`sorry` Lean 4 modules already merged on `main` (upstream + our 13 newly added modules across PRs #1–#7) formalizing the Double-Claw, Single-Claw, Dual-E, Stride-9 & 3-step `W`-eliminations, solver soundness, BLAKE3 ARX/fold/parity obstructions, $\chi_5$ linearization, and Poseidon-Orchard claw barriers.
 
 ---
 
@@ -154,8 +154,14 @@ See **[`docs/HEURISTICS.md`](docs/HEURISTICS.md)** for a complete guide to:
 
 - **[`0xplemonade/hash-trail-atlas`](https://github.com/0xplemonade/hash-trail-atlas)** — Verified companion dataset of **158** GPU-mined SHA-256 differential schedule champions (`R=16..39` and `R=41..64`), R=28/29/38/39 signed-difference characteristics & specs, and BLAKE3 R=1..3 collision witnesses and differential trails (kept separate so `shaman` stays lean).
 - **[`0xplemonade/sha2-double-claw`](https://github.com/0xplemonade/sha2-double-claw)** — Machine-checked Lean 4 formalization and FIPS-180-4 verifier of the SHA-2 Double-Claw + Neutral `E[5..7]` Absorption standard-IV lift discovered via `shaman`.
-- **[`0xplemonade/hash-collision-frontier`](https://github.com/0xplemonade/hash-collision-frontier)** — Merged Lean 4 proof corpus (`17` zero-`sorry` modules: upstream + our 13 newly added modules across PRs #1–#7) on SHA-256, BLAKE3, SHA3/Keccak $\chi_5$, Poseidon-Orchard, and CDCL/4BP solver soundness.
+- **[`0xplemonade/hash-collision-frontier`](https://github.com/0xplemonade/hash-collision-frontier)** — **Our merged Lean 4 proof fork** (`17` zero-`sorry` modules already merged on `main`: upstream + our 13 newly added modules across PRs #1–#7 on SHA-256, BLAKE3, SHA3/Keccak $\chi_5$, Poseidon-Orchard, and CDCL/4BP solver soundness; PRs #2–#7 are open upstream against `devonjonte/hash-collision-frontier`).
 - **[`0xplemonade/poseidon-orchard-claw-barriers`](https://github.com/0xplemonade/poseidon-orchard-claw-barriers)** — Lean 4 formal claw impossibility proofs and empirical X-ray on Zcash Orchard Poseidon.
+
+---
+
+## Contributing
+
+Contributions (new heuristics, ARX cipher ports, CPU/GPU micro-architecture optimizations, bug reports, and soundness audits) are very welcome — see **[`CONTRIBUTING.md`](CONTRIBUTING.md)** for the full build, verification, and cross-checking checklist!
 
 ---
 
