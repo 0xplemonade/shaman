@@ -15,6 +15,7 @@ Start with [`README.md`](README.md), [`docs/USAGE.md`](docs/USAGE.md), and [`doc
 | `keccak/` | SHA-3 / Keccak-$f[1600]$ IPASIR-UP differential & Period-32 internal-differential trail solvers (`keccak_shaman.cpp`, `keccak_intdiff_shaman.cpp`, `keccak_ref.{c,py}`) | C++17 + C11 + Python (`make -C keccak`) |
 | `tools/` | `shamagic.py` (auto-CNF CLI wrapping `pairspec.py` + `prune_firststep.py`), `crosscheck.py` (multi-solver SAT/UNSAT cross-checker), `audit.cpp` (independent reason auditor), `fix_characteristic.py` | Python 3 + C++17 |
 | `shamagic-rs/` | Pure-Rust (zero external Cargo deps) in-memory dual-lane SHA-256 GC SAT encoder, rollbackable 2-bit Parity UF (`gc2bit`), and hybrid CNF extender | Rust (`cargo build --release`) |
+| `proofs/` | Pure-kernel Lean 4 (`0 sorry`, `0 bv_decide`, `0 native_decide`) proofs for `shamagic-rs` 2-bit Parity UF, SHA-2 Quotient/`T1`-elim/dead-prefix/zero-spine bijections, and BLAKE3 R2 MSB eraser | Lean 4 (`lean proofs/*.lean`) |
 | `trail-rs/` | Rust signed-difference characteristic searcher reading `.cvc` models directly + SIMD SHA-256 `check-collision` & `replay` verifiers | Rust (`cargo build --release`) |
 | `gpu/` | Header-only CUDA/C++17 4-bitplane propagator (`sha256_4bp.cuh`), Mapping A + B benchmark (`gpu_trail_prop.cu`), exhaustive CPU verifier (`verify_cpu_ref.cpp`), and `R=16..64` CUDA schedule blaster (`sha256_schedule_blaster.cu`) | CUDA + C++17 (`make -C gpu`) |
 | `heuristics/` | 8 premade heuristic presets (`presets.json`) and zero-C++ phase-hint template (`example_phase_gen.py`) | JSON + Python |
