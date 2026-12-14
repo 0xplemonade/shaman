@@ -1,0 +1,66 @@
+name: Release CPU Bundles
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release tag (e.g. v0.1.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux-cpu-bundles:
+    name: Build & Verify Linux x86_64 CPU Release Tarballs
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Fetch CaDiCaL 3.1.0
+        run: scripts/fetch-deps.sh
+
+      - name: Build generic, x86-64-v3 (AVX2), and x86-64-v4 (AVX-512) CPU bundles
+        env:
+          VER: ${{ inputs.version || github.ref_name }}
+        run: |
+          DIST_DIR="$PWD/dist/$VER" NVCC="" scripts/build-release.sh "$VER"
+          (cd "dist/$VER" && sha256sum -c SHA256SUMS.txt)
+
+      - name: Guard 0 AVX/AVX2/AVX-512 instructions in x86_64-generic bundle
+        env:
+          VER: ${{ inputs.version || github.ref_name }}
+        run: |
+          WORK=$(mktemp -d)
+          tar -C "$WORK" -xzf "dist/$VER/shaman-${VER}-linux-x86_64-generic.tar.gz"
+          for bin in "$WORK/shaman-${VER}-linux-x86_64-generic/bin"/*; do
+            cnt=$(objdump -d "$bin" | grep -cE '\t(v[a-z0-9]+|vp[a-z0-9]+)[ \t]+.*(%ymm|%zmm)' || true)
+            echo "$(basename "$bin") AVX(ymm/zmm) insns: $cnt"
+            test "$cnt" -eq 0
+          done
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: shaman-cpu-bundles
+          path: dist/*/*
+
+      - name: Attach CPU bundles to GitHub Release on tag push
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VER: ${{ github.ref_name }}
+        run: |
+          if gh release view "$VER" >/dev/null 2>&1; then
+            gh release upload "$VER" "dist/$VER"/*.tar.gz --clobber
+          else
+            gh release create "$VER" "dist/$VER"/*.tar.gz "dist/$VER/SHA256SUMS.txt" \
+              --title "shaman $VER" --generate-notes
+          fi

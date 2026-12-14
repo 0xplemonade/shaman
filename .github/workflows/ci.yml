@@ -1,0 +1,96 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cpp-core-blake3-keccak:
+    name: C++ Core + BLAKE3 + Keccak + CPU 4BP + Crosscheck
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential python3 git curl
+
+      - name: Fetch & build CaDiCaL 3.1.0
+        run: scripts/fetch-deps.sh
+
+      - name: Build & test core shaman + audit (~7.8M checks)
+        run: |
+          make -j"$(nproc)" all build/audit test
+
+      - name: Build & test blake3/ ARX solver suite (live BLAKE3-R1 256-bit collision)
+        run: |
+          make -C blake3 -j"$(nproc)" test
+
+      - name: Build & test keccak/ SHA-3 IPASIR-UP solver suite
+        run: |
+          make -C keccak -j"$(nproc)" test
+
+      - name: Build & test gpu/ exhaustive CPU 4-bitplane verifier
+        run: |
+          make -C gpu test-cpu
+
+      - name: Cross-check shaman vs shaman-plain vs stock CaDiCaL + audit
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          Path("/tmp/tiny_unsat.cnf").write_text("p cnf 2 4\n1 2 0\n1 -2 0\n-1 2 0\n-1 -2 0\n")
+          PY
+          python3 tools/crosscheck.py /tmp/tiny_unsat.cnf --solvers shaman,shaman-plain,cadical --timeout 15
+
+  rust-trail-and-shamagic-rs:
+    name: Rust (trail-rs + shamagic-rs)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Fetch & build CaDiCaL 3.1.0
+        run: scripts/fetch-deps.sh
+
+      - name: Test trail-rs (unit + integration + replay parity)
+        run: |
+          cd trail-rs
+          cargo test --release
+          python3 tests/replay_parity.py
+
+      - name: Test shamagic-rs (unit + live selftest)
+        run: |
+          cd shamagic-rs
+          cargo test --release
+          cargo build --release
+          target/release/shamagic-rs --mode selftest
+
+  generic-isa-and-python-checks:
+    name: x86-64 Generic 0-AVX Guard & Python/Preset Checks
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify Python syntax & heuristic presets JSON
+        run: |
+          python3 -m py_compile tools/*.py blake3/*.py keccak/*.py heuristics/*.py tests/test_pairspec.py
+          python3 tools/shamagic.py presets
+          python3 -c 'import json; d=json.load(open("heuristics/presets.json")); assert len(d["presets"]) >= 8'
+
+      - name: Verify x86-64 baseline build emits 0 AVX/AVX2/AVX-512 instructions
+        run: |
+          scripts/fetch-deps.sh
+          (cd third_party/cadical && make clean >/dev/null && ./configure CXXFLAGS="-O3 -march=x86-64 -DNDEBUG" >/dev/null && make -j"$(nproc)" >/dev/null)
+          make -j"$(nproc)" OPT_FLAGS="-O3 -march=x86-64 -flto" LDFLAGS="-flto" build/shaman build/audit
+          cnt=$(objdump -d build/shaman | grep -cE '\t(v[a-z0-9]+|vp[a-z0-9]+)[ \t]+.*(%ymm|%zmm)' || true)
+          echo "generic/shaman AVX(ymm/zmm) instructions: $cnt"
+          test "$cnt" -eq 0
