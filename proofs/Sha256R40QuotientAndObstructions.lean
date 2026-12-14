@@ -1295,4 +1295,247 @@ theorem ten_round_3bit_lsb_obstruction {w : Nat} (hw : 0 < w)
 #print axioms ten_round_exact_cancellation_laws
 #print axioms ten_round_3bit_lsb_obstruction
 
+-- ============================================================================
+-- Section 5: Rotated `exactR1` 2-Step (`ae[19] → ae[18]`) Carry-Boundary Obstruction
+--            Refuting `A_L[14] = A_R[14]` for All `k ∈ {27, 28, 29, 30, 31}`
+-- ============================================================================
+
+/-- FIPS-180-4 SHA-256 state rotation `Σ₀(x) = ROTR²(x) ⊕ ROTR¹³(x) ⊕ ROTR²²(x)`. -/
+def sha256_S0 (x : BitVec 32) : BitVec 32 :=
+  x.rotateRight 2 ^^^ x.rotateRight 13 ^^^ x.rotateRight 22
+
+private theorem getLsbD_rotateRight_32 (x : BitVec 32) (r i : Nat) (hr : r < 32) (hi : i < 32) :
+    (x.rotateRight r).getLsbD i = x.getLsbD ((i + r) % 32) := by
+  have hmod : r % 32 = r := Nat.mod_eq_of_lt hr
+  simp only [BitVec.getLsbD_rotateRight, hi, hmod, decide_true, Bool.true_and]
+  split <;> exact congrArg x.getLsbD (by omega)
+
+private theorem getLsbD_sha256_S0 (x : BitVec 32) (i : Nat) (hi : i < 32) :
+    (sha256_S0 x).getLsbD i =
+      xor (xor (x.getLsbD ((i + 2) % 32)) (x.getLsbD ((i + 13) % 32)))
+          (x.getLsbD ((i + 22) % 32)) := by
+  dsimp only [sha256_S0]
+  simp only [BitVec.getLsbD_xor]
+  rw [getLsbD_rotateRight_32 x 2 i (by omega) hi,
+      getLsbD_rotateRight_32 x 13 i (by omega) hi,
+      getLsbD_rotateRight_32 x 22 i (by omega) hi]
+
+private theorem carry_eq_of_lowbits_eq {w : Nat} (x₁ y₁ x₂ y₂ : BitVec w) (c : Bool) :
+    ∀ n, (∀ j, j < n → x₁.getLsbD j = x₂.getLsbD j) →
+         (∀ j, j < n → y₁.getLsbD j = y₂.getLsbD j) →
+         BitVec.carry n x₁ y₁ c = BitVec.carry n x₂ y₂ c
+  | 0, _, _ => by simp [BitVec.carry_zero]
+  | n + 1, hx, hy => by
+    rw [BitVec.carry_succ, BitVec.carry_succ,
+        hx n (by omega), hy n (by omega),
+        carry_eq_of_lowbits_eq x₁ y₁ x₂ y₂ c n
+          (fun j hj => hx j (by omega)) (fun j hj => hy j (by omega))]
+
+private theorem getLsbD_add_lt {w : Nat} {i : Nat} (hi : i < w) (x y : BitVec w) :
+    (x + y).getLsbD i = xor (xor (x.getLsbD i) (y.getLsbD i)) (BitVec.carry i x y false) := by
+  simp only [BitVec.getLsbD_add, hi]
+  exact (Bool.xor_assoc _ _ _).symm
+
+private theorem add_lowbits_eq {w : Nat} (n : Nat) (hn : n ≤ w) (x₁ y₁ x₂ y₂ : BitVec w)
+    (hx : ∀ j, j < n → x₁.getLsbD j = x₂.getLsbD j)
+    (hy : ∀ j, j < n → y₁.getLsbD j = y₂.getLsbD j) :
+    ∀ j, j < n → (x₁ + y₁).getLsbD j = (x₂ + y₂).getLsbD j := by
+  intro j hj
+  have hjw : j < w := by omega
+  rw [getLsbD_add_lt hjw, getLsbD_add_lt hjw, hx j hj, hy j hj,
+      carry_eq_of_lowbits_eq x₁ y₁ x₂ y₂ false j
+        (fun k hk => hx k (by omega)) (fun k hk => hy k (by omega))]
+
+private theorem cancel_add_left_lowbits {w : Nat} :
+    ∀ (n : Nat), n ≤ w → ∀ (a₁ b₁ a₂ b₂ : BitVec w),
+      (∀ j, j < n → a₁.getLsbD j = a₂.getLsbD j) →
+      (∀ j, j < n → (a₁ + b₁).getLsbD j = (a₂ + b₂).getLsbD j) →
+      ∀ j, j < n → b₁.getLsbD j = b₂.getLsbD j
+  | 0, _, _, _, _, _, _, _, j, hj => by omega
+  | n + 1, hn, a₁, b₁, a₂, b₂, ha, hsum, j, hj => by
+    have ih : ∀ k, k < n → b₁.getLsbD k = b₂.getLsbD k :=
+      cancel_add_left_lowbits n (by omega) a₁ b₁ a₂ b₂
+        (fun k hk => ha k (by omega)) (fun k hk => hsum k (by omega))
+    by_cases hjn : j < n
+    · exact ih j hjn
+    · have hjeq : j = n := by omega
+      subst hjeq
+      have hnw : j < w := by omega
+      have h := hsum j (by omega)
+      rw [getLsbD_add_lt hnw, getLsbD_add_lt hnw, ha j (by omega),
+          carry_eq_of_lowbits_eq a₁ b₁ a₂ b₂ false j
+            (fun k hk => ha k (by omega)) ih] at h
+      exact bool_xor_cancel_left (bool_xor_cancel_right h)
+
+private theorem add_bit_ne_left_of_lowbits_eq {w : Nat} (m : Nat) (hm : m < w) (x₁ y₁ x₂ y₂ : BitVec w)
+    (hx : ∀ j, j < m → x₁.getLsbD j = x₂.getLsbD j)
+    (hy : ∀ j, j < m → y₁.getLsbD j = y₂.getLsbD j)
+    (hxm : x₁.getLsbD m ≠ x₂.getLsbD m)
+    (hym : y₁.getLsbD m = y₂.getLsbD m) :
+    (x₁ + y₁).getLsbD m ≠ (x₂ + y₂).getLsbD m := by
+  rw [getLsbD_add_lt hm, getLsbD_add_lt hm, hym,
+      carry_eq_of_lowbits_eq x₁ y₁ x₂ y₂ false m hx hy]
+  intro heq
+  exact hxm (bool_xor_cancel_right (bool_xor_cancel_right heq))
+
+private theorem add_bit_ne_right_of_lowbits_eq {w : Nat} (m : Nat) (hm : m < w) (x₁ y₁ x₂ y₂ : BitVec w)
+    (hx : ∀ j, j < m → x₁.getLsbD j = x₂.getLsbD j)
+    (hy : ∀ j, j < m → y₁.getLsbD j = y₂.getLsbD j)
+    (hxm : x₁.getLsbD m = x₂.getLsbD m)
+    (hym : y₁.getLsbD m ≠ y₂.getLsbD m) :
+    (x₁ + y₁).getLsbD m ≠ (x₂ + y₂).getLsbD m := by
+  rw [getLsbD_add_lt hm, getLsbD_add_lt hm, hxm,
+      carry_eq_of_lowbits_eq x₁ y₁ x₂ y₂ false m hx hy]
+  intro heq
+  exact hym (bool_xor_cancel_left (bool_xor_cancel_right heq))
+
+private theorem cancel_add_left_bit_ne {w : Nat} (m : Nat) (hm : m < w) (a₁ b₁ a₂ b₂ : BitVec w)
+    (ha : ∀ j, j < m → a₁.getLsbD j = a₂.getLsbD j)
+    (hsum : ∀ j, j < m → (a₁ + b₁).getLsbD j = (a₂ + b₂).getLsbD j)
+    (ham : a₁.getLsbD m = a₂.getLsbD m)
+    (hsumm : (a₁ + b₁).getLsbD m ≠ (a₂ + b₂).getLsbD m) :
+    b₁.getLsbD m ≠ b₂.getLsbD m := by
+  have hb : ∀ j, j < m → b₁.getLsbD j = b₂.getLsbD j :=
+    cancel_add_left_lowbits m (by omega) a₁ b₁ a₂ b₂ ha hsum
+  intro hbm
+  apply hsumm
+  rw [getLsbD_add_lt hm, getLsbD_add_lt hm, ham, hbm,
+      carry_eq_of_lowbits_eq a₁ b₁ a₂ b₂ false m ha hb]
+
+private theorem trace_ae_add_eq {w : Nat} {S0 S1 : BitVec w → BitVec w}
+    {Ch Maj : BitVec w → BitVec w → BitVec w → BitVec w}
+    (T : Sha2Trace w S0 S1 Ch Maj) (t : Int) (ht : 0 ≤ t) :
+    T.A t + T.A (t - 4) =
+      T.E t + (S0 (T.A (t - 1)) + Maj (T.A (t - 1)) (T.A (t - 2)) (T.A (t - 3))) := by
+  rw [trace_ae_elim T t ht, bv_sub_add_cancel]
+
+private theorem getLsbD_bwMaj_eq {w : Nat} (a₁ b₁ c₁ a₂ b₂ c₂ : BitVec w) (j : Nat)
+    (ha : a₁.getLsbD j = a₂.getLsbD j)
+    (hb : b₁.getLsbD j = b₂.getLsbD j)
+    (hc : c₁.getLsbD j = c₂.getLsbD j) :
+    (bwMaj a₁ b₁ c₁).getLsbD j = (bwMaj a₂ b₂ c₂).getLsbD j := by
+  simp only [bwMaj, BitVec.getLsbD_xor, BitVec.getLsbD_and, ha, hb, hc]
+
+/-- **Theorem 5a (Rotated `exactR1` Step-18 Carry-Boundary Obstruction for `k ∈ {27..31}`):**
+    Under the rotated `exactR1` support on `A[16..19]` and `E[18..19]` (for any `27 ≤ k < 32`,
+    arbitrary `S1`, `Ch`, `K`, and message schedules `W`), `ae[19]` forces `A[15]` to agree on
+    bits `0 .. k-26`, which in `ae[18]` forces bit `k - 27` of `A[14]` to flip across lanes
+    (`(L.A 14).getLsbD (k - 27) ≠ (R.A 14).getLsbD (k - 27)`). -/
+theorem exact_r1_step18_a14_bit_obstruction
+    (k : Nat) (hk_lo : 27 ≤ k) (hk_hi : k < 32)
+    {S1 : BitVec 32 → BitVec 32}
+    {Ch : BitVec 32 → BitVec 32 → BitVec 32 → BitVec 32}
+    (L R : Sha2Trace 32 sha256_S0 S1 Ch bwMaj)
+    (hA16_eq : ∀ b, b < 32 → b ≠ k - 13 → (L.A 16).getLsbD b = (R.A 16).getLsbD b)
+    (hA17_eq : ∀ b, b < 32 → b ≠ k - 25 → b ≠ k - 22 → b ≠ k - 11 → b ≠ k - 2 → b ≠ k →
+      (L.A 17).getLsbD b = (R.A 17).getLsbD b)
+    (hA17_act : (L.A 17).getLsbD (k - 25) ≠ (R.A 17).getLsbD (k - 25))
+    (hA18_eq : ∀ b, b < 32 → b ≠ k → (L.A 18).getLsbD b = (R.A 18).getLsbD b)
+    (hA19_eq : ∀ b, b < 32 → b ≠ k → (L.A 19).getLsbD b = (R.A 19).getLsbD b)
+    (hE18_eq : ∀ b, b < 32 → b ≠ k - 25 → b ≠ k - 19 → b ≠ k - 6 → b ≠ k →
+      (L.E 18).getLsbD b = (R.E 18).getLsbD b)
+    (hE19_eq : ∀ b, b < 32 → b ≠ k → (L.E 19).getLsbD b = (R.E 19).getLsbD b) :
+    (L.A 14).getLsbD (k - 27) ≠ (R.A 14).getLsbD (k - 27) := by
+  -- Step 1: ae[19] forces A[15] equal across lanes on all bits j < k - 25
+  have h19L := trace_ae_add_eq L 19 (by omega)
+  have h19R := trace_ae_add_eq R 19 (by omega)
+  change L.A 19 + L.A 15 = L.E 19 + (sha256_S0 (L.A 18) + bwMaj (L.A 18) (L.A 17) (L.A 16)) at h19L
+  change R.A 19 + R.A 15 = R.E 19 + (sha256_S0 (R.A 18) + bwMaj (R.A 18) (R.A 17) (R.A 16)) at h19R
+  have hS0_18_low : ∀ j, j < k - 25 →
+      (sha256_S0 (L.A 18)).getLsbD j = (sha256_S0 (R.A 18)).getLsbD j := by
+    intro j hj
+    rw [getLsbD_sha256_S0 (L.A 18) j (by omega), getLsbD_sha256_S0 (R.A 18) j (by omega),
+        hA18_eq ((j + 2) % 32) (by omega) (by omega),
+        hA18_eq ((j + 13) % 32) (by omega) (by omega),
+        hA18_eq ((j + 22) % 32) (by omega) (by omega)]
+  have hMaj_19_low : ∀ j, j < k - 25 →
+      (bwMaj (L.A 18) (L.A 17) (L.A 16)).getLsbD j =
+      (bwMaj (R.A 18) (R.A 17) (R.A 16)).getLsbD j := by
+    intro j hj
+    exact getLsbD_bwMaj_eq _ _ _ _ _ _ j
+      (hA18_eq j (by omega) (by omega))
+      (hA17_eq j (by omega) (by omega) (by omega) (by omega) (by omega) (by omega))
+      (hA16_eq j (by omega) (by omega))
+  have hT2_19_low := add_lowbits_eq (k - 25) (by omega) _ _ _ _ hS0_18_low hMaj_19_low
+  have hRHS_19_low := add_lowbits_eq (k - 25) (by omega) _ _ _ _
+    (fun j hj => hE19_eq j (by omega) (by omega)) hT2_19_low
+  have hLHS_19_low : ∀ j, j < k - 25 →
+      (L.A 19 + L.A 15).getLsbD j = (R.A 19 + R.A 15).getLsbD j := by
+    intro j hj; rw [h19L, h19R]; exact hRHS_19_low j hj
+  have hA15_low : ∀ j, j < k - 25 → (L.A 15).getLsbD j = (R.A 15).getLsbD j :=
+    cancel_add_left_lowbits (k - 25) (by omega) (L.A 19) (L.A 15) (R.A 19) (R.A 15)
+      (fun j hj => hA19_eq j (by omega) (by omega)) hLHS_19_low
+  -- Step 2: ae[18] forces bit (k - 27) of A[14] to flip across lanes
+  have h18L := trace_ae_add_eq L 18 (by omega)
+  have h18R := trace_ae_add_eq R 18 (by omega)
+  change L.A 18 + L.A 14 = L.E 18 + (sha256_S0 (L.A 17) + bwMaj (L.A 17) (L.A 16) (L.A 15)) at h18L
+  change R.A 18 + R.A 14 = R.E 18 + (sha256_S0 (R.A 17) + bwMaj (R.A 17) (R.A 16) (R.A 15)) at h18R
+  have hS0_17_low : ∀ j, j < k - 27 →
+      (sha256_S0 (L.A 17)).getLsbD j = (sha256_S0 (R.A 17)).getLsbD j := by
+    intro j hj
+    rw [getLsbD_sha256_S0 (L.A 17) j (by omega), getLsbD_sha256_S0 (R.A 17) j (by omega),
+        hA17_eq ((j + 2) % 32) (by omega) (by omega) (by omega) (by omega) (by omega) (by omega),
+        hA17_eq ((j + 13) % 32) (by omega) (by omega) (by omega) (by omega) (by omega) (by omega),
+        hA17_eq ((j + 22) % 32) (by omega) (by omega) (by omega) (by omega) (by omega) (by omega)]
+  have hS0_17_flip :
+      (sha256_S0 (L.A 17)).getLsbD (k - 27) ≠ (sha256_S0 (R.A 17)).getLsbD (k - 27) := by
+    rw [getLsbD_sha256_S0 (L.A 17) (k - 27) (by omega),
+        getLsbD_sha256_S0 (R.A 17) (k - 27) (by omega)]
+    have htap0 : ((k - 27) + 2) % 32 = k - 25 := by omega
+    rw [htap0,
+        hA17_eq (((k - 27) + 13) % 32) (by omega) (by omega) (by omega) (by omega) (by omega) (by omega),
+        hA17_eq (((k - 27) + 22) % 32) (by omega) (by omega) (by omega) (by omega) (by omega) (by omega)]
+    intro heq
+    exact hA17_act (bool_xor_cancel_right (bool_xor_cancel_right heq))
+  have hMaj_18_le : ∀ j, j ≤ k - 27 →
+      (bwMaj (L.A 17) (L.A 16) (L.A 15)).getLsbD j =
+      (bwMaj (R.A 17) (R.A 16) (R.A 15)).getLsbD j := by
+    intro j hj
+    exact getLsbD_bwMaj_eq _ _ _ _ _ _ j
+      (hA17_eq j (by omega) (by omega) (by omega) (by omega) (by omega) (by omega))
+      (hA16_eq j (by omega) (by omega))
+      (hA15_low j (by omega))
+  have hT2_18_low := add_lowbits_eq (k - 27) (by omega) _ _ _ _
+    hS0_17_low (fun j hj => hMaj_18_le j (by omega))
+  have hT2_18_flip := add_bit_ne_left_of_lowbits_eq (k - 27) (by omega) _ _ _ _
+    hS0_17_low (fun j hj => hMaj_18_le j (by omega)) hS0_17_flip (hMaj_18_le (k - 27) (by omega))
+  have hE18_le : ∀ j, j ≤ k - 27 → (L.E 18).getLsbD j = (R.E 18).getLsbD j :=
+    fun j hj => hE18_eq j (by omega) (by omega) (by omega) (by omega) (by omega)
+  have hRHS_18_low := add_lowbits_eq (k - 27) (by omega) _ _ _ _
+    (fun j hj => hE18_le j (by omega)) hT2_18_low
+  have hRHS_18_flip := add_bit_ne_right_of_lowbits_eq (k - 27) (by omega) _ _ _ _
+    (fun j hj => hE18_le j (by omega)) hT2_18_low (hE18_le (k - 27) (by omega)) hT2_18_flip
+  have hLHS_18_low : ∀ j, j < k - 27 →
+      (L.A 18 + L.A 14).getLsbD j = (R.A 18 + R.A 14).getLsbD j := by
+    intro j hj; rw [h18L, h18R]; exact hRHS_18_low j hj
+  have hLHS_18_flip : (L.A 18 + L.A 14).getLsbD (k - 27) ≠ (R.A 18 + R.A 14).getLsbD (k - 27) := by
+    rw [h18L, h18R]; exact hRHS_18_flip
+  exact cancel_add_left_bit_ne (k - 27) (by omega) (L.A 18) (L.A 14) (R.A 18) (R.A 14)
+    (fun j hj => hA18_eq j (by omega) (by omega)) hLHS_18_low
+    (hA18_eq (k - 27) (by omega) (by omega)) hLHS_18_flip
+
+/-- **Corollary 5b (`A_L[14] = A_R[14]` Is Impossible Under Rotated `exactR1` for `k ∈ {27..31}`):** -/
+theorem exact_r1_step18_refutes_zero_a14
+    (k : Nat) (hk_lo : 27 ≤ k) (hk_hi : k < 32)
+    {S1 : BitVec 32 → BitVec 32}
+    {Ch : BitVec 32 → BitVec 32 → BitVec 32 → BitVec 32}
+    (L R : Sha2Trace 32 sha256_S0 S1 Ch bwMaj)
+    (hA16_eq : ∀ b, b < 32 → b ≠ k - 13 → (L.A 16).getLsbD b = (R.A 16).getLsbD b)
+    (hA17_eq : ∀ b, b < 32 → b ≠ k - 25 → b ≠ k - 22 → b ≠ k - 11 → b ≠ k - 2 → b ≠ k →
+      (L.A 17).getLsbD b = (R.A 17).getLsbD b)
+    (hA17_act : (L.A 17).getLsbD (k - 25) ≠ (R.A 17).getLsbD (k - 25))
+    (hA18_eq : ∀ b, b < 32 → b ≠ k → (L.A 18).getLsbD b = (R.A 18).getLsbD b)
+    (hA19_eq : ∀ b, b < 32 → b ≠ k → (L.A 19).getLsbD b = (R.A 19).getLsbD b)
+    (hE18_eq : ∀ b, b < 32 → b ≠ k - 25 → b ≠ k - 19 → b ≠ k - 6 → b ≠ k →
+      (L.E 18).getLsbD b = (R.E 18).getLsbD b)
+    (hE19_eq : ∀ b, b < 32 → b ≠ k → (L.E 19).getLsbD b = (R.E 19).getLsbD b) :
+    L.A 14 ≠ R.A 14 := by
+  intro h14
+  exact exact_r1_step18_a14_bit_obstruction k hk_lo hk_hi L R
+    hA16_eq hA17_eq hA17_act hA18_eq hA19_eq hE18_eq hE19_eq
+    (congrArg (fun z : BitVec 32 => z.getLsbD (k - 27)) h14)
+
+#print axioms exact_r1_step18_a14_bit_obstruction
+#print axioms exact_r1_step18_refutes_zero_a14
+
 end HashFrontier.Sha256R40
