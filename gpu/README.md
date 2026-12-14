@@ -11,7 +11,19 @@ Each 32-bit word is stored across 4 bitplanes `(m00, m01, m10, m11)` encoding al
 - **`gpu_trail_prop.cu`** — Implements and benchmarks two complementary GPU mappings head-to-head, verifying GPU == CPU bit-exact parity:
   1. **Mapping A (1 warp = 1 state, register-resident Kogge–Stone carry DP):** Exact 32-bit modular addition propagation via 5-step `__shfl_sync` Kogge–Stone prefix scan over an 8 KB constant-memory 4×4 Boolean transition LUT (`bmul4`).
   2. **Mapping B (1 thread = 1 state, word-parallel `LOP3.LUT` + `SHF.R`):** Parallel LNS / cube-and-conquer trail filter with warp-aggregated `__ballot_sync` / `__popc` compaction (`Kernel 1A-LNS`) and shared-memory-resident 40-step message-schedule cube filter (`Kernel 1B`, `640 B/thread` in SMEM, zero global traffic inside the loop).
-- **`sha256_schedule_blaster.cu`** — Bare-metal CUDA SHA-256 differential message-schedule miner across **all rounds `R = 16..64`** (`LOP3.LUT` 3-way XOR for $\sigma_0/\sigma_1$, `__funnelshift_r`, branchless cyclic mod-$2^{32}$ NAF weight, Phase 1 bidirectional cancellation blast + Phase 2 6-island VRAM evolutionary/SA search + Phase 3 carry-collapse polish; works cleanly from Pascal `sm_61` through Blackwell `sm_120`, and produced the 158 champions in [`0xplemonade/hash-trail-atlas`](https://github.com/0xplemonade/hash-trail-atlas)).
+- **`sha256_schedule_blaster.cu`** — Bare-metal CUDA SHA-256 differential message-schedule miner across **all rounds `R = 16..64`** (`LOP3.LUT` 3-way XOR for $\sigma_0/\sigma_1$, `__funnelshift_r`, branchless cyclic mod-$2^{32}$ NAF weight, Phase 1 bidirectional cancellation blast + Phase 2 6-island VRAM evolutionary/SA search + Phase 3 carry-collapse polish; works cleanly from Pascal `sm_61` through Blackwell `sm_120`, and produced the 167 champions in [`0xplemonade/hash-trail-atlas`](https://github.com/0xplemonade/hash-trail-atlas)).
+
+### Standalone CUDA Research Kernels (`gpu/research/`)
+
+All 7 kernels below are self-contained (standard C++17 + CUDA runtime only) and compile cleanly from Pascal (`sm_61`) through Blackwell (`sm_120`) via `make ARCH=sm_XX research`:
+
+- **`research/gpu_schedule_sls.cu`** — Register-resident Parallel Tempering + Coordinate LNS modular message-schedule search on 40-round SHA-256 reduced manifolds (with exact CPU 40-step verification).
+- **`research/mps_fwi_blackwell.cu`** — Zero-spill Exact-Carry MPS-Viterbi ($\chi=2,3,4,5,30$) + Bunks multi-scale seismic FWI continuation + branchless Elser RRR / Luke RAAR + exact FIPS-180-4 differential energy.
+- **`research/gpu_elser_rrr_q2b.cu`** — Massively parallel CUDA Elser RRR two-manifold optical projection solver for 11-round SHA-256 differential cavities (`Q2b` + Table-23 calibration).
+- **`research/cegis_gpu.cu`** — Zero-spill GPU CEGIS superoptimizer (packed-lane SWAR, non-contiguous zero-borrow miners, carry-bootstrap hitting-set miners, bit-sliced Boolean DAGs).
+- **`research/a100_r40_lc_gpu.cu`** — Self-contained 40-round SHA-224 free-start collision factory (~6.25% verified hit rate/trial) & R=40 Standard-IV S16/S18 local-collision explorer (`--selftest` included).
+- **`research/cuda_r39_hull_sfs.cu`** — Self-contained R=39 18-carrier signed-disjoint hull SMC (Tree-C early-abort) + SFS `W8`/`W9` neutral-bit collision search (`--selftest` included).
+- **`research/r41_r42_tail_probe.cu`** — Verified CUDA tail-survival & SFS neutral-bit probe for lifted post-R=40 (`R=41..42`) SHA-256 message-schedule differentials (`--selftest` included).
 
 ## Build & Run
 

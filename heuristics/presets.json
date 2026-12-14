@@ -54,5 +54,17 @@
   "pincer-combo": {
     "description": "Combined multi-directional Pincer (polar high/low bits + polar phase + outward-in rounds) + spectral Fourier-null phases",
     "flags": ["--w-elim", "--elim-e2", "--comp7", "--ew-adder", "--pincer-combo", "--spectral-sat"]
+  },
+  "wc-v2": {
+    "description": "WeightCraft v2 (<100 KB distilled INT8, ~1.4 us/eval) neural opening heuristic + word-wise mode 2 + algebraic delta propagation",
+    "flags": ["--wc-v2", "--wc-topk=48", "--wc-max-confl=64", "--w-elim", "--elim-e2", "--comp7", "--ew-adder", "--ww-decide=2"]
+  },
+  "nnue-adaptive": {
+    "description": "Stockfish-style 138 ns SHA-NNUE-CF incremental evaluator with cooldown-gated adaptive soft restarts + algebraic delta propagation",
+    "flags": ["--nnue", "--nnue-mode=adaptive", "--nnue-surv-drop=0.45", "--nnue-cooldown=32", "--w-elim", "--elim-e2", "--comp7", "--ew-adder", "--ww-decide=2"]
+  },
+  "wc-v2-nnue": {
+    "description": "Combined WeightCraft v2 neural opening prior + SHA-NNUE-CF adaptive soft restarts + full algebraic delta propagation",
+    "flags": ["--wc-v2", "--nnue", "--nnue-mode=adaptive", "--w-elim", "--elim-e2", "--dual-e2", "--comp7", "--ew-adder", "--gauss-stride2", "--ww-decide=2"]
   }
 }

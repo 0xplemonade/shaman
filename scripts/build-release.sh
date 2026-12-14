@@ -3,7 +3,7 @@
 # Usage: scripts/build-release.sh [VERSION]
 set -euo pipefail
 
-VER="${1:-v0.1.0}"
+VER="${1:-v0.2.0}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DIST="${DIST_DIR:-$ROOT/dist/$VER}"
 WORK="$(mktemp -d)"
@@ -109,6 +109,10 @@ build_gpu_bundle() {
     "$@" "$ROOT/gpu/gpu_trail_prop.cu" -o "$bdir/bin/gpu_trail_prop"
   "$NVCC" -O3 -std=c++17 --cudart static -Wno-deprecated-gpu-targets \
     "$@" "$ROOT/gpu/sha256_schedule_blaster.cu" -o "$bdir/bin/sha256_schedule_blaster"
+  for k in a100_r40_lc_gpu cegis_gpu cuda_r39_hull_sfs gpu_elser_rrr_q2b gpu_schedule_sls mps_fwi_blackwell r41_r42_tail_probe; do
+    "$NVCC" -O3 -std=c++17 --cudart static -Wno-deprecated-gpu-targets \
+      "$@" "$ROOT/gpu/research/${k}.cu" -o "$bdir/bin/${k}"
+  done
   cp "$ROOT/LICENSE" "$ROOT/THIRD_PARTY_LICENSES.md" "$ROOT/gpu/README.md" "$bdir/"
   cat > "$bdir/BUILD_INFO.txt" <<EOF
 bundle=${bundle}

@@ -30,6 +30,9 @@ python3 tools/shamagic.py run examples/sfs16_firststep_demo.json /tmp/out \
 | `wavefront-energy` | `--w-elim --elim-e2 --comp7 --ew-adder --wavefront-mcao=1` | MCAO + Fink time-reversed wavefront energy steering |
 | `seismic-etas` | `--w-elim --elim-e2 --comp7 --ew-adder --seismic-etas-restart=1 --seismic-rtm=1 --seismic-coulomb=adaptive` | STA/LTA + ETAS surgical restarts with Claerbout RTM / hypoDD energy relocation |
 | `pincer-combo` | `--w-elim --elim-e2 --comp7 --ew-adder --pincer-combo --spectral-sat` | Multi-directional Pincer (polar bits + polar phase + outward-in rounds) + analytical Fourier-null (`w=1,4`) phase hints |
+| `wc-v2` | `--wc-v2 --wc-topk=48 --wc-max-confl=64 --w-elim --elim-e2 --comp7 --ew-adder --ww-decide=2` | `<100 KB` `INT8` `WeightCraft v2` (`~1.4 µs/eval`) neural opening prior with exact E6 feasibility mask + word-wise handoff |
+| `nnue-adaptive` | `--nnue --nnue-mode=adaptive --nnue-surv-drop=0.45 --nnue-cooldown=32 --w-elim --elim-e2 --comp7 --ew-adder --ww-decide=2` | Stockfish-style `138 ns` `SHA-NNUE-CF` incremental survival evaluator triggering cooldown-gated soft restarts only |
+| `wc-v2-nnue` | `--wc-v2 --nnue --nnue-mode=adaptive --w-elim --elim-e2 --dual-e2 --comp7 --ew-adder --gauss-stride2 --ww-decide=2` | Combined `WeightCraft v2` opening prior + `SHA-NNUE-CF` adaptive soft restarts + full algebraic delta propagation |
 
 ---
 

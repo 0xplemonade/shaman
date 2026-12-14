@@ -97,6 +97,9 @@ Key `shaman` CLI options (`build/shaman --help` for the full list):
 - **Native Quotient-4BP mode (`c quotient_model 1`, `tools/quotient_cnf.py`):** automatically activates when a CNF carries `c quotient_model 1` + `c q_*` directives (`q_word`, `q_s0/s1/S0/S1`, `q_ch/maj`, `q_ae`, `q_ew`, `q_delta`, `q_map`) for T1-eliminated, zero-spine-unified (`base=0x9`) compact encodings (~2× fewer vars, ~6× fewer clauses, 6×–17× fewer conflicts on deep differential cavities)
 - `--dir=middle_out|top|bottom|pincer_in|entropy_pincer|vertical_lsb|wordwise_pincer`, `--first-step=N`, `--last-step=N`, `--cut-lo=N`, `--cut-hi=N` (directional & cavity-window steering)
 - `--bangbang=cycle|stagnation|bimodal|uniform`, `--bangbang-epoch=E`, `--carry-knife=N`, `--wavefront-mcao=N`, `--seismic-*`, `--pincer-*`, `--spectral-sat` (adaptive epoch switching, carry-knife, time-reversed wavefront energy, seismic ETAS/RTM/hypoDD restarts, polar pincer, and Fourier-null phase priors)
+- **Neural heuristics (`--nnue*`, `--wc-prior`, `--wc-v2`, `ml/`):** Stockfish-style `138 ns` `SHA-NNUE-CF` incremental accumulator (AVX-512 VNNI / AVX2 / portable Scalar; cooldown-gated soft restarts only, zero unsound pruning) and `< 100 KB` `INT8` `WeightCraft v2` (`~1.4 µs/eval` neural opening prior with exact E6 feasibility mask), plus full PyTorch/JAX training, distillation, and zero-label Energy-GRPO self-play pipelines in [`ml/`](ml/)
+- **Shared-memory fleet blackboard & in-process benchmarkers (`--daemon-shm=PATH`, `--worker-id=N`, `--bench-cubes=FILE`, `--bench-cnfs=FILE`):** POSIX shared-memory cross-process cube/clause blackboard (`src/g4_shm_blackboard.hpp`) and zero-subprocess-overhead `BENCH_JSON` benchmark runners
+- **Optional CaDiCaL v2.5 AutoModSAT patch ([`patches/cadical_automod_v25.patch`](patches/README.md)):** Keep stock unmodified CaDiCaL 3.1.0 by default, or optionally apply the 438-line patch + `make SHAMAN_CADICAL_V25=1` to unlock `--automod-g3m1` and `--sha-carry-phase`
 - `--model`, `--expect=replay`, `--audit=FILE`, `--assume=FILE`, `--implied=FILE`, `-q`
 - `--set NAME=VALUE` (pass any CaDiCaL option, e.g. `--set stabilizeonly=1`)
 
@@ -132,7 +135,7 @@ See [gpu/README.md](gpu/README.md) for details on Mapping A (warp Kogge–Stone 
 
 ## 4. Premade Heuristics & Writing New Ones (`heuristics/`, `docs/HEURISTICS.md`)
 
-`shaman` ships with **14 ready-to-use heuristic presets** in [`heuristics/presets.json`](heuristics/presets.json) (`default`, `ww-classic`, `ww-fixed`, `ww-pruned`, `ww-msb`, `mendel-msb`, `step-desc`, `portfolio-4t`, `ww-v2`, `hybrid-middleout`, `carry-knife`, `wavefront-energy`, `seismic-etas`, `pincer-combo`) usable via `tools/shamagic.py run ... --preset <NAME>`, plus a template zero-C++ phase-bias generator ([`heuristics/example_phase_gen.py`](heuristics/example_phase_gen.py)).
+`shaman` ships with **17 ready-to-use heuristic presets** in [`heuristics/presets.json`](heuristics/presets.json) (`default`, `ww-classic`, `ww-fixed`, `ww-pruned`, `ww-msb`, `mendel-msb`, `step-desc`, `portfolio-4t`, `ww-v2`, `hybrid-middleout`, `carry-knife`, `wavefront-energy`, `seismic-etas`, `pincer-combo`, `wc-v2`, `nnue-adaptive`, `wc-v2-nnue`) usable via `tools/shamagic.py run ... --preset <NAME>`, plus a template zero-C++ phase-bias generator ([`heuristics/example_phase_gen.py`](heuristics/example_phase_gen.py)).
 
 See **[`docs/HEURISTICS.md`](docs/HEURISTICS.md)** for a complete guide to:
 - selecting and tuning the premade presets,
@@ -143,16 +146,18 @@ See **[`docs/HEURISTICS.md`](docs/HEURISTICS.md)** for a complete guide to:
 
 ## Repository Layout
 
-- `src/` — `shaman` C++17 solver (`pairtab`, `ew_adder`, `model`, `shaprop`, `wordwise`, `wavefront_mcao`, `seismic_optics`, `carry_knife`, `bangbang_switch`, `pincer_*`, `spectral_prior`, `main`)
+- `src/` — `shaman` C++17 solver (`pairtab`, `ew_adder`, `model`, `shaprop`, `wordwise`, `wavefront_mcao`, `seismic_optics`, `carry_knife`, `bangbang_switch`, `pincer_*`, `spectral_prior`, `sha_nnue`, `sha_nnue_cf_weights`, `weightcraft_heuristic`, `weightcraft_v2_distilled`, `g4_shm_blackboard`, `automod_v25`, `main`)
+- `ml/` — PyTorch/JAX training, CarryFormer/DualPrior v2 teacher-student distillation, C++17 INT8 header export, and zero-label Energy-GRPO / ReST-EM self-play pipelines (`train_sha_nnue.py`, `distill_nnue_from_carryformer.py`, `weightcraft_net.py`, `dualprior_v2_jax.py`, `weightcraft_v2_student.py`, `distill_weightcraft_v2.py`, `export_weightcraft_v2_hpp.py`, `train_energy_grpo.py`)
+- `patches/` — Optional 438-line `cadical_automod_v25.patch` (`--automod-g3m1`, `--sha-carry-phase`) on top of stock CaDiCaL 3.1.0 (`make SHAMAN_CADICAL_V25=1`)
 - `blake3/` — BLAKE3 (`R=1..7`) ARX port (`blake3_shaman`, `blake3_diff_opt`, `gen_blake3_cnf.py`, `gen_blake3_diff_cnf.py`, `blake3_ref.py`)
 - `keccak/` — SHA-3 / Keccak-$f[1600]$ IPASIR-UP differential & internal-differential trail solvers (`keccak_shaman`, `keccak_intdiff_shaman`, `keccak_ref.{c,py}`)
-- `tools/` — `shamagic.py` (auto-CNF CLI), `quotient_cnf.py` (T1-eliminated zero-spine Quotient-4BP CNF builder & selftest), `crosscheck.py` (multi-solver CaDiCaL/Kissat/Z3/audit cross-checker), `sha256_exact_energy.py` (exact integer FIPS-180-4 4BP cavity energy in JAX + pure Python), `pairspec.py`, `prune_firststep.py`, `audit.cpp`, `fix_characteristic.py`
+- `tools/` — `shamagic.py` (auto-CNF CLI), `quotient_cnf.py` (T1-eliminated zero-spine Quotient-4BP CNF builder & selftest), `crosscheck.py` (multi-solver CaDiCaL/Kissat/Z3/audit cross-checker), `bench_solvers.py` (head-to-head PAR-2 solver benchmarker), `sha256_exact_energy.py` (exact integer FIPS-180-4 4BP cavity energy in JAX + pure Python), `pairspec.py`, `prune_firststep.py`, `audit.cpp`, `fix_characteristic.py`
 - `shamagic-rs/` — Pure-Rust in-memory dual-lane SHA-256 GC SAT encoder, 2-bit Parity UF propagator, and hybrid CNF extender
 - `proofs/` — Pure-kernel Lean 4 (`0 sorry`, `0 bv_decide`, `0 native_decide`) soundness proofs for `shamagic-rs` 2-bit Parity UF / CNF gates, SHA-2 Quotient/`T1`-elim/dead-prefix/zero-spine bijections, the 40-round `r40-003` Quotient & 96-bit gauge bijection + `--w-elim`/`--dual-e2`/`--elim-e2` + 10-round 3-bit obstruction (`Sha256R40QuotientAndObstructions.lean`), and the all-width probability-1 BLAKE3 Round-2 MSB eraser + concrete `61 vs 63 B` `Fact P` witness
 - `heuristics/` — premade heuristic presets (`presets.json`) and zero-C++ phase-hint generator (`example_phase_gen.py`)
-- `docs/` — [`USAGE.md`](docs/USAGE.md) (complete how-to-use guide), [`BUILDING.md`](docs/BUILDING.md) (prerequisites, release matrix, PGO, LLVM BOLT & architecture porting guide), and [`HEURISTICS.md`](docs/HEURISTICS.md) (premade & custom heuristics)
+- `docs/` — [`USAGE.md`](docs/USAGE.md) (complete how-to-use guide), [`BUILDING.md`](docs/BUILDING.md) (prerequisites, release matrix, PGO, LLVM BOLT & architecture porting guide), [`HEURISTICS.md`](docs/HEURISTICS.md) (premade & custom heuristics), and `core-rs/` (pure-Rust 4BP CDCL solver design & search specifications)
 - `trail-rs/` — Rust signed-difference characteristic searcher, SIMD SHA-256 verifier, and replay parity checker
-- `gpu/` — Header-only CUDA/C++17 4-bitplane SHA-256 propagator (`sha256_4bp.cuh`), dual-mapping GPU benchmark (`gpu_trail_prop.cu`), `R=16..64` CUDA schedule blaster (`sha256_schedule_blaster.cu`), and exhaustive CPU verifier (`verify_cpu_ref.cpp`)
+- `gpu/` — Header-only CUDA/C++17 4-bitplane SHA-256 propagator (`sha256_4bp.cuh`), dual-mapping GPU benchmark (`gpu_trail_prop.cu`), `R=16..64` CUDA schedule blaster (`sha256_schedule_blaster.cu`), exhaustive CPU verifier (`verify_cpu_ref.cpp`), and `gpu/research/` (7 standalone CUDA research engines: `gpu_schedule_sls`, `mps_fwi_blackwell`, `gpu_elser_rrr_q2b`, `cegis_gpu`, `a100_r40_lc_gpu`, `cuda_r39_hull_sfs`, `r41_r42_tail_probe`)
 - `scripts/` — `fetch-deps.sh` (fetches pinned third-party dependencies into ignored `third_party/`) and `build-release.sh` (multi-CPU & multi-GPU release packager)
 - `tests/` — brute-force pair-table tests, differential word-wise tests against `tests/ww_ref/`, stub propagator tests, and `test_pairspec.py`
 - `examples/` — self-contained reduced-round SHA-256 JSON specs ready to run

@@ -84,9 +84,9 @@ jobs:
 
       - name: Verify Python syntax, wrapper tests & heuristic presets JSON
         run: |
-          python3 -m py_compile tools/*.py blake3/*.py keccak/*.py heuristics/*.py tests/test_pairspec.py tests/test_wrappers.py
+          python3 -m py_compile tools/*.py blake3/*.py keccak/*.py heuristics/*.py ml/*.py tests/test_pairspec.py tests/test_wrappers.py
           python3 tools/shamagic.py presets
-          python3 -c 'import json; d=json.load(open("heuristics/presets.json")); assert len(d) >= 8'
+          python3 -c 'import json; d=json.load(open("heuristics/presets.json")); assert len(d.get("presets", d)) >= 17'
           python3 tests/test_wrappers.py
 
       - name: Verify x86-64 baseline build emits 0 AVX/AVX2/AVX-512 instructions

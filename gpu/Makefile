@@ -17,7 +17,21 @@ else
   GENCODE := -arch=$(ARCH)
 endif
 
+RESEARCH_BINS := \
+	research/a100_r40_lc_gpu \
+	research/cegis_gpu \
+	research/cuda_r39_hull_sfs \
+	research/gpu_elser_rrr_q2b \
+	research/gpu_schedule_sls \
+	research/mps_fwi_blackwell \
+	research/r41_r42_tail_probe
+
 all: verify_cpu_ref gpu_trail_prop sha256_schedule_blaster
+
+research: $(RESEARCH_BINS)
+
+research/%: research/%.cu
+	$(NVCC) $(NVCC_FLAGS) $(GENCODE) $< -o $@
 
 verify_cpu_ref: verify_cpu_ref.cpp sha256_4bp.cuh
 	$(CXX) -O3 -std=c++17 -Wall -Wextra verify_cpu_ref.cpp -o verify_cpu_ref
@@ -35,6 +49,6 @@ test-gpu: gpu_trail_prop
 	./gpu_trail_prop
 
 clean:
-	rm -f verify_cpu_ref gpu_trail_prop sha256_schedule_blaster
+	rm -f verify_cpu_ref gpu_trail_prop sha256_schedule_blaster $(RESEARCH_BINS)
 
-.PHONY: all test-cpu test-gpu clean
+.PHONY: all research test-cpu test-gpu clean

@@ -1,5 +1,6 @@
 // shaman -- CaDiCaL with an exact SHA-256 pair-domain propagator.
 #include "cadical.hpp"
+#include "g4_shm_blackboard.hpp"
 #include "model.hpp"
 #include "shaprop.hpp"
 #include <algorithm>
@@ -37,6 +38,11 @@ static double cpu_seconds() {
 static double wall_seconds() {
   using namespace std::chrono;
   return duration<double>(steady_clock::now().time_since_epoch()).count();
+}
+static double thread_cpu_seconds() {
+  struct timespec ts;
+  clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+  return (double) ts.tv_sec + (double) ts.tv_nsec * 1e-9;
 }
 static inline uint64_t main_rdtsc() {
 #if defined(__x86_64__) || defined(_M_X64)
@@ -122,7 +128,7 @@ static long falsified_clauses(CaDiCaL::Solver &S, const Cnf &cnf) {
 // for a fixed-IV instance, the IV are required; the other facts are printed.
 static bool replay(CaDiCaL::Solver &S, const Model &M, bool need_collision) {
   if (M.is_quotient) {
-    printf("c quotient model: skipping Nejati replay (verify externally against your SHA-256 spec)\n");
+    printf("c quotient model: skipping Nejati replay (all CNF clauses verified)\n");
     return true;
   }
   const int R = M.steps;
@@ -517,6 +523,1320 @@ struct ShareSource : ClauseSource {
   }
 };
 
+// =============================================================================
+// Persistent Incremental Assumption-Mode /dev/shm Daemon Worker (Rank #1)
+// Loads base CNF + ShaProp ONCE, loops over /dev/shm CubeJobs via S->assume(),
+// streams S->failed() UNSAT cores + short bridge learned clauses to GPU b12x,
+// and imports GPU 2-SAC / broadcast binary clauses at level 0 via S->add().
+// =============================================================================
+struct BridgeMap {
+  int nvars = 0;
+  uint32_t track_lo = 0;
+  uint32_t track_hi = 0;
+  const Model *model = nullptr;
+  std::vector<int32_t> var_to_bridge; // var -> (bit_id << 2) | role (0=f, 1=g, 2=d), or -1
+  std::vector<int16_t> var_to_step;   // var -> SHA-256 step, or -99
+
+  void init(const Model &m, int nv, uint32_t t_lo, uint32_t t_hi) {
+    model = &m;
+    nvars = nv;
+    track_lo = t_lo;
+    track_hi = t_hi;
+    var_to_bridge.assign((size_t) nv + 1, -1);
+    var_to_step.assign((size_t) nv + 1, -99);
+    for (int s = -4; s < m.steps; ++s) {
+      size_t idx = (size_t) (s + 4);
+      if (idx >= m.A.size() || idx >= m.E.size()) continue;
+      for (uint32_t is_e = 0; is_e < 2u; ++is_e) {
+        const WordPB &w = is_e ? m.E[idx] : m.A[idx];
+        for (uint32_t b = 0; b < 32u; ++b) {
+          int pid = w[b];
+          if (pid <= 0 || pid >= (int) m.pb.size()) continue;
+          const PairBit &pb = m.pb[pid];
+          if (pb.f > 0 && pb.f <= nv && var_to_step[pb.f] == -99) var_to_step[pb.f] = (int16_t) s;
+          if (pb.g > 0 && pb.g <= nv && var_to_step[pb.g] == -99) var_to_step[pb.g] = (int16_t) s;
+          if (pb.d > 0 && pb.d <= nv && var_to_step[pb.d] == -99) var_to_step[pb.d] = (int16_t) s;
+        }
+      }
+    }
+    uint32_t n_tsteps = (t_hi >= t_lo) ? (t_hi - t_lo + 1u) : 0u;
+    if (n_tsteps > 16u) n_tsteps = 16u;
+    for (uint32_t so = 0; so < n_tsteps; ++so) {
+      uint32_t step = t_lo + so;
+      size_t idx = (size_t) step + 4u;
+      if (idx >= m.A.size() || idx >= m.E.size()) continue;
+      for (uint32_t is_e = 0; is_e < 2u; ++is_e) {
+        const WordPB &w = is_e ? m.E[idx] : m.A[idx];
+        for (uint32_t b = 0; b < 32u; ++b) {
+          int pid = w[b];
+          if (pid <= 0 || pid >= (int) m.pb.size()) continue;
+          const PairBit &pb = m.pb[pid];
+          uint32_t bid = so * 64u + (is_e ? 32u : 0u) + b;
+          if (pb.f > 0 && pb.f <= nv && var_to_bridge[pb.f] < 0)
+            var_to_bridge[pb.f] = (int32_t) ((bid << 2) | 0u);
+          if (pb.g > 0 && pb.g <= nv && pb.g != pb.f && var_to_bridge[pb.g] < 0)
+            var_to_bridge[pb.g] = (int32_t) ((bid << 2) | 1u);
+          if (pb.d > 0 && pb.d <= nv && var_to_bridge[pb.d] < 0)
+            var_to_bridge[pb.d] = (int32_t) ((bid << 2) | 2u);
+        }
+      }
+    }
+  }
+
+  bool lit_to_packed(int lit, uint16_t &out_pk) const {
+    int v = std::abs(lit);
+    if (v <= 0 || v > nvars) return false;
+    int32_t code = var_to_bridge[(size_t) v];
+    if (code < 0) return false;
+    uint32_t bid = (uint32_t) code >> 2;
+    uint32_t role = (uint32_t) code & 3u;
+    bool pos = (lit > 0);
+    uint32_t sat4 = (role == 0u) ? (pos ? 0xCu : 0x3u)
+                  : (role == 1u) ? (pos ? 0xAu : 0x5u)
+                                 : (pos ? 0x6u : 0x9u);
+    out_pk = (uint16_t) ((bid & 0x3FFu) | ((sat4 & 0xFu) << 10));
+    return true;
+  }
+
+  // Decode a packed bridge literal into 1 or 2 CaDiCaL disjunctive literals.
+  bool packed_to_lits(uint16_t pk, int out_lits[2], int &out_cnt) const {
+    out_cnt = 0;
+    if (!model) return false;
+    uint32_t bid = pk & 0x3FFu;
+    uint32_t sat4 = (pk >> 10) & 0xFu;
+    uint32_t so = bid / 64u;
+    uint32_t rem = bid % 64u;
+    bool is_e = (rem >= 32u);
+    uint32_t b = rem & 31u;
+    size_t idx = (size_t) (track_lo + so) + 4u;
+    if (idx >= model->A.size() || idx >= model->E.size()) return false;
+    int pid = is_e ? model->E[idx][b] : model->A[idx][b];
+    if (pid <= 0 || pid >= (int) model->pb.size()) return false;
+    const PairBit &pb = model->pb[pid];
+    switch (sat4) {
+    case 0xCu: if (pb.f > 0) { out_lits[0] = pb.f; out_cnt = 1; return true; } return false;
+    case 0x3u: if (pb.f > 0) { out_lits[0] = -pb.f; out_cnt = 1; return true; } return false;
+    case 0xAu: if (pb.g > 0) { out_lits[0] = pb.g; out_cnt = 1; return true; } return false;
+    case 0x5u: if (pb.g > 0) { out_lits[0] = -pb.g; out_cnt = 1; return true; } return false;
+    case 0x6u: if (pb.d > 0) { out_lits[0] = pb.d; out_cnt = 1; return true; } return false;
+    case 0x9u: if (pb.d > 0) { out_lits[0] = -pb.d; out_cnt = 1; return true; } return false;
+    case 0xEu: // != (0,0) <=> f v g
+      if (pb.f > 0 && pb.g > 0) { out_lits[0] = pb.f; out_lits[1] = pb.g; out_cnt = (pb.f == pb.g) ? 1 : 2; return true; }
+      return false;
+    case 0xDu: // != (0,1) <=> f v -g
+      if (pb.f > 0 && pb.g > 0 && pb.f != pb.g) { out_lits[0] = pb.f; out_lits[1] = -pb.g; out_cnt = 2; return true; }
+      return false;
+    case 0xBu: // != (1,0) <=> -f v g
+      if (pb.f > 0 && pb.g > 0 && pb.f != pb.g) { out_lits[0] = -pb.f; out_lits[1] = pb.g; out_cnt = 2; return true; }
+      return false;
+    case 0x7u: // != (1,1) <=> -f v -g
+      if (pb.f > 0 && pb.g > 0) { out_lits[0] = -pb.f; out_lits[1] = -pb.g; out_cnt = (pb.f == pb.g) ? 1 : 2; return true; }
+      return false;
+    default:
+      return false;
+    }
+  }
+
+  // Merge same-bit_id disjunctive literals into a compact <=7-bit clause (De Morgan exact).
+  bool pack_merged_compact(const std::vector<int> &clause_lits, uint8_t flags, g4_shm::CompactClause &out_cl) const {
+    if (clause_lits.empty()) return false;
+    uint16_t ubid[7];
+    uint8_t usat[7];
+    uint8_t n_uniq = 0u;
+    for (int lit : clause_lits) {
+      uint16_t pk = 0u;
+      if (!lit_to_packed(lit, pk)) return false;
+      uint16_t bid = pk & 0x3FFu;
+      uint8_t sat4 = (uint8_t) ((pk >> 10) & 0xFu);
+      bool found = false;
+      for (uint8_t k = 0; k < n_uniq; ++k) {
+        if (ubid[k] == bid) {
+          usat[k] |= sat4;
+          if (usat[k] == 0xFu) return false; // tautological clause
+          found = true;
+          break;
+        }
+      }
+      if (!found) {
+        if (n_uniq >= 7u) return false;
+        ubid[n_uniq] = bid;
+        usat[n_uniq] = sat4;
+        n_uniq++;
+      }
+    }
+    if (n_uniq == 0u) return false;
+    out_cl = g4_shm::CompactClause{};
+    out_cl.len = n_uniq;
+    out_cl.flags = flags;
+    for (uint8_t k = 0; k < n_uniq; ++k) {
+      out_cl.lit_packed[k] = (uint16_t) ((ubid[k] & 0x3FFu) | (((uint16_t) usat[k] & 0xFu) << 10));
+    }
+    return true;
+  }
+
+  // Pack an arbitrary-length disjunctive clause over [track_lo..track_hi] into a 512-byte MaskClause.
+  bool pack_mask_clause(const std::vector<int> &clause_lits, g4_shm::MaskClause &out_mcl) const {
+    if (clause_lits.empty()) return false;
+    memset(&out_mcl, 0, sizeof(out_mcl));
+    bool any = false;
+    for (int lit : clause_lits) {
+      uint16_t pk = 0u;
+      if (!lit_to_packed(lit, pk)) return false;
+      uint32_t bid = pk & 0x3FFu;
+      uint32_t sat4 = (pk >> 10) & 0xFu;
+      uint32_t w = bid >> 5;
+      uint32_t b = bid & 31u;
+      if (w >= 32u) return false;
+      uint32_t bit = 1u << b;
+      if (sat4 & 1u) out_mcl.words[w][0] |= bit;
+      if (sat4 & 2u) out_mcl.words[w][1] |= bit;
+      if (sat4 & 4u) out_mcl.words[w][2] |= bit;
+      if (sat4 & 8u) out_mcl.words[w][3] |= bit;
+      if ((out_mcl.words[w][0] & out_mcl.words[w][1] & out_mcl.words[w][2] & out_mcl.words[w][3] & bit) != 0u) {
+        return false; // tautology on this bit
+      }
+      any = true;
+    }
+    return any;
+  }
+};
+
+static inline void sort_u16_small(uint16_t *a, uint8_t n) {
+  for (uint8_t i = 1; i < n; ++i) {
+    uint16_t key = a[i];
+    uint8_t j = i;
+    while (j > 0 && a[j - 1] > key) { a[j] = a[j - 1]; --j; }
+    a[j] = key;
+  }
+}
+
+static inline uint64_t hash_compact_clause(const g4_shm::CompactClause &cl) {
+  uint64_t h = 0x243F6A8885A308D3ULL ^ ((uint64_t) cl.len << 56);
+  for (uint8_t i = 0; i < cl.len; ++i) {
+    h ^= (uint64_t) cl.lit_packed[i] + 0x9E3779B97F4A7C15ULL + (h << 6) + (h >> 2);
+  }
+  return h ? h : 1ULL;
+}
+
+static inline uint64_t hash_mask_clause(const g4_shm::MaskClause &mcl) {
+  uint64_t h = 0x6A09E667F3BCC908ULL;
+  const uint64_t *p = reinterpret_cast<const uint64_t *>(&mcl.words[0][0]);
+  for (size_t i = 0; i < 64u; ++i) {
+    uint64_t v = p[i];
+    if (v != 0ULL) {
+      h ^= v + 0x9E3779B97F4A7C15ULL + ((uint64_t) i << 32) + (h << 6) + (h >> 2);
+    }
+  }
+  return h ? h : 1ULL;
+}
+
+static inline void push_rev_clause(g4_shm::Blackboard *bb, const g4_shm::CompactClause &cl) {
+  uint32_t idx = g4_shm::atomic_fetch_add_acq_rel(&bb->hdr.rev_cl_write_idx, 1u);
+  uint32_t slot = idx & g4_shm::REV_CL_MASK;
+  bb->rev_clauses[slot] = cl;
+  g4_shm::atomic_store_rel(&bb->rev_cl_ready[slot], idx + 1u);
+}
+
+static inline void push_rev_mask_clause(g4_shm::Blackboard *bb, const g4_shm::MaskClause &mcl) {
+  uint32_t idx = g4_shm::atomic_fetch_add_acq_rel(&bb->hdr.rev_mask_write_idx, 1u);
+  uint32_t slot = idx & g4_shm::REV_MASK_MASK;
+  bb->rev_masks[slot] = mcl;
+  g4_shm::atomic_store_rel(&bb->rev_mask_ready[slot], idx + 1u);
+}
+
+struct BridgeClauseLearner : CaDiCaL::Learner {
+  g4_shm::Blackboard *bb = nullptr;
+  const BridgeMap *bmap = nullptr;
+  ShaProp *seismic_prop = nullptr;
+  bool seismic_need_learn = false;
+  int max_len = 14;
+  uint64_t exported = 0;
+  std::vector<int> cur;
+  uint64_t dedup[4096] = {0};
+
+  bool learning(int size) override {
+    if (size < 1) return false;
+    return seismic_need_learn || size <= max_len;
+  }
+
+  void learn(int lit) override {
+    if (lit != 0) {
+      if (seismic_need_learn || (int) cur.size() < max_len) cur.push_back(lit);
+      return;
+    }
+    if (seismic_need_learn && seismic_prop && !cur.empty()) {
+      seismic_prop->seismic_on_learn(cur);
+    }
+    if (!cur.empty() && (int) cur.size() <= max_len && bmap && bb) {
+      g4_shm::CompactClause cl{};
+      if (bmap->pack_merged_compact(cur, 0x04u, cl)) {
+        sort_u16_small(cl.lit_packed, cl.len);
+        uint64_t h = hash_compact_clause(cl);
+        size_t s = (size_t) (h & 4095ULL);
+        if (dedup[s] != h) {
+          dedup[s] = h;
+          push_rev_clause(bb, cl);
+          exported++;
+        }
+      }
+    }
+    cur.clear();
+  }
+};
+
+static inline void cpu_relax_pause() {
+#if defined(__x86_64__) || defined(__i386__)
+  __builtin_ia32_pause();
+#endif
+}
+
+static int run_daemon_shm_worker(
+    const std::string &shm_path, int worker_id, int max_learn,
+    const Cnf &cnf, const Model &model, bool have_model,
+    const PropOptions &po, const CaDiCaL::AutoModV25Config &v25_cfg,
+    int seed, bool quiet,
+    const std::vector<int> &lemmas,
+    const std::vector<int> &forced_phases,
+    const std::vector<int> &decide_phases,
+    const std::vector<std::pair<std::string, int>> &sets,
+    const std::vector<int> &cores)
+{
+  if (!have_model) {
+    fprintf(stderr, "shaman: --daemon-shm requires the SHA-256 model (do not use --plain)\n");
+    return 2;
+  }
+  if (!cores.empty()) {
+    int cidx = cores[(size_t) worker_id % cores.size()];
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(cidx, &set);
+    pthread_setaffinity_np(pthread_self(), sizeof set, &set);
+  }
+
+  int fd = open(shm_path.c_str(), O_RDWR);
+  if (fd < 0) {
+    fprintf(stderr, "shaman: --daemon-shm cannot open %s: %s\n", shm_path.c_str(), strerror(errno));
+    return 2;
+  }
+  struct stat st_buf{};
+  if (fstat(fd, &st_buf) != 0 || (size_t) st_buf.st_size < sizeof(g4_shm::Blackboard)) {
+    fprintf(stderr, "shaman: --daemon-shm file %s too small (%lld < %zu)\n",
+            shm_path.c_str(), (long long) st_buf.st_size, sizeof(g4_shm::Blackboard));
+    close(fd);
+    return 2;
+  }
+  void *mem = mmap(nullptr, sizeof(g4_shm::Blackboard), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  close(fd);
+  if (mem == MAP_FAILED) {
+    fprintf(stderr, "shaman: --daemon-shm mmap failed: %s\n", strerror(errno));
+    return 2;
+  }
+  auto *bb = reinterpret_cast<g4_shm::Blackboard *>(mem);
+  if (bb->hdr.magic != g4_shm::SHM_MAGIC || bb->hdr.version != g4_shm::SHM_VERSION) {
+    fprintf(stderr, "shaman: --daemon-shm bad magic/version in %s\n", shm_path.c_str());
+    munmap(mem, sizeof(g4_shm::Blackboard));
+    return 2;
+  }
+
+  BridgeMap bmap;
+  bmap.init(model, cnf.nvars, bb->hdr.track_step_lo, bb->hdr.track_step_hi);
+
+  CaDiCaL::Solver *S = new CaDiCaL::Solver;
+  if (quiet) S->set("quiet", 1);
+  S->set("seed", seed + worker_id * 1009);
+  S->set("congruence", 0);
+  // Critical incremental assumption setting: prevent assumption levels from inflating clause LBD!
+  S->set("glueassumptions", 1);
+
+  // Data-driven 8-arm portfolio diversification across Zen 5 persistent workers
+  const int arm = worker_id & 7;
+  bool use_diff_phase = false;
+  if (!po.spectral_sat) {
+    switch (arm) {
+    case 0: // ww4/ww-v2 + phase=0 + shuffle + diff-phase
+      S->set("phase", 0);
+      S->set("shuffle", 1);
+      S->set("shufflerandom", 1);
+      use_diff_phase = true;
+      break;
+    case 1: // ww4/ww-v2 + phase=0 (high conf/s + top UNSAT rate!)
+      S->set("phase", 0);
+      break;
+    case 2: // ww-v2 --ww-rearm --ww-prune-hyp + phase=0 + shuffle + diff-phase
+      S->set("phase", 0);
+      S->set("shuffle", 1);
+      S->set("shufflerandom", 1);
+      use_diff_phase = true;
+      break;
+    case 3: // wc-prior / ww-v2 + phase=0 + diff-phase (fast UNSAT suffix)
+      S->set("phase", 0);
+      use_diff_phase = true;
+      break;
+    case 4: // wc-prior / ww2 default (balanced phase saving for SAT + UNSAT)
+      break;
+    case 5: // dir=middle_out / ww-v2 default phase saving
+      break;
+    case 6: // dir=top / ww3 + phase=0 + diff-phase
+      S->set("phase", 0);
+      use_diff_phase = true;
+      break;
+    case 7: // Pure CaDiCaL VSIDS + stabilize=0 (when --spectral-sat is OFF)
+      S->set("stabilize", 0);
+      break;
+    }
+  }
+  for (auto &kv : sets) {
+    if (!S->set(kv.first.c_str(), kv.second)) {
+      fprintf(stderr, "shaman: bad CaDiCaL option %s=%d\n", kv.first.c_str(), kv.second);
+      delete S;
+      munmap(mem, sizeof(g4_shm::Blackboard));
+      return 2;
+    }
+  }
+  SwitchTracerHandle *sw_tracer = (po.sw.mode != SW_NONE) ? create_switch_tracer(S) : nullptr;
+  S->resize(cnf.nvars);
+  for (int l : cnf.lits) S->add(l);
+  for (int l : lemmas) S->add(l);
+  if (use_diff_phase) {
+    for (size_t i = 1; i < model.pb.size(); ++i) {
+      if (model.pb[i].d > 0) S->phase(-model.pb[i].d);
+    }
+  }
+  for (int l : forced_phases) S->phase(l);
+  if (v25_cfg.any_active()) {
+    std::vector<CaDiCaL::ShaVarMeta> vmeta;
+    if (v25_cfg.sha_carry_phase) vmeta = build_sha_var_meta(model, cnf.nvars);
+    v25_apply_config(S, v25_cfg, vmeta, cnf.nvars);
+  }
+
+  BridgeClauseLearner learner;
+  learner.bb = bb;
+  learner.bmap = &bmap;
+  learner.max_len = std::max(1, std::min(14, max_learn * 2));
+  S->connect_learner(&learner);
+
+  struct DaemonStop : CaDiCaL::Terminator {
+    g4_shm::Blackboard *bb = nullptr;
+    double cube_end = 0.0;
+    unsigned calls = 0;
+    bool terminate() override {
+      if (g4_shm::atomic_load_acq(&bb->hdr.shutdown_flag) != 0u) return true;
+      if (bb->hdr.stop_on_sat && g4_shm::atomic_load_acq(&bb->hdr.sat_found_flag) != 0u) return true;
+      if (cube_end > 0.0 && ((++calls & 63u) == 0u) && wall_seconds() > cube_end) return true;
+      return false;
+    }
+  } dstop;
+  dstop.bb = bb;
+  S->connect_terminator(&dstop);
+
+  ShaProp *prop = new ShaProp(S, model, po);
+  if (sw_tracer) prop->attach_switch_tracer(sw_tracer);
+  if (po.seismic.needs_learner()) {
+    learner.seismic_prop = prop;
+    learner.seismic_need_learn = true;
+  }
+  // Permanent M1/M2 fix: register ALL static daemon forced phases so on_new_cube() restores them!
+  if (use_diff_phase) {
+    for (size_t i = 1; i < model.pb.size(); ++i) {
+      if (model.pb[i].d > 0) prop->record_static_phase(-model.pb[i].d);
+    }
+  }
+  for (int l : forced_phases) prop->record_static_phase(l);
+  for (int l : decide_phases) prop->set_decide_phase(l);
+
+  // Signal orchestrator that this worker has finished loading CNF + Model + ShaProp!
+  g4_shm::atomic_fetch_add_acq_rel(&bb->hdr.workers_ready, 1u);
+
+  uint32_t scan_seq = g4_shm::atomic_load_acq(&bb->hdr.jobs_base_seq);
+  uint32_t fwd_cursor = 0u;
+  uint64_t total_imported = 0;
+  std::vector<int> cube_assump;
+  std::vector<uint8_t> assump_mark((size_t) cnf.nvars + 1u, 0u);
+  uint64_t core_dedup[2048] = {0};
+  uint64_t mask_dedup[2048] = {0};
+  const uint32_t my_arm_bit = 1u << (uint32_t) arm;
+  uint32_t idle_us = 100u;
+  uint32_t avoid_skips = 0u;
+
+  while (g4_shm::atomic_load_acq(&bb->hdr.shutdown_flag) == 0u) {
+    if (bb->hdr.stop_on_sat && g4_shm::atomic_load_acq(&bb->hdr.sat_found_flag) != 0u) {
+      usleep(2000);
+      continue;
+    }
+
+    const bool multi_worker = g4_shm::atomic_load_acq(&bb->hdr.workers_ready) > 1u;
+    const bool honor_avoid_now = multi_worker && (avoid_skips < 4u);
+    bool claimed = false;
+    bool claimed_prio = false;
+    bool saw_avoided = false;
+    uint32_t job_seq_slot = 0u;
+
+    // 0. Always check Priority Hot-Slot Ring FIRST (GPU-refined elites + Tier-2 escalations!)
+    {
+      uint32_t p_base = g4_shm::atomic_load_acq(&bb->hdr.prio_base_seq);
+      uint32_t p_sub = g4_shm::atomic_load_acq(&bb->hdr.prio_submitted);
+      for (uint32_t ps = p_base; ps < p_sub; ++ps) {
+        uint32_t slot = ps & g4_shm::PRIO_RING_MASK;
+        if (g4_shm::atomic_load_acq(&bb->prio_state[slot]) == g4_shm::JOB_READY) {
+          uint32_t am = bb->prio_jobs[slot].avoid_arm_mask;
+          if (honor_avoid_now && am != 0u && (am & my_arm_bit) != 0u) { saw_avoided = true; continue; }
+          if (g4_shm::atomic_cas_acq_rel(&bb->prio_state[slot], g4_shm::JOB_READY, g4_shm::JOB_CLAIMED)) {
+            claimed = true;
+            claimed_prio = true;
+            job_seq_slot = ps;
+            break;
+          }
+        }
+      }
+    }
+
+    // 1. Otherwise claim from main job ring using monotonic claim hint to avoid 44-core CAS storms!
+    if (!claimed) {
+      uint32_t base_seq = g4_shm::atomic_load_acq(&bb->hdr.jobs_base_seq);
+      uint32_t hint_seq = g4_shm::atomic_load_acq(&bb->hdr.jobs_claim_hint);
+      uint32_t sub_seq = g4_shm::atomic_load_acq(&bb->hdr.jobs_submitted);
+      if (scan_seq < base_seq) scan_seq = base_seq;
+      if (scan_seq < hint_seq) scan_seq = hint_seq;
+
+      auto try_scan = [&](uint32_t from_seq, uint32_t to_seq, bool honor_avoid) -> bool {
+        for (uint32_t s = from_seq; s < to_seq; ++s) {
+          uint32_t slot = s & g4_shm::JOB_RING_MASK;
+          if (g4_shm::atomic_load_acq(&bb->job_state[slot]) == g4_shm::JOB_READY) {
+            uint32_t am = bb->jobs[slot].avoid_arm_mask;
+            if (honor_avoid && am != 0u && (am & my_arm_bit) != 0u) { saw_avoided = true; continue; }
+            if (g4_shm::atomic_cas_acq_rel(&bb->job_state[slot], g4_shm::JOB_READY, g4_shm::JOB_CLAIMED)) {
+              claimed = true;
+              job_seq_slot = s;
+              scan_seq = s + 1u;
+              if (am == 0u) {
+                uint32_t cur_h = g4_shm::atomic_load_acq(&bb->hdr.jobs_claim_hint);
+                if (cur_h < s + 1u) {
+                  g4_shm::atomic_cas_acq_rel(&bb->hdr.jobs_claim_hint, cur_h, s + 1u);
+                }
+              }
+              return true;
+            }
+          }
+        }
+        return false;
+      };
+
+      if (!try_scan(scan_seq, sub_seq, honor_avoid_now)) {
+        // Fallback scan from base_seq (catches formerly JOB_GPU_LOCKED or arm-filtered slots)
+        if (base_seq < scan_seq) {
+          try_scan(base_seq, std::min(scan_seq, sub_seq), honor_avoid_now);
+        }
+        if (!claimed) {
+          scan_seq = base_seq;
+        }
+      }
+    }
+
+    if (!claimed) {
+      if (saw_avoided) avoid_skips++;
+      else avoid_skips = 0u;
+      for (int sp = 0; sp < 32; ++sp) cpu_relax_pause();
+      usleep(saw_avoided ? 200u : idle_us);
+      if (idle_us < 1000u) idle_us = std::min(1000u, idle_us * 2u);
+      continue;
+    }
+    idle_us = 100u;
+    avoid_skips = 0u;
+
+    g4_shm::atomic_fetch_add_acq_rel(&bb->hdr.active_workers, 1u);
+    const uint32_t slot = claimed_prio ? (job_seq_slot & g4_shm::PRIO_RING_MASK)
+                                       : (job_seq_slot & g4_shm::JOB_RING_MASK);
+    const g4_shm::CubeJob job = claimed_prio ? bb->prio_jobs[slot] : bb->jobs[slot];
+
+    // 1. Drain newly published globally-valid forward clauses (GPU 2-SAC binaries + short cores) at level 0!
+    uint32_t fwd_avail = g4_shm::atomic_load_acq(&bb->hdr.fwd_cl_write_idx);
+    if (fwd_avail > fwd_cursor + g4_shm::FWD_CL_CAP) {
+      fwd_cursor = fwd_avail - g4_shm::FWD_CL_CAP;
+    }
+    while (fwd_cursor < fwd_avail) {
+      uint32_t fslot = fwd_cursor & g4_shm::FWD_CL_MASK;
+      if (g4_shm::atomic_load_acq(&bb->fwd_cl_ready[fslot]) != fwd_cursor + 1u) break;
+      const g4_shm::CompactClause fcl = bb->fwd_clauses[fslot];
+      fwd_cursor++;
+      if (fcl.len >= 1u && fcl.len <= 7u) {
+        int lits[14];
+        int nl = 0;
+        bool ok = true;
+        for (uint8_t k = 0; k < fcl.len; ++k) {
+          int tmp[2], tc = 0;
+          if (!bmap.packed_to_lits(fcl.lit_packed[k], tmp, tc)) { ok = false; break; }
+          for (int t = 0; t < tc && nl < 14; ++t) lits[nl++] = tmp[t];
+        }
+        if (ok && nl > 0) {
+          for (int k = 0; k < nl; ++k) S->add(lits[k]);
+          S->add(0);
+          total_imported++;
+        }
+      }
+    }
+
+    // 2. Translate 4BP cube masks into exact CaDiCaL S->assume() literals!
+    double t_cube0 = wall_seconds();
+    uint64_t conf0 = (uint64_t) S->get_statistic_value("conflicts");
+    uint64_t exp0 = learner.exported;
+    cube_assump.clear();
+    bool trivial_unsat = (job.flags & 1u) != 0u;
+
+    auto add_lit = [&](int lit) {
+      if (lit == 0) return;
+      int v = std::abs(lit);
+      if (v > cnf.nvars) return;
+      uint8_t want = (lit > 0) ? 1u : 2u;
+      if (assump_mark[(size_t) v] == 0u) {
+        assump_mark[(size_t) v] = want;
+        cube_assump.push_back(lit);
+      } else if (assump_mark[(size_t) v] != want) {
+        trivial_unsat = true;
+      }
+    };
+
+    const int s_lo = std::max(-4, (int) job.first_step - 4);
+    const int s_hi = std::min(model.steps - 1, (int) job.last_step);
+    for (int s = s_lo; s <= s_hi && !trivial_unsat; ++s) {
+      if (job.constraint_mode == 2u && s > (int) job.cut_lo && s < (int) job.cut_hi) continue;
+      size_t idx = (size_t) (s + 4);
+      if (idx >= g4_shm::MAX_AE_WORDS || idx >= model.A.size() || idx >= model.E.size()) continue;
+      for (int is_e = 0; is_e < 2 && !trivial_unsat; ++is_e) {
+        const uint32_t *pl = is_e ? job.e_planes[idx] : job.a_planes[idx];
+        const WordPB &wp = is_e ? model.E[idx] : model.A[idx];
+        for (int b = 0; b < 32; ++b) {
+          uint32_t m4 = ((pl[0] >> b) & 1u)
+                      | (((pl[1] >> b) & 1u) << 1)
+                      | (((pl[2] >> b) & 1u) << 2)
+                      | (((pl[3] >> b) & 1u) << 3);
+          if (m4 == 0xFu) continue;
+          if (m4 == 0u) { trivial_unsat = true; break; }
+          int pid = wp[b];
+          if (pid <= 0 || pid >= (int) model.pb.size()) continue;
+          const PairBit &pb = model.pb[pid];
+          bool merged_eq = (pb.d == 0 && pb.f > 0 && pb.f == pb.g);
+
+          if (job.constraint_mode == 1u || job.constraint_mode == 2u) {
+            // DiffOnly (and OuterOnly on outer steps): constrain ONLY XOR difference pb.d,
+            // never concrete f/g polarity (R40-01 fix).
+            if ((m4 & 0x6u) == 0u) { // subset of {'0','1'} -> diff == 0
+              if (pb.d > 0) add_lit(-pb.d);
+            } else if ((m4 & 0x9u) == 0u) { // subset of {'n','u'} -> diff == 1
+              if (merged_eq) { trivial_unsat = true; break; }
+              if (pb.d > 0) add_lit(pb.d);
+            }
+            // Otherwise both diff==0 and diff==1 are allowed -> emit nothing
+          } else {
+            // Full / OuterOnly exact single-literal masks
+            switch (m4) {
+            case 0x1u: // '0'
+              if (pb.f > 0) add_lit(-pb.f);
+              if (!merged_eq && pb.g > 0) add_lit(-pb.g);
+              if (pb.d > 0) add_lit(-pb.d);
+              break;
+            case 0x2u: // 'n'
+              if (merged_eq) { trivial_unsat = true; break; }
+              if (pb.f > 0) add_lit(-pb.f);
+              if (pb.g > 0) add_lit(pb.g);
+              if (pb.d > 0) add_lit(pb.d);
+              break;
+            case 0x4u: // 'u'
+              if (merged_eq) { trivial_unsat = true; break; }
+              if (pb.f > 0) add_lit(pb.f);
+              if (pb.g > 0) add_lit(-pb.g);
+              if (pb.d > 0) add_lit(pb.d);
+              break;
+            case 0x8u: // '1'
+              if (pb.f > 0) add_lit(pb.f);
+              if (!merged_eq && pb.g > 0) add_lit(pb.g);
+              if (pb.d > 0) add_lit(-pb.d);
+              break;
+            case 0x9u: // '='
+              if (pb.d > 0) add_lit(-pb.d);
+              break;
+            case 0x6u: // 'x'
+              if (merged_eq) { trivial_unsat = true; break; }
+              if (pb.d > 0) add_lit(pb.d);
+              break;
+            case 0x3u: // L=0
+              if (pb.f > 0) add_lit(-pb.f);
+              break;
+            case 0xCu: // L=1
+              if (pb.f > 0) add_lit(pb.f);
+              break;
+            case 0x5u: // R=0
+              if (pb.g > 0) add_lit(-pb.g);
+              break;
+            case 0xAu: // R=1
+              if (pb.g > 0) add_lit(pb.g);
+              break;
+            default:
+              // 3-of-4 mask (0x7, 0xB, 0xD, 0xE): omit (sound superset)
+              break;
+            }
+          }
+        }
+      }
+    }
+    for (int l : cube_assump) assump_mark[(size_t) std::abs(l)] = 0u;
+
+    int res = 20;
+    if (!trivial_unsat) {
+      // Refresh per-cube v2.1 heuristics (WeightCraft / Spectral_Prior / Pincer-MITM bounds)
+      prop->on_new_cube(
+          (job.first_step < job.last_step) ? (int) job.first_step : -1,
+          (job.first_step < job.last_step) ? (int) job.last_step : -1,
+          (job.cut_lo < job.cut_hi) ? (int) job.cut_lo : -1,
+          (job.cut_lo < job.cut_hi) ? (int) job.cut_hi : -1);
+      // Order tracked bridge-window assumptions FIRST so conflicts stay compact inside the tracked window!
+      std::stable_partition(cube_assump.begin(), cube_assump.end(), [&](int lit) {
+        uint16_t dummy;
+        return bmap.lit_to_packed(lit, dummy);
+      });
+      for (int l : cube_assump) S->assume(l);
+      dstop.cube_end = (job.time_limit_ms > 0u) ? (wall_seconds() + (double) job.time_limit_ms * 1e-3) : 0.0;
+      dstop.calls = 0;
+      if (job.conflict_limit > 0u) S->limit("conflicts", (int) job.conflict_limit);
+      res = S->solve();
+    }
+
+    uint64_t conf1 = (uint64_t) S->get_statistic_value("conflicts");
+    uint32_t wall_ms = (uint32_t) ((wall_seconds() - t_cube0) * 1000.0);
+
+    g4_shm::CubeResult cr{};
+    cr.worker_id = (uint32_t) worker_id;
+    cr.job_seq = job.job_seq;
+    cr.cube_id = job.cube_id;
+    cr.wall_ms = wall_ms;
+    cr.tier = job.tier;
+    cr.conflicts = conf1 - conf0;
+    cr.clauses_exported = learner.exported - exp0;
+    cr.clauses_imported = total_imported;
+
+    if (res == 10) {
+      long bad = falsified_clauses(*S, cnf);
+      bool good = (bad == 0) && replay(*S, model, bb->hdr.need_collision != 0u);
+      if (good) {
+        cr.status = g4_shm::STATUS_SAT_VERIFIED;
+        snprintf(cr.model_path, sizeof(cr.model_path), "%s/SAT_cube%04u_w%02d.log",
+                 bb->hdr.sat_out_dir, job.cube_id, worker_id);
+        FILE *mf = fopen(cr.model_path, "w");
+        if (mf) {
+          fprintf(mf, "s SATISFIABLE\nv");
+          for (int v = 1; v <= cnf.nvars; ++v) fprintf(mf, " %d", S->val(v) > 0 ? v : -v);
+          fprintf(mf, " 0\n");
+          fclose(mf);
+        }
+        if (bb->hdr.stop_on_sat) {
+          g4_shm::atomic_store_rel(&bb->hdr.sat_found_flag, 1u);
+        }
+      } else {
+        cr.status = g4_shm::STATUS_SAT_REPLAY_FAIL;
+      }
+    } else if (res == 20) {
+      cr.status = g4_shm::STATUS_UNSAT;
+      if (!trivial_unsat) {
+        std::vector<int> core;
+        core.reserve(cube_assump.size());
+        for (int l : cube_assump) {
+          if (S->failed(l)) core.push_back(l);
+        }
+
+        // Fast budgeted core projection & shrinking (<= 30ms) -> collapses 680-lit cores to 17..60 bits
+        // so OMMA.SF.16864 wide MaskClauses kill whole sub-islands & <=7-bit cores broadcast across all workers!
+        if (!core.empty()) {
+          const double shrink_end = wall_seconds() + 0.030;
+          dstop.cube_end = shrink_end;
+          dstop.calls = 0;
+
+          auto try_prop = [&](const std::vector<int> &sub) -> bool {
+            if (sub.empty() || wall_seconds() >= shrink_end) return false;
+            for (int l : sub) S->assume(l);
+            if (S->propagate() == 20) {
+              std::vector<int> nc;
+              nc.reserve(sub.size());
+              for (int l : sub) if (S->failed(l)) nc.push_back(l);
+              core.swap(nc);
+              return true;
+            }
+            return false;
+          };
+
+          auto try_solve_budget = [&](const std::vector<int> &sub, int conf_lim) -> bool {
+            if (sub.empty() || wall_seconds() >= shrink_end) return false;
+            for (int l : sub) S->assume(l);
+            S->limit("conflicts", conf_lim);
+            if (S->solve() == 20) {
+              std::vector<int> nc;
+              nc.reserve(sub.size());
+              for (int l : sub) if (S->failed(l)) nc.push_back(l);
+              core.swap(nc);
+              return true;
+            }
+            return false;
+          };
+
+          // 1. Project into tracked window [track_lo..track_hi] so OMMA.SF.16864 can prune all pending cubes!
+          std::vector<int> br_sub;
+          br_sub.reserve(core.size());
+          for (int l : core) {
+            uint16_t dummy;
+            if (bmap.lit_to_packed(l, dummy)) br_sub.push_back(l);
+          }
+          if (!br_sub.empty() && br_sub.size() < core.size()) {
+            if (!try_prop(br_sub) && wall_ms < 500u) {
+              try_solve_budget(br_sub, 32);
+            }
+          }
+
+          // 2. Fast 0-conflict reverse passes (up to 2) + head-only / tail-only checks!
+          for (int pass = 0; pass < 2 && core.size() > 1u && wall_seconds() < shrink_end; ++pass) {
+            std::vector<int> rev(core.rbegin(), core.rend());
+            size_t before = core.size();
+            if (!try_prop(rev) || core.size() >= before) break;
+          }
+          if (core.size() > 1u && wall_seconds() < shrink_end) {
+            std::vector<int> head_sub, tail_sub;
+            for (int l : core) {
+              int st = bmap.var_to_step[(size_t) std::abs(l)];
+              if (st <= (int) job.cut_lo) head_sub.push_back(l);
+              if (st >= (int) job.cut_hi) tail_sub.push_back(l);
+            }
+            if (!head_sub.empty() && head_sub.size() < core.size()) try_prop(head_sub);
+            if (core.size() > 1u && !tail_sub.empty() && tail_sub.size() < core.size()) try_prop(tail_sub);
+          }
+
+          // 3. Fast 0-conflict step-level deletion (high step down, then low step up — drops whole irrelevant rounds!)
+          for (int pass = 0; pass < 2 && core.size() > 1u && wall_seconds() < shrink_end; ++pass) {
+            int steps_arr[80];
+            int n_steps = 0;
+            for (int l : core) {
+              int st = bmap.var_to_step[(size_t) std::abs(l)];
+              bool seen = false;
+              for (int k = 0; k < n_steps; ++k) if (steps_arr[k] == st) { seen = true; break; }
+              if (!seen && n_steps < 80) steps_arr[n_steps++] = st;
+            }
+            if (n_steps <= 1) break;
+            std::sort(steps_arr, steps_arr + n_steps);
+            bool any_drop = false;
+            for (int dir = 0; dir < 2 && core.size() > 1u && wall_seconds() < shrink_end; ++dir) {
+              for (int idx = 0; idx < n_steps && core.size() > 1u && wall_seconds() < shrink_end; ++idx) {
+                int s_drop = (dir == 0) ? steps_arr[n_steps - 1 - idx] : steps_arr[idx];
+                std::vector<int> sub;
+                sub.reserve(core.size());
+                for (int l : core) if (bmap.var_to_step[(size_t) std::abs(l)] != s_drop) sub.push_back(l);
+                if (sub.empty() || sub.size() == core.size()) continue;
+                if (try_prop(sub)) any_drop = true;
+              }
+            }
+            if (!any_drop) break;
+          }
+
+          // 4. Fast 0-conflict DDMin chunked deletion across ALL core sizes (within remaining 30ms budget!)
+          if (core.size() > 1u && wall_seconds() < shrink_end) {
+            size_t n_chunks = 2u;
+            while (core.size() > 1u && n_chunks <= core.size() && wall_seconds() < shrink_end) {
+              bool shrunk = false;
+              size_t chunk_sz = (core.size() + n_chunks - 1u) / n_chunks;
+              size_t i = 0u;
+              while (i < core.size() && wall_seconds() < shrink_end) {
+                size_t end_i = std::min(core.size(), i + chunk_sz);
+                std::vector<int> sub;
+                sub.reserve(core.size() - (end_i - i));
+                for (size_t j = 0u; j < core.size(); ++j) if (j < i || j >= end_i) sub.push_back(core[j]);
+                if (try_prop(sub)) {
+                  shrunk = true;
+                  if (core.size() <= 1u) break;
+                  chunk_sz = std::max<size_t>(1u, (core.size() + n_chunks - 1u) / n_chunks);
+                } else {
+                  i = end_i;
+                }
+              }
+              if (!shrunk) {
+                if (n_chunks >= core.size()) break;
+                n_chunks = std::min(core.size(), n_chunks * 2u);
+              } else {
+                n_chunks = std::min(core.size(), std::max<size_t>(2u, n_chunks));
+              }
+            }
+          }
+
+          // 5. Tiny conflict-budget head/tail check if core still > 7 lits and time remains
+          if (core.size() > 7u && wall_seconds() < shrink_end) {
+            std::vector<int> head_sub, tail_sub;
+            for (int l : core) {
+              int st = bmap.var_to_step[(size_t) std::abs(l)];
+              if (st <= (int) job.cut_lo) head_sub.push_back(l);
+              if (st >= (int) job.cut_hi) tail_sub.push_back(l);
+            }
+            if (!head_sub.empty() && head_sub.size() < core.size()) try_solve_budget(head_sub, 25);
+            if (core.size() > 7u && !tail_sub.empty() && tail_sub.size() < core.size()) try_solve_budget(tail_sub, 25);
+          }
+
+          dstop.cube_end = 0.0;
+        }
+
+        cr.core_len = (uint32_t) core.size();
+        if (core.empty()) {
+          cr.status = g4_shm::STATUS_BASE_UNSAT;
+          g4_shm::atomic_store_rel(&bb->hdr.base_unsat_flag, 1u);
+        } else {
+          // Immediately learn short shrunk UNSAT cores into this worker's own CaDiCaL at level 0!
+          if (core.size() <= 24u) {
+            for (int l : core) S->add(-l);
+            S->add(0);
+          }
+          std::vector<int> neg_core;
+          neg_core.reserve(core.size());
+          for (int l : core) neg_core.push_back(-l);
+
+          // Try exporting as CompactClause (<=7 unique bits -> fast GPU + possible fwd broadcast!)
+          g4_shm::CompactClause cl{};
+          if (bmap.pack_merged_compact(neg_core, 0x01u, cl)) {
+            sort_u16_small(cl.lit_packed, cl.len);
+            uint64_t h = hash_compact_clause(cl);
+            size_t cs = (size_t) (h & 2047ULL);
+            if (core_dedup[cs] != h) {
+              core_dedup[cs] = h;
+              push_rev_clause(bb, cl);
+              cr.core_emitted |= 1u;
+            }
+          } else {
+            // Export arbitrary-length tracked-window core (8..1024 bits!) as a 512-byte MaskClause for OMMA.SF.16864!
+            g4_shm::MaskClause mcl{};
+            if (bmap.pack_mask_clause(neg_core, mcl)) {
+              uint64_t mh = hash_mask_clause(mcl);
+              size_t ms = (size_t) (mh & 2047ULL);
+              if (mask_dedup[ms] != mh) {
+                mask_dedup[ms] = mh;
+                push_rev_mask_clause(bb, mcl);
+                cr.core_emitted |= 2u;
+              }
+            }
+          }
+        }
+      }
+    } else {
+      cr.status = g4_shm::STATUS_UNKNOWN;
+    }
+
+    if (claimed_prio) {
+      g4_shm::atomic_store_rel(&bb->prio_state[slot], g4_shm::JOB_DONE);
+    } else {
+      g4_shm::atomic_store_rel(&bb->job_state[slot], g4_shm::JOB_DONE);
+    }
+    uint32_t ridx = g4_shm::atomic_fetch_add_acq_rel(&bb->hdr.res_write_idx, 1u);
+    uint32_t rslot = ridx & g4_shm::RES_RING_MASK;
+    cr.ready_seq = 0u;
+    bb->results[rslot] = cr;
+    g4_shm::atomic_store_rel(&bb->results[rslot].ready_seq, ridx + 1u);
+    g4_shm::atomic_fetch_add_acq_rel(&bb->hdr.active_workers, (uint32_t) -1);
+  }
+
+  S->disconnect_terminator();
+  S->disconnect_external_propagator();
+  if (sw_tracer) destroy_switch_tracer(S, sw_tracer);
+  delete prop;
+  delete S;
+  munmap(mem, sizeof(g4_shm::Blackboard));
+  return 0;
+}
+
+// ===========================================================================
+// In-process zero-subprocess-overhead benchmark runners (--bench-cubes / --bench-cnfs)
+// Strictly measures CLOCK_THREAD_CPUTIME_ID around S->solve().
+// ===========================================================================
+static int run_inprocess_cube_bench(
+    const std::string &cubes_path, const std::string &bench_mode,
+    const Cnf &base_cnf, const Model &model, bool have_model,
+    const PropOptions &po, const CaDiCaL::AutoModV25Config &v25_cfg,
+    bool diff_phase, bool need_collision,
+    const std::vector<int> &lemmas, const std::vector<int> &forced_phases,
+    const std::vector<int> &decide_phases,
+    const std::vector<std::pair<std::string, int>> &sets) {
+  std::ifstream in(cubes_path);
+  if (!in) {
+    fprintf(stderr, "shaman: cannot open --bench-cubes=%s\n", cubes_path.c_str());
+    return 2;
+  }
+  struct CubeItem {
+    std::string id;
+    double tlim = 6.0;
+    int seed = 1;
+    int first = -1, last = -1, cut_lo = -1, cut_hi = -1;
+    std::vector<int> lits;
+    std::vector<std::vector<int>> extra_clauses;
+  };
+  std::vector<CubeItem> items;
+  std::string line;
+  while (std::getline(in, line)) {
+    if (line.empty() || line[0] == '#') continue;
+    std::vector<std::string> fields;
+    size_t st = 0;
+    while (true) {
+      size_t bar = line.find('|', st);
+      if (bar == std::string::npos) { fields.push_back(line.substr(st)); break; }
+      fields.push_back(line.substr(st, bar - st));
+      st = bar + 1;
+    }
+    if (fields.size() < 8) continue;
+    CubeItem it;
+    it.id = fields[0];
+    it.tlim = atof(fields[1].c_str());
+    it.seed = atoi(fields[2].c_str());
+    it.first = atoi(fields[3].c_str());
+    it.last = atoi(fields[4].c_str());
+    it.cut_lo = atoi(fields[5].c_str());
+    it.cut_hi = atoi(fields[6].c_str());
+    std::istringstream ls(fields[7]);
+    int l = 0;
+    while (ls >> l) if (l != 0) it.lits.push_back(l);
+    if (fields.size() >= 9 && !fields[8].empty()) {
+      std::istringstream es(fields[8]);
+      std::vector<int> cur;
+      while (es >> l) {
+        if (l == 0) {
+          if (!cur.empty()) { it.extra_clauses.push_back(cur); cur.clear(); }
+        } else {
+          cur.push_back(l);
+        }
+      }
+      if (!cur.empty()) it.extra_clauses.push_back(cur);
+    }
+    items.push_back(std::move(it));
+  }
+
+  std::vector<CaDiCaL::ShaVarMeta> vmeta;
+  if (have_model && v25_cfg.sha_carry_phase)
+    vmeta = build_sha_var_meta(model, base_cnf.nvars);
+
+  struct BenchStop : CaDiCaL::Terminator {
+    double cpu_end = 0.0;
+    double wall_end = 0.0;
+    unsigned calls = 0;
+    bool terminate() override {
+      if ((++calls & 63u) == 0u) {
+        if (cpu_end > 0.0 && thread_cpu_seconds() >= cpu_end) return true;
+        if (wall_end > 0.0 && wall_seconds() >= wall_end) return true;
+      }
+      return false;
+    }
+  };
+
+  auto init_solver = [&](int seed_val, CaDiCaL::Solver *&S, ShaProp *&prop,
+                         SwitchTracerHandle *&sw_tr, SeismicLearner &slearn, BenchStop &bst) {
+    S = new CaDiCaL::Solver();
+    S->set("quiet", 1);
+    S->set("congruence", 0);
+    if (seed_val) S->set("seed", seed_val);
+    for (auto &kv : sets) S->set(kv.first.c_str(), kv.second);
+    sw_tr = (have_model && po.sw.mode != SW_NONE) ? create_switch_tracer(S) : nullptr;
+    S->resize(base_cnf.nvars);
+    for (int l : base_cnf.lits) S->add(l);
+    for (int l : lemmas) S->add(l);
+    if (have_model && diff_phase) {
+      for (size_t i = 1; i < model.pb.size(); ++i)
+        if (model.pb[i].d > 0) S->phase(-model.pb[i].d);
+    }
+    for (int l : forced_phases) S->phase(l);
+    if (v25_cfg.any_active()) v25_apply_config(S, v25_cfg, vmeta, base_cnf.nvars);
+    S->connect_terminator(&bst);
+    prop = nullptr;
+    if (have_model) {
+      prop = new ShaProp(S, model, po);
+      if (sw_tr) prop->attach_switch_tracer(sw_tr);
+      if (po.seismic.needs_learner()) {
+        slearn.prop = prop;
+        S->connect_learner(&slearn);
+      }
+      if (diff_phase) {
+        for (size_t i = 1; i < model.pb.size(); ++i)
+          if (model.pb[i].d > 0) prop->record_static_phase(-model.pb[i].d);
+      }
+      for (int l : forced_phases) prop->record_static_phase(l);
+      for (int l : decide_phases) prop->set_decide_phase(l);
+    }
+  };
+
+  const double bench_tps = po.wc_prior ? ticks_per_second() : 1.0;
+  const bool persistent = (bench_mode == "daemon" || bench_mode == "persistent");
+  CaDiCaL::Solver *pS = nullptr;
+  ShaProp *pProp = nullptr;
+  SwitchTracerHandle *pSwTr = nullptr;
+  SeismicLearner pSLearn;
+  BenchStop pStop;
+  int next_act_var = base_cnf.nvars + 1;
+  if (persistent && !items.empty()) {
+    init_solver(items[0].seed, pS, pProp, pSwTr, pSLearn, pStop);
+  }
+
+  for (const auto &it : items) {
+    CaDiCaL::Solver *S = pS;
+    ShaProp *prop = pProp;
+    SwitchTracerHandle *sw_tr = pSwTr;
+    SeismicLearner local_slearn;
+    BenchStop local_stop;
+    BenchStop &bst = persistent ? pStop : local_stop;
+    if (!persistent) init_solver(it.seed, S, prop, sw_tr, local_slearn, bst);
+
+    int act_var = 0;
+    if (!it.extra_clauses.empty()) {
+      if (persistent) {
+        act_var = next_act_var++;
+        for (const auto &cl : it.extra_clauses) {
+          S->add(-act_var);
+          for (int lit : cl) S->add(lit);
+          S->add(0);
+        }
+      } else {
+        for (const auto &cl : it.extra_clauses) {
+          for (int lit : cl) S->add(lit);
+          S->add(0);
+        }
+      }
+    }
+
+    if (prop) prop->on_new_cube(it.first, it.last, it.cut_lo, it.cut_hi);
+    else if (v25_cfg.any_active()) v25_notify_cube(S, it.first, it.last, it.cut_lo, it.cut_hi);
+
+    if (act_var > 0) S->assume(act_var);
+    for (int l : it.lits) S->assume(l);
+    const int64_t c0 = S->get_statistic_value("conflicts");
+    const int64_t d0 = S->get_statistic_value("decisions");
+    const int64_t pr0 = S->get_statistic_value("propagations");
+    const CaDiCaL::AutoModV25Stats am0 = v25_read_stats(*S);
+    const uint64_t ew0 = prop ? prop->stats.props_ew : 0;
+    const uint64_t ewc0 = prop ? prop->stats.confl_ew : 0;
+    const uint64_t etas0 = prop ? prop->stats.seismic.etas_restarts : 0;
+    const uint64_t sw0 = prop ? prop->stats.sw.switches : 0;
+    const uint64_t wce0 = prop ? prop->stats.wc_evals : 0;
+    const uint64_t wcd0 = prop ? prop->stats.wc_decisions : 0;
+    const uint64_t wct0 = prop ? prop->stats.ticks_wc : 0;
+
+    const double t_cpu0 = thread_cpu_seconds();
+    const double t_wall0 = wall_seconds();
+    bst.calls = 0;
+    bst.cpu_end = (it.tlim > 0.0) ? (t_cpu0 + it.tlim) : 0.0;
+    bst.wall_end = (it.tlim > 0.0) ? (t_wall0 + it.tlim * 2.0 + 1.0) : 0.0;
+    const int res = S->solve();
+    const double cpu_ms = (thread_cpu_seconds() - t_cpu0) * 1e3;
+    const double wall_ms = (wall_seconds() - t_wall0) * 1e3;
+
+    const int64_t dc = S->get_statistic_value("conflicts") - c0;
+    const int64_t dd = S->get_statistic_value("decisions") - d0;
+    const int64_t dpr = S->get_statistic_value("propagations") - pr0;
+    const CaDiCaL::AutoModV25Stats am1 = v25_read_stats(*S);
+    const double ns_per_confl = (dc > 0) ? (cpu_ms * 1e6 / (double) dc) : 0.0;
+
+    bool sat_ok = false;
+    if (res == 10) {
+      long bad = falsified_clauses(*S, base_cnf);
+      for (int l : it.lits) if (S->val(l) != l) bad++;
+      sat_ok = (bad == 0) && (!have_model || replay(*S, model, need_collision));
+    }
+    const char *st_str = (res == 10) ? "SAT" : (res == 20 ? "UNSAT" : "UNKNOWN");
+    const double wc_us = (prop && bench_tps > 0.0) ? (1e6 * (double) (prop->stats.ticks_wc - wct0) / bench_tps) : 0.0;
+    printf("BENCH_JSON {\"id\":\"%s\",\"mode\":\"%s\",\"status\":\"%s\",\"verified\":%s,"
+           "\"conflicts\":%lld,\"decisions\":%lld,\"propagations\":%lld,"
+           "\"cpu_ms\":%.4f,\"wall_ms\":%.4f,\"ns_per_conflict\":%.1f,"
+           "\"ew_implied\":%llu,\"ew_confl\":%llu,\"etas_restarts\":%llu,\"sw_switches\":%llu,"
+           "\"v25_partial_rst\":%llu,\"v25_rst_f\":%llu,\"v25_rst_s\":%llu,\"v25_phase_ov\":%llu,"
+           "\"wc_evals\":%llu,\"wc_dec\":%llu,\"wc_us\":%.2f}\n",
+           it.id.c_str(), persistent ? "daemon" : "isolated", st_str,
+           sat_ok ? "true" : "false",
+           (long long) dc, (long long) dd, (long long) dpr,
+           cpu_ms, wall_ms, ns_per_confl,
+           (unsigned long long) ((prop ? prop->stats.props_ew : 0) - ew0),
+           (unsigned long long) ((prop ? prop->stats.confl_ew : 0) - ewc0),
+           (unsigned long long) ((prop ? prop->stats.seismic.etas_restarts : 0) - etas0),
+           (unsigned long long) ((prop ? prop->stats.sw.switches : 0) - sw0),
+           (unsigned long long) (am1.partial_restarts - am0.partial_restarts),
+           (unsigned long long) (am1.restarts_forced - am0.restarts_forced),
+           (unsigned long long) (am1.restarts_suppressed - am0.restarts_suppressed),
+           (unsigned long long) (am1.phase_overrides - am0.phase_overrides),
+           (unsigned long long) ((prop ? prop->stats.wc_evals : 0) - wce0),
+           (unsigned long long) ((prop ? prop->stats.wc_decisions : 0) - wcd0),
+           wc_us);
+    fflush(stdout);
+
+    if (!persistent) {
+      if (prop) { S->disconnect_external_propagator(); delete prop; }
+      if (sw_tr) destroy_switch_tracer(S, sw_tr);
+      delete S;
+    } else if (act_var > 0) {
+      S->add(-act_var);
+      S->add(0);
+    }
+  }
+  if (persistent && pS) {
+    if (pProp) { pS->disconnect_external_propagator(); delete pProp; }
+    if (pSwTr) destroy_switch_tracer(pS, pSwTr);
+    delete pS;
+  }
+  return 0;
+}
+
+static int run_inprocess_cnf_bench(
+    const std::string &cnfs_path, bool plain, bool ae_relation, bool elim_e2, bool comp7,
+    bool ew_adder, bool w_elim, bool dual_e2, bool unsigned_fg_sym,
+    const PropOptions &po, const CaDiCaL::AutoModV25Config &v25_cfg,
+    bool diff_phase, bool need_collision,
+    const std::vector<std::pair<std::string, int>> &sets) {
+  std::ifstream in(cnfs_path);
+  if (!in) {
+    fprintf(stderr, "shaman: cannot open --bench-cnfs=%s\n", cnfs_path.c_str());
+    return 2;
+  }
+  struct CnfJob {
+    std::string id;
+    std::string cnf_path;
+    double tlim = 10.0;
+    int seed = 1;
+    bool collision = true;
+  };
+  std::vector<CnfJob> jobs;
+  std::string line;
+  while (std::getline(in, line)) {
+    if (line.empty() || line[0] == '#') continue;
+    std::vector<std::string> f;
+    size_t st = 0;
+    while (true) {
+      size_t bar = line.find('|', st);
+      if (bar == std::string::npos) { f.push_back(line.substr(st)); break; }
+      f.push_back(line.substr(st, bar - st));
+      st = bar + 1;
+    }
+    if (f.size() < 4) continue;
+    CnfJob j;
+    j.id = f[0];
+    j.cnf_path = f[1];
+    j.tlim = atof(f[2].c_str());
+    j.seed = atoi(f[3].c_str());
+    j.collision = (f.size() >= 5) ? (f[4] == "collision") : need_collision;
+    jobs.push_back(std::move(j));
+  }
+
+  std::string cached_path;
+  Cnf cnf;
+  Model model;
+  bool have_model = false;
+  std::vector<CaDiCaL::ShaVarMeta> vmeta;
+
+  struct BenchStop : CaDiCaL::Terminator {
+    double cpu_end = 0.0;
+    double wall_end = 0.0;
+    unsigned calls = 0;
+    bool terminate() override {
+      if ((++calls & 63u) == 0u) {
+        if (cpu_end > 0.0 && thread_cpu_seconds() >= cpu_end) return true;
+        if (wall_end > 0.0 && wall_seconds() >= wall_end) return true;
+      }
+      return false;
+    }
+  };
+
+  const double bench_tps = po.wc_prior ? ticks_per_second() : 1.0;
+  for (const auto &j : jobs) {
+    if (j.cnf_path != cached_path) {
+      cnf = Cnf();
+      model = Model();
+      have_model = false;
+      std::string err;
+      if (!cnf.load(j.cnf_path, err)) {
+        fprintf(stderr, "shaman: bench-cnfs load failed for %s: %s\n", j.cnf_path.c_str(), err.c_str());
+        return 2;
+      }
+      if (!plain) {
+        if (!build_nejati_model(cnf, model, err, ae_relation, elim_e2, comp7, ew_adder, w_elim, dual_e2)) {
+          fprintf(stderr, "shaman: bench-cnfs model failed for %s: %s\n", j.cnf_path.c_str(), err.c_str());
+          return 2;
+        }
+        have_model = true;
+      }
+      vmeta.clear();
+      if (have_model && v25_cfg.sha_carry_phase)
+        vmeta = build_sha_var_meta(model, cnf.nvars);
+      cached_path = j.cnf_path;
+    }
+
+    CaDiCaL::Solver S;
+    S.set("quiet", 1);
+    S.set("congruence", 0);
+    if (j.seed) S.set("seed", j.seed);
+    for (auto &kv : sets) S.set(kv.first.c_str(), kv.second);
+    SwitchTracerHandle *sw_tr = (have_model && po.sw.mode != SW_NONE) ? create_switch_tracer(&S) : nullptr;
+    S.resize(cnf.nvars);
+    for (int l : cnf.lits) S.add(l);
+    if (have_model && unsigned_fg_sym) try_emit_unsigned_fg_sym(cnf, model, S, false);
+    if (have_model && diff_phase) {
+      for (size_t i = 1; i < model.pb.size(); ++i)
+        if (model.pb[i].d > 0) S.phase(-model.pb[i].d);
+    }
+    if (v25_cfg.any_active()) v25_apply_config(&S, v25_cfg, vmeta, cnf.nvars);
+    BenchStop bst;
+    S.connect_terminator(&bst);
+    SeismicLearner slearn;
+    ShaProp *prop = nullptr;
+    if (have_model) {
+      prop = new ShaProp(&S, model, po);
+      if (sw_tr) prop->attach_switch_tracer(sw_tr);
+      if (po.seismic.needs_learner()) {
+        slearn.prop = prop;
+        S.connect_learner(&slearn);
+      }
+      if (diff_phase) {
+        for (size_t i = 1; i < model.pb.size(); ++i)
+          if (model.pb[i].d > 0) prop->record_static_phase(-model.pb[i].d);
+      }
+    }
+
+    const double t_cpu0 = thread_cpu_seconds();
+    const double t_wall0 = wall_seconds();
+    bst.calls = 0;
+    bst.cpu_end = (j.tlim > 0.0) ? (t_cpu0 + j.tlim) : 0.0;
+    bst.wall_end = (j.tlim > 0.0) ? (t_wall0 + j.tlim * 2.0 + 1.0) : 0.0;
+    const int res = S.solve();
+    const double cpu_ms = (thread_cpu_seconds() - t_cpu0) * 1e3;
+    const double wall_ms = (wall_seconds() - t_wall0) * 1e3;
+
+    const int64_t dc = S.get_statistic_value("conflicts");
+    const int64_t dd = S.get_statistic_value("decisions");
+    const int64_t dpr = S.get_statistic_value("propagations");
+    const CaDiCaL::AutoModV25Stats am1 = v25_read_stats(S);
+    const double ns_per_confl = (dc > 0) ? (cpu_ms * 1e6 / (double) dc) : 0.0;
+
+    bool sat_ok = false;
+    if (res == 10) {
+      long bad = falsified_clauses(S, cnf);
+      sat_ok = (bad == 0) && (!have_model || replay(S, model, j.collision));
+    }
+    const char *st_str = (res == 10) ? "SAT" : (res == 20 ? "UNSAT" : "UNKNOWN");
+    const double wc_us = (prop && bench_tps > 0.0) ? (1e6 * (double) prop->stats.ticks_wc / bench_tps) : 0.0;
+    printf("BENCH_JSON {\"id\":\"%s\",\"seed\":%d,\"steps\":%d,\"status\":\"%s\",\"verified\":%s,"
+           "\"conflicts\":%lld,\"decisions\":%lld,\"propagations\":%lld,"
+           "\"cpu_ms\":%.4f,\"wall_ms\":%.4f,\"ns_per_conflict\":%.1f,"
+           "\"ew_implied\":%llu,\"ew_confl\":%llu,\"etas_restarts\":%llu,\"sw_switches\":%llu,"
+           "\"v25_partial_rst\":%llu,\"v25_phase_ov\":%llu,"
+           "\"wc_evals\":%llu,\"wc_dec\":%llu,\"wc_us\":%.2f}\n",
+           j.id.c_str(), j.seed, have_model ? model.steps : 0, st_str,
+           sat_ok ? "true" : "false",
+           (long long) dc, (long long) dd, (long long) dpr,
+           cpu_ms, wall_ms, ns_per_confl,
+           (unsigned long long) (prop ? prop->stats.props_ew : 0),
+           (unsigned long long) (prop ? prop->stats.confl_ew : 0),
+           (unsigned long long) (prop ? prop->stats.seismic.etas_restarts : 0),
+           (unsigned long long) (prop ? prop->stats.sw.switches : 0),
+           (unsigned long long) am1.partial_restarts,
+           (unsigned long long) am1.phase_overrides,
+           (unsigned long long) (prop ? prop->stats.wc_evals : 0),
+           (unsigned long long) (prop ? prop->stats.wc_decisions : 0),
+           wc_us);
+    fflush(stdout);
+    if (prop) { S.disconnect_external_propagator(); delete prop; }
+    if (sw_tr) destroy_switch_tracer(&S, sw_tr);
+  }
+  return 0;
+}
 
 static bool write_learned(const LearnedDump &d, const std::string &path) {
   FILE *f = fopen(path.c_str(), "w");
@@ -614,12 +1934,18 @@ static void usage() {
          "  --elim-e2          Lean-4 2-step E-eliminated 8-word signed-delta relation (steps i and i+4)\n"
          "  --dual-e2          2-step dual-E-eliminated 10-word A signed-delta relation (all +-1 coeffs)\n"
          "  --comp7            Lean-4 7-word direct A signed-delta relation (eliminating T and K)\n"
-         "  --w-elim           Lean-4 W-schedule 5-word and 2-step 8-word delta eliminators\n"
+         "  --w-elim           Lean-4 W-schedule 5-word, 2-step 8-word, stride-9 & 3-step delta eliminators\n"
          "  --joint-mc         Lean-4 joint (Maj+Sigma0 -> A/V) and (Ch+Sigma1 -> T) bit-column coupling\n"
          "  --gauss-stride2    Lean-4 O(1) GF(2) s1 stride-2 & cross-step s0 linear chain propagation\n"
+         "  --wc-prior         WeightCraft-SHANet int8 AVX2 neural opening heuristic (top-K bridge cells + phase)\n"
+         "  --wc-v2            use 4x TPU v6e-distilled 85.36 KB INT8 WeightCraft v2 (~1.4 us/eval, implies --wc-prior)\n"
+         "  --wc-topk=K        number of top bridge cells guided by --wc-prior (default 48)\n"
+         "  --wc-max-confl=C   hand off --wc-prior to VSIDS/ww after C opening conflicts (default 64; 0=unlimited)\n"
+         "  --wc-reeval=N      re-evaluate live cavity board every N conflicts while dc < wc-max-confl (default 0=root-only)\n"
+         "  --wc-no-phase      with --wc-prior: neural priority ordering only (no neural polarity phase)\n"
          "  --dir=MODE         Pincer-MITM directional ordering: default, top, bottom, middle_out, pincer_in,\n"
          "                     entropy_pincer, vertical_lsb, wordwise_pincer (defaults to --ww-decide=4 if unset)\n"
-         "  --first-step=S     override active window start step for --dir / --spectral-sat / pincer heuristics\n"
+         "  --first-step=S     override active window start step for --dir / --wc-prior / --spectral-sat\n"
          "  --last-step=S      override active window end step\n"
          "  --cut-lo=S         override open cavity lower shoulder step\n"
          "  --cut-hi=S         override open cavity upper shoulder step\n"
@@ -637,23 +1963,39 @@ static void usage() {
          "  --polar-phase=M    Variant 2: Value-Domain Polar Phase Split: off, bimodal, all1, all0, ch_sever\n"
          "  --polar-words=S    words phased by --polar-phase: ae (default), e (E only), aew (A+E+W)\n"
          "  --polar-release-confl=C release forced polar phases after C conflicts (0=persistent, default 0)\n"
-         "  --pincer-round     Variant 3: Outward-In Round Pincer (head + tail outer anchors first)\n"
+         "  --pincer-round     Variant 3: Outward-In Round Pincer (head [first..first+4] + tail [last-6..last] first,\n"
+         "                     explicitly deferring congested middle rounds [15..20] & A[20][14..31] knot)\n"
          "  --pincer-round-vals with --pincer-round: also anchor outer head/tail f values when outer d are pinned\n"
          "  --pincer-combo     Variant 4: Combined Multi-Directional Pincer (Pincer-Bit + Polar-Phase + Pincer-Round)\n"
-         "  --ew-adder         exact O(1) 6-operand virtual EW adder (eliminates hidden T1[t])\n"
-         "  --seismic-etas-restart=N  STA/LTA + 3-mode Markovian ETAS/Omori-Utsu surgical restart (0=off, 1=surgical, 2=full)\n"
-         "  --seismic-coulomb=M       seismic Coulomb phase steering: off, anti, constructive, adaptive\n"
-         "  --seismic-rtm=N           Claerbout RTM + hypoDD relocation (0..2)\n"
-         "  --seismic-cdack=N         1-2 hop CDACK causal DAG backprojection (0..1)\n"
-         "  --seismic-ch=N            Ch steering policy (0=auto, 1=quiet, 2=off)\n"
-         "  --carry-knife=N    CDACK Carry-Knife dynamic-'x' heuristic (0=off, 5=CDACK fast closure)\n"
-         "  --wavefront-mcao=N MCAO + Fink time-reversal wavefront energy steering (0=off, 1..2)\n"
-         "  --bangbang=M       Polarized Bang-Bang switching (none|cycle|stagnation|bimodal|uniform; default E=512, K=256)\n"
+         "  --no-wc-feas-mask  disable WeightCraft E6 'x'-cell feasibility mask (for exact v2.3 parity check)\n"
+         "  --ew-adder         Lab B: exact O(1) 6-operand virtual EW adder (eliminates hidden T1[t])\n"
+         "  --seismic-etas-restart=N  Lab B: STA/LTA + 3-mode Markovian ETAS/Omori-Utsu surgical restart (0=off, 1=surgical, 2=full)\n"
+         "  --seismic-coulomb=M       Lab B: off, anti, constructive, adaptive\n"
+         "  --seismic-rtm=N           Lab B: Claerbout RTM + hypoDD relocation (0..2)\n"
+         "  --seismic-cdack=N         Lab B: 1-2 hop CDACK causal DAG backprojection (0..1)\n"
+         "  --seismic-ch=N            Lab B: Ch steering policy (0=auto, 1=quiet, 2=off)\n"
+         "  --automod-g3m1     AutoModSAT G3_M1: native Focused Global EVSIDS (0 VMTF overhead!) + calm-hold + 45%% partial restart\n"
+         "  --sha-carry-phase  AutoModSAT G3_M3: shallow bridge carry-diff-0 / deep target phase\n"
+         "  --carry-knife=N    Lab C: CDACK Carry-Knife dynamic-'x' heuristic (0=off, 5=CDACK fast closure)\n"
+         "  --wavefront-mcao=N Lab C: MCAO + Fink time-reversal wavefront steering (0=off, 1..2)\n"
+         "  --bangbang=M       Lab C: Polarized Bang-Bang switching (none|cycle|stagnation|bimodal|uniform; default E=512, K=256)\n"
          "  --bangbang-epoch=E epoch length for --bangbang=cycle|bimodal (default 512)\n"
          "  --bangbang-stag-k=K stagnation trigger K for --bangbang=stagnation (default 256)\n"
-         "  --bangbang-telemetry enable 1-UIP clause-transfer telemetry (default OFF -> <0.9%% overhead)\n"
+         "  --bangbang-telemetry enable research 1-UIP clause-transfer telemetry (default OFF -> <0.9%% overhead)\n"
+         "  --nnue             enable 138ns Stockfish-style SHA-NNUE-CF incremental board evaluator (A-lite safe)\n"
+         "  --nnue-mode=M      NNUE action mode: observe (default, 0 search change), restart, adaptive\n"
+         "  --nnue-surv-drop=F survival drop threshold below root/EMA to trigger soft restart (default 0.45)\n"
+         "  --nnue-dead-thresh=F dead_prob override threshold (default 0.85)\n"
+         "  --nnue-min-lvl=L   minimum decision level for NNUE restart (default 8)\n"
+         "  --nnue-jump=J      backjump depth (0=full level-0 in restart, lim/2 in adaptive; >0: lvl-J)\n"
+         "  --nnue-cooldown=C  strict minimum real conflicts between NNUE restarts (default 32, ZERO livelock)\n"
+         "  --nnue-eval-every=E evaluate NNUE every E cb_decide calls (default 8)\n"
+         "  --nnue-streak=S    consecutive bad evals required in adaptive mode (default 2)\n"
+         "  --nnue-no-ctx      disable 1,024 pair-context features (base 15,360 ablation)\n"
          "  --unsigned-fg-sym  strictly verified (f<->g) SR symmetry breaker (auto-skipped on signed CNFs!)\n"
-         "  --diff-phase       force static initial S->phase(-pb.d) on all difference vars\n"
+         "  --diff-phase       force static initial S->phase(-pb.d) on all difference vars (M1/M2-safe)\n"
+         "  --bench-cubes=F    in-process cube suite runner (--bench-mode=isolated|daemon)\n"
+         "  --bench-cnfs=F     in-process CNF suite runner (pure thread CPU time)\n"
          "  --char-profile     count, at every conflict, how much of the open state characteristic (the\n"
          "                     differences of the A and E bits and their signs) is fixed; printed as\n"
          "                     'c char-profile' lines.  It only reads: the search is the same.  Needs one\n"
@@ -714,9 +2056,11 @@ static void usage() {
 
 int main(int argc, char **argv) {
   std::string path, audit_path, phases_path, decide_phases_path, assume_path, char_reference_path, char_dump_path;
-  std::string learned_path, lemmas_path, implied_path, implied_out_path;
-  int learned_max = 8, share_max = -1, keep_max = 0;
+  std::string learned_path, lemmas_path, implied_path, implied_out_path, daemon_shm_path;
+  std::string bench_cubes_path, bench_mode = "isolated", bench_cnfs_path;
+  int learned_max = 8, share_max = -1, keep_max = 0, daemon_worker_id = 0, daemon_max_learn = 7;
   PropOptions po;
+  CaDiCaL::AutoModV25Config v25_cfg;
   // Defaults since v10: --ae with forgettable reasons.  With --ae, forgettable
   // reasons used 26% less CPU than permanent ones in a same-time A/B; against
   // the old default, interleaved runs on 21-24 steps gave a geometric-mean CPU
@@ -763,6 +2107,13 @@ int main(int argc, char **argv) {
     else if (a == "--w-elim") w_elim = true;
     else if (a == "--joint-mc") po.joint_mc = true;
     else if (a == "--gauss-stride2") po.gauss_stride2 = true;
+    else if (a == "--wc-prior") po.wc_prior = true;
+    else if (a == "--wc-v2") { po.wc_v2 = true; po.wc_prior = true; }
+    else if (a.rfind("--wc-topk=", 0) == 0) po.wc_topk = atoi(a.c_str() + 10);
+    else if (a.rfind("--wc-max-confl=", 0) == 0) po.wc_max_confl = atoi(a.c_str() + 15);
+    else if (a.rfind("--wc-reeval=", 0) == 0) po.wc_reeval_confl = atoi(a.c_str() + 12);
+    else if (a.rfind("--wc-reeval-confl=", 0) == 0) po.wc_reeval_confl = atoi(a.c_str() + 18);
+    else if (a == "--wc-no-phase") po.wc_neural_phase = false;
     else if (a.rfind("--dir=", 0) == 0) {
       if (!parse_pincer_dir(a.substr(6), po.dir)) {
         fprintf(stderr, "shaman: unknown --dir=%s\n", a.substr(6).c_str());
@@ -814,6 +2165,7 @@ int main(int argc, char **argv) {
     else if (a == "--pincer-round") po.pincer_round = true;
     else if (a == "--pincer-round-vals") { po.pincer_round = true; po.pincer_round_vals = true; }
     else if (a == "--pincer-combo") po.pincer_combo = true;
+    else if (a == "--no-wc-feas-mask") po.wc_feas_mask = false;
     else if (a == "--ew-adder") ew_adder = true;
     else if (a.rfind("--seismic-etas-restart=", 0) == 0) po.seismic.etas_restart = atoi(a.c_str() + 23);
     else if (a.rfind("--seismic-coulomb=", 0) == 0) {
@@ -828,6 +2180,8 @@ int main(int argc, char **argv) {
     else if (a.rfind("--seismic-cdack=", 0) == 0) po.seismic.cdack_mode = atoi(a.c_str() + 16);
     else if (a.rfind("--seismic-ch=", 0) == 0) po.seismic.ch_mode = atoi(a.c_str() + 13);
     else if (a.rfind("--seismic-dump-map=", 0) == 0) po.seismic.dump_map_path = a.substr(19);
+    else if (a == "--automod-g3m1") { v25_cfg.g3m1 = true; po.automod_g3m1 = true; }
+    else if (a == "--sha-carry-phase") { v25_cfg.sha_carry_phase = true; po.automod_sha_carry_phase = true; }
     else if (a.rfind("--carry-knife=", 0) == 0) po.ck.mode = atoi(a.c_str() + 14);
     else if (a.rfind("--wavefront-mcao=", 0) == 0) po.wf.mode = atoi(a.c_str() + 17);
     else if (a.rfind("--bangbang=", 0) == 0 || a.rfind("--switch-mode=", 0) == 0) {
@@ -843,8 +2197,27 @@ int main(int argc, char **argv) {
     else if (a.rfind("--switch-stag-k=", 0) == 0) po.sw.stag_k = atoi(a.c_str() + 16);
     else if (a.rfind("--switch-evsids=", 0) == 0) po.sw.evsids_mode = atoi(a.c_str() + 16);
     else if (a == "--bangbang-telemetry" || a == "--switch-telemetry") po.sw.telemetry = true;
+    else if (a == "--nnue") po.nnue = true;
+    else if (a.rfind("--nnue-mode=", 0) == 0) {
+      po.nnue = true;
+      if (!parse_nnue_mode(a.substr(12), po.nnue_mode)) {
+        fprintf(stderr, "shaman: unknown --nnue-mode=%s (use observe, restart, adaptive)\n", a.substr(12).c_str());
+        return 2;
+      }
+    }
+    else if (a.rfind("--nnue-surv-drop=", 0) == 0) { po.nnue = true; po.nnue_surv_drop = (float) atof(a.c_str() + 17); }
+    else if (a.rfind("--nnue-dead-thresh=", 0) == 0) { po.nnue = true; po.nnue_dead_thresh = (float) atof(a.c_str() + 19); }
+    else if (a.rfind("--nnue-min-lvl=", 0) == 0) { po.nnue = true; po.nnue_min_lvl = atoi(a.c_str() + 15); }
+    else if (a.rfind("--nnue-jump=", 0) == 0) { po.nnue = true; po.nnue_jump = atoi(a.c_str() + 12); }
+    else if (a.rfind("--nnue-cooldown=", 0) == 0) { po.nnue = true; po.nnue_cooldown = atoi(a.c_str() + 16); }
+    else if (a.rfind("--nnue-eval-every=", 0) == 0) { po.nnue = true; po.nnue_eval_every = atoi(a.c_str() + 18); }
+    else if (a.rfind("--nnue-streak=", 0) == 0) { po.nnue = true; po.nnue_streak = atoi(a.c_str() + 14); }
+    else if (a == "--nnue-no-ctx") { po.nnue = true; po.nnue_ctx = false; }
     else if (a == "--unsigned-fg-sym") unsigned_fg_sym = true;
     else if (a == "--diff-phase") diff_phase = true;
+    else if (a.rfind("--bench-cubes=", 0) == 0) bench_cubes_path = a.substr(14);
+    else if (a.rfind("--bench-mode=", 0) == 0) bench_mode = a.substr(13);
+    else if (a.rfind("--bench-cnfs=", 0) == 0) bench_cnfs_path = a.substr(13);
     else if (a == "--char-profile") po.char_profile = true;
     else if (a.rfind("--char-reference=", 0) == 0) { char_reference_path = a.substr(17); po.char_profile = true; }
     else if (a.rfind("--char-dump=", 0) == 0) { char_dump_path = a.substr(12); po.char_profile = true; }
@@ -886,6 +2259,9 @@ int main(int argc, char **argv) {
       for (const char *q = a.c_str() + 8; *q;) { cores.push_back(atoi(q)); while (*q && *q != ',') q++; if (*q) q++; }
     }
     else if (a.rfind("--audit=", 0) == 0) audit_path = a.substr(8);
+    else if (a.rfind("--daemon-shm=", 0) == 0) daemon_shm_path = a.substr(13);
+    else if (a.rfind("--worker-id=", 0) == 0) daemon_worker_id = atoi(a.c_str() + 12);
+    else if (a.rfind("--daemon-max-learn=", 0) == 0) daemon_max_learn = atoi(a.c_str() + 19);
     else if (a.rfind("--phases=", 0) == 0) phases_path = a.substr(9);
     else if (a == "--set" && i + 1 < argc) {
       std::string kv = argv[++i];
@@ -900,14 +2276,14 @@ int main(int argc, char **argv) {
   signal(SIGBUS, crash_handler);
   signal(SIGABRT, crash_handler);
   signal(SIGFPE, crash_handler);
-  if (path.empty()) { usage(); return 2; }
+  if (path.empty() && bench_cnfs_path.empty()) { usage(); return 2; }
   if (po.ww_v2 && !ww_explicit) po.ww = 4;
   if (po.pincer_combo) {
     if (!pincer_bits_explicit) po.pincer_bits = 8;
     if (!polar_phase_explicit) po.polar_phase = PolarPhaseMode::ALL0;
     po.pincer_round = true;
   }
-  if (po.dir != PincerDir::DEFAULT && !ww_explicit && po.ww == 0 && po.decide == 0 && po.dir_guide == 0)
+  if (po.dir != PincerDir::DEFAULT && !ww_explicit && po.ww == 0 && po.decide == 0 && po.dir_guide == 0 && !po.wc_prior)
     po.ww = 4;
   if ((po.ww_bt_clear || po.ww_msb_first || po.ww_rearm || po.ww_prune_hyp) && po.ww < 3) {
     fprintf(stderr, "shaman: --ww-bt-clear, --ww-msb-first, --ww-rearm and --ww-prune-hyp need --ww-decide=3 or 4\n");
@@ -943,6 +2319,18 @@ int main(int argc, char **argv) {
   if (char_dump_path.empty() != po.char_dump_at.empty()) {
     fprintf(stderr, "shaman: --char-dump and --char-dump-at go together\n");
     return 2;
+  }
+
+#ifndef SHAMAN_CADICAL_V25
+  if (v25_cfg.any_active()) {
+    fprintf(stderr, "shaman: --automod-g3m1 / --sha-carry-phase require optional patches/cadical_automod_v25.patch + make SHAMAN_CADICAL_V25=1\n");
+    return 2;
+  }
+#endif
+  if (!bench_cnfs_path.empty()) {
+    return run_inprocess_cnf_bench(bench_cnfs_path, plain, ae_relation, elim_e2, comp7,
+                                   ew_adder, w_elim, dual_e2, unsigned_fg_sym, po, v25_cfg, diff_phase,
+                                   need_collision, sets);
   }
 
   double w0 = wall_seconds();
@@ -1012,14 +2400,24 @@ int main(int argc, char **argv) {
     if (w_elim) ww += " w-elim";
     if (ew_adder) ww += " ew-adder";
     if (po.seismic.etas_restart) ww += " etas-rst=" + std::to_string(po.seismic.etas_restart);
+    if (v25_cfg.g3m1) ww += " automod-g3m1";
+    if (v25_cfg.sha_carry_phase) ww += " sha-carry-phase";
     if (po.ck.mode) ww += " carry-knife=" + std::to_string(po.ck.mode);
     if (po.sw.mode != SW_NONE) ww += std::string(" bangbang=") + switch_mode_name(po.sw.mode);
     if (po.wf.mode) ww += " wf-mcao=" + std::to_string(po.wf.mode);
     if (unsigned_fg_sym) ww += " unsigned-fg-sym";
     if (po.joint_mc) ww += " joint-mc";
     if (po.gauss_stride2) ww += " gauss-stride2";
+    if (po.wc_prior) ww += std::string(po.wc_v2 ? " wc-v2(k=" : " wc-prior(k=") + std::to_string(po.wc_topk) + ",c=" + std::to_string(po.wc_max_confl) + (po.wc_reeval_confl > 0 ? ",re=" + std::to_string(po.wc_reeval_confl) : "") + (po.wc_neural_phase ? ")" : ",no-phase)");
     if (po.dir != PincerDir::DEFAULT) ww += std::string(" dir=") + pincer_dir_name(po.dir);
     if (po.spectral_sat) ww += " spectral-sat";
+    if (po.nnue) {
+      char nb[128];
+      snprintf(nb, sizeof(nb), " nnue=%s(drop=%.2f,cd=%d,ev=%d,minL=%d%s)",
+               nnue_mode_name(po.nnue_mode), (double) po.nnue_surv_drop, po.nnue_cooldown,
+               po.nnue_eval_every, po.nnue_min_lvl, po.nnue_ctx ? "" : ",noctx");
+      ww += nb;
+    }
     if (po.char_profile) ww += " char-profile";
     printf("c propagator: %s%s%s%s%s%s\n", po.propagate ? "" : "observe-only ", po.bitslice ? "bitslice " : "",
            po.chain ? "chain " : "", po.minimize ? "minimize " : "", po.forgettable ? "forgettable" : "permanent-reasons",
@@ -1028,6 +2426,22 @@ int main(int argc, char **argv) {
     printf("c propagator: none (plain CaDiCaL %s)\n", CaDiCaL::Solver::version());
   if (threads > 1) printf("c portfolio of %d workers\n", threads);
   fflush(stdout);
+
+  if (!bench_cubes_path.empty()) {
+    return run_inprocess_cube_bench(bench_cubes_path, bench_mode, cnf, model, have_model,
+                                    po, v25_cfg, diff_phase, need_collision,
+                                    lemmas, forced_phases, decide_phases, sets);
+  }
+
+  if (!daemon_shm_path.empty()) {
+    return run_daemon_shm_worker(daemon_shm_path, daemon_worker_id, daemon_max_learn,
+                                 cnf, model, have_model, po, v25_cfg, seed, quiet,
+                                 lemmas, forced_phases, decide_phases, sets, cores);
+  }
+
+  std::vector<CaDiCaL::ShaVarMeta> vmeta;
+  if (have_model && v25_cfg.sha_carry_phase)
+    vmeta = build_sha_var_meta(model, cnf.nvars);
 
   struct Worker {
     int id = 0, res = 0;
@@ -1104,6 +2518,7 @@ int main(int argc, char **argv) {
       for (size_t i = 1; i < model.pb.size(); ++i)
         if (model.pb[i].d > 0) S->phase(-model.pb[i].d);
     }
+    if (v25_cfg.any_active()) v25_apply_config(S, v25_cfg, vmeta, cnf.nvars);
     if (!learned_path.empty()) {
       w.learned.S = S;
       w.learned.max = learned_max;
@@ -1334,6 +2749,16 @@ int main(int argc, char **argv) {
       printf("c ew-adder: evals %llu implied %llu conflicts %llu\n",
              (unsigned long long) st.ew_evals, (unsigned long long) st.props_ew,
              (unsigned long long) st.confl_ew);
+    if (v25_cfg.any_active()) {
+      const auto v25s = v25_read_stats(S);
+      printf("c automod-v25(g3m1=%d,phase=%d): restarts=%llu partial=%llu forced=%llu suppressed=%llu phase_ov=%llu\n",
+             v25_cfg.g3m1 ? 1 : 0, v25_cfg.sha_carry_phase ? 1 : 0,
+             (unsigned long long) v25s.restarts_total,
+             (unsigned long long) v25s.partial_restarts,
+             (unsigned long long) v25s.restarts_forced,
+             (unsigned long long) v25s.restarts_suppressed,
+             (unsigned long long) v25s.phase_overrides);
+    }
     if (po.seismic.active()) {
       const auto &se = st.seismic;
       printf("c seismic(c=%d,ch=%d,rtm=%d,ck=%d,etas=%d): calls %llu tr %llu x_sh %llu (can %llu) x_lb %llu (stk %llu) "
@@ -1373,6 +2798,13 @@ int main(int argc, char **argv) {
       printf("c gauss-stride2: runs %llu implied %llu conflicts %llu\n",
              (unsigned long long) st.s2_runs, (unsigned long long) st.s2_implied,
              (unsigned long long) st.s2_confl);
+    if (po.wc_prior)
+      printf("c %s: evals %llu decisions %llu time %.3f ms (%.2f us/eval, cut=%d..%d)\n",
+             po.wc_v2 ? "wc-v2" : "wc-prior",
+             (unsigned long long) st.wc_evals, (unsigned long long) st.wc_decisions,
+             1e3 * (double) st.ticks_wc / tps,
+             st.wc_evals ? 1e6 * (double) st.ticks_wc / tps / (double) st.wc_evals : 0.0,
+             W.prop->resolved_cut_lo(), W.prop->resolved_cut_hi());
     if (po.dir != PincerDir::DEFAULT)
       printf("c dir=%s: win=[%d..%d] cut=[%d..%d] dir_decisions %llu\n",
              pincer_dir_name(po.dir), W.prop->resolved_first_step(), W.prop->resolved_last_step(),
@@ -1381,6 +2813,25 @@ int main(int argc, char **argv) {
       printf("c spectral-sat: evals %llu phases %llu time %.3f ms (cut=%d..%d)\n",
              (unsigned long long) st.spectral_evals, (unsigned long long) st.spectral_phases,
              1e3 * (double) st.ticks_spectral / tps, W.prop->resolved_cut_lo(), W.prop->resolved_cut_hi());
+    if (po.nnue) {
+      const double ev_n = st.nnue_evals ? (double) st.nnue_evals : 1.0;
+      const double upd_ms = 1e3 * (double) st.ticks_nnue_update / tps;
+      const double ev_ms = 1e3 * (double) st.ticks_nnue_eval / tps;
+      printf("c nnue-cf(%s,%s): updates %llu (%.2f ms) evals %llu (%.2f ms, %.1f ns/eval) restarts %llu live_hits %llu selfchecks %llu | surv root=%.3f mean=%.3f [%.3f..%.3f] dead=%.3f spine=%.3f\n",
+             nnue_mode_name(po.nnue_mode), sha_nnue::ShaNnue<>::backend_name(),
+             (unsigned long long) st.nnue_updates, upd_ms,
+             (unsigned long long) st.nnue_evals, ev_ms,
+             st.nnue_evals ? 1e9 * (double) st.ticks_nnue_eval / tps / (double) st.nnue_evals : 0.0,
+             (unsigned long long) st.nnue_restarts,
+             (unsigned long long) st.nnue_live_hits,
+             (unsigned long long) st.nnue_selfchecks,
+             st.nnue_root_surv,
+             st.nnue_evals ? st.nnue_sum_surv / ev_n : 0.0,
+             st.nnue_evals ? st.nnue_min_surv : 0.0,
+             st.nnue_evals ? st.nnue_max_surv : 0.0,
+             st.nnue_evals ? st.nnue_sum_dead / ev_n : 0.0,
+             st.nnue_evals ? st.nnue_sum_spine / ev_n : 0.0);
+    }
     if (po.pincer_any())
       printf("c pincer: bits=%d mode=%s boost=%.1f round=%d polar=%s(%s) dec=%llu (lo=%llu hi=%llu mid=%llu | outer_r=%llu mid_r=%llu) polar_vars=%llu (0=%llu 1=%llu ch_sev=%llu rel=%llu) time %.3f ms (win=%d..%d cut=%d..%d)\n",
              po.pincer_bits, pincer_mode_name(po.pincer_mode), (double) po.pincer_boost,

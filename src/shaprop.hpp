@@ -2,19 +2,66 @@
 #pragma once
 #include "bangbang_switch.hpp"
 #include "cadical.hpp"
+#ifndef SHAMAN_CADICAL_V25
+#include "automod_v25.hpp"
+#endif
 #include "carry_knife.hpp"
 #include "ew_adder.hpp"
 #include "model.hpp"
 #include "pincer_dir.hpp"
 #include "pincer_heuristics.hpp"
 #include "seismic_optics.hpp"
+#include "sha_nnue.hpp"
 #include "wavefront_mcao.hpp"
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
 namespace shaman {
+
+#ifdef SHAMAN_CADICAL_V25
+inline void v25_notify_cube(CaDiCaL::Solver *s, int first, int last, int cut_lo, int cut_hi) {
+  s->v25_on_new_cube(first, last, cut_lo, cut_hi);
+}
+inline void v25_apply_config(CaDiCaL::Solver *s, const CaDiCaL::AutoModV25Config &cfg,
+                             const std::vector<CaDiCaL::ShaVarMeta> &meta, int nvars) {
+  if (!meta.empty()) s->set_v25_var_meta(meta.data(), nvars);
+  s->set_v25_config(cfg);
+}
+inline CaDiCaL::AutoModV25Stats v25_read_stats(const CaDiCaL::Solver &s) {
+  return s.get_v25_stats();
+}
+#else
+inline void v25_notify_cube(CaDiCaL::Solver *, int, int, int, int) {}
+inline void v25_apply_config(CaDiCaL::Solver *, const CaDiCaL::AutoModV25Config &,
+                             const std::vector<CaDiCaL::ShaVarMeta> &, int) {}
+inline CaDiCaL::AutoModV25Stats v25_read_stats(const CaDiCaL::Solver &) { return {}; }
+#endif
+
+
+enum class NnueMode : uint8_t {
+  OBSERVE = 0,
+  RESTART = 1,
+  ADAPTIVE = 2,
+};
+
+inline const char *nnue_mode_name(NnueMode m) {
+  switch (m) {
+  case NnueMode::OBSERVE: return "observe";
+  case NnueMode::RESTART: return "restart";
+  case NnueMode::ADAPTIVE: return "adaptive";
+  }
+  return "observe";
+}
+
+inline bool parse_nnue_mode(const std::string &s, NnueMode &out) {
+  if (s == "observe" || s == "0") { out = NnueMode::OBSERVE; return true; }
+  if (s == "restart" || s == "1") { out = NnueMode::RESTART; return true; }
+  if (s == "adaptive" || s == "2") { out = NnueMode::ADAPTIVE; return true; }
+  return false;
+}
 
 struct PropOptions {
   bool propagate = true; // false: observe the variables but never propagate
@@ -49,11 +96,20 @@ struct PropOptions {
   // modes 3 and 4 only: a dead sum also drops the islands that an
   // intermediate input's '?' read as '-' may have misled (wordwise.hpp, hyp)
   bool ww_prune_hyp = false;
-  // Advanced algebraic / directional / adaptive search options (all default off):
+  // shaman v2 experimental Lean-4-certified upgrades (all default off = byte-identical baseline):
   bool ww_v2 = false;         // upgraded wordwise engine (lift cnt>10, bit-31 'x', nopen=1..5)
   bool joint_mc = false;      // joint (Maj+Sigma0 -> A/V) and (Ch+Sigma1 -> T) bit-column coupling
   bool gauss_stride2 = false; // O(1) GF(2) s1 stride-2 & cross-step s0 chain propagation
-  // Pincer-MITM directional cb_decide / word-wise ordering (--dir=...)
+  // shaman v2.1 unified breakthroughs (all default off = byte-identical shaman_v2):
+  // 1. WeightCraft-SHANet int8 AVX2 neural opening heuristic (--wc-prior)
+  bool wc_prior = false;
+  bool wc_v2 = false;          // WeightCraft v2 (4x TPU v6e-distilled 85.36 KB INT8, ~1.4 us/eval)
+  int wc_topk = 48;
+  int wc_max_confl = 64; // hand off cleanly to VSIDS/ww after opening conflicts (0 = unlimited)
+  int wc_reeval_confl = 0; // >0: re-evaluate live cavity board every N conflicts while dc < wc_max_confl (0=root-only)
+  bool wc_neural_phase = true;
+  bool wc_feas_mask = true; // E6 exact 'x'-cell feasibility mask (default ON; --no-wc-feas-mask disables for v2.3 parity)
+  // 2. Pincer-MITM directional cb_decide / word-wise ordering (--dir=...)
   PincerDir dir = PincerDir::DEFAULT;
   int first_step = -1; // -1: auto-detect active differential window start
   int last_step = -1;  // -1: auto-detect active differential window end
@@ -62,10 +118,10 @@ struct PropOptions {
   int dir_guide = 0;
   int dir_depth = 12;
   bool dir_seam_first = true;
-  // Analytical <1ms Fourier-Null (w=1,4) Spectral_Prior SAT-Hunter (--spectral-sat)
+  // 3. Analytical <1ms Fourier-Null (w=1,4) Spectral_Prior SAT-Hunter (--spectral-sat)
   bool spectral_sat = false;
   double spectral_thresh = 0.04;
-  // High & Low Pincer bit/round heuristics (all default off)
+  // 4. shaman_pincer: High & Low, NEVER in the Middle heuristics (all default off = bit-for-bit v2.1 parity)
   int pincer_bits = 0;                               // --pincer-bits=K (0=off, 1..15)
   PincerBitMode pincer_mode = PincerBitMode::SOFT;   // --pincer-mode=hard|soft
   float pincer_boost = 4.0f;                         // --pincer-boost=F (soft boost multiplier, e.g. 4x/16x)
@@ -81,13 +137,28 @@ struct PropOptions {
   bool pincer_any() const {
     return pincer_bits > 0 || polar_phase != PolarPhaseMode::OFF || pincer_round || pincer_combo;
   }
-  // Adaptive search & carry-chain modules (ALL default OFF):
-  //   - Exact O(1) EW virtual adder (--ew-adder via Model::ews) + STA/LTA+ETAS restart (--seismic-etas-restart=1)
+  // 5. shaman_v2.5 Fusion Labs (ALL default OFF => exact shaman_v2.3 parity!)
+  //   - Lab B: Exact O(1) EW virtual adder (--ew-adder via Model::ews) + STA/LTA+ETAS restart (--seismic-etas-restart=1)
   SeismicOptions seismic;
-  //   - Polarized Bang-Bang (--bangbang=cycle|stagnation|bimodal) + Carry-Knife (--carry-knife=5) + MCAO (--wavefront-mcao)
+  //   - Lab C: Polarized Bang-Bang (--bangbang=cycle|stagnation|bimodal) + CDACK (--carry-knife=5) + MCAO (--wavefront-mcao)
   WavefrontOptions wf;
   CarryKnifeConfig ck;
   SwitchOptions sw;
+  //   - AutoModSAT G3_M1 (--automod-g3m1) & G3_M3 (--sha-carry-phase) mirror flags for detect_bridge_bounds
+  bool automod_g3m1 = false;
+  bool automod_sha_carry_phase = false;
+  // 6. Stockfish-style 138ns SHA-NNUE-CF incremental evaluator (default OFF => 100% bit-exact parity!)
+  //    SAFETY: A-lite cooldown-gated soft restart ONLY (ZERO unsound pruning!).
+  bool nnue = false;
+  NnueMode nnue_mode = NnueMode::OBSERVE;
+  bool nnue_ctx = true;           // enable 1,024 pair-context features (matches trained weights)
+  float nnue_surv_drop = 0.45f;   // trigger when score_survival drops >= drop below root/EMA
+  float nnue_dead_thresh = 0.85f; // trigger when score_dead_prob >= thresh
+  int nnue_min_lvl = 8;           // minimum decision level for NNUE soft restart
+  int nnue_jump = 0;              // 0: full level-0 (restart) or lim/2 (adaptive); >0: lvl - jump
+  int nnue_cooldown = 32;         // minimum real conflicts between NNUE restarts (ZERO livelock!)
+  int nnue_eval_every = 8;        // evaluate every N cb_decide calls
+  int nnue_streak = 2;            // consecutive doomed evals required in adaptive mode
   // --char-profile: at every conflict, count how much of the open state
   // characteristic is fixed (CharProfile).  It reads the trail and CaDiCaL's
   // conflict counter and returns nothing to the solver: the search is the
@@ -193,10 +264,11 @@ struct PropStats {
   uint64_t joint_evals = 0, joint_checks = 0, props_joint = 0, confl_joint = 0;
   uint64_t s2_runs = 0, s2_implied = 0, s2_confl = 0;
   uint64_t imported = 0, import_skipped = 0; // clauses taken from `import`, and those left out
-  // Directional & spectral telemetry
+  // shaman v2.1 telemetry
+  uint64_t wc_evals = 0, wc_decisions = 0, ticks_wc = 0;
   uint64_t dir_decisions = 0;
   uint64_t spectral_evals = 0, spectral_phases = 0, ticks_spectral = 0;
-  // Pincer telemetry
+  // shaman_pincer telemetry
   uint64_t pincer_decisions = 0;
   uint64_t pincer_polar_low_dec = 0;
   uint64_t pincer_polar_high_dec = 0;
@@ -209,12 +281,26 @@ struct PropStats {
   uint64_t polar_phase_ch_severs = 0;
   uint64_t polar_phase_released = 0;
   uint64_t ticks_pincer = 0;
-  // Adaptive / coupled-adder telemetry
+  // shaman_v2.5 fusion telemetry
   uint64_t ew_evals = 0, props_ew = 0, confl_ew = 0;
   SeismicStats seismic;
   WavefrontStats wf;
   CarryKnifeStats ck;
   SwitchStats sw;
+  // SHA-NNUE-CF telemetry
+  uint64_t nnue_updates = 0;
+  uint64_t nnue_evals = 0;
+  uint64_t nnue_restarts = 0;
+  uint64_t nnue_live_hits = 0;
+  uint64_t nnue_selfchecks = 0;
+  uint64_t ticks_nnue_update = 0;
+  uint64_t ticks_nnue_eval = 0;
+  double nnue_sum_surv = 0.0;
+  double nnue_sum_dead = 0.0;
+  double nnue_sum_spine = 0.0;
+  double nnue_min_surv = 1e9;
+  double nnue_max_surv = -1e9;
+  double nnue_root_surv = 0.0;
 };
 
 class ShaProp : public CaDiCaL::ExternalPropagator {
@@ -244,12 +330,14 @@ public:
            && ck.decisions_since_bt == 0 && ck.heat_inc == 1.0f
            && !ck.root_trail_captured && ck.root_trail_sz == 0 && dphase == static_dphase;
   }
-  bool fusion_state_is_clean() const {
+  bool v25_state_is_clean() const {
     if (dphase != static_dphase) return false;
+    if (wc_ready || wc_active || wc_last_eval_confl != -1 || !wc_gvars.empty() || !wc_phased_vars.empty()) return false;
     if (opt.seismic.active() && !seismic_eng.is_clean()) return false;
     if (need_wf && !wf_eng.is_clean()) return false;
     if (need_ck && !ck_state_is_clean()) return false;
     if (opt.sw.mode != SW_NONE && !sw_eng.is_clean()) return false;
+    if (opt.nnue && (nnue_root_captured || nnue_dec_ctr != 0 || nnue_bad_streak != 0)) return false;
     return true;
   }
   int resolved_first_step() const { return eff_first; }
@@ -313,6 +401,21 @@ private:
   WavefrontEngine wf_eng;
   CarryKnifeState ck;
   BangBangSwitchEngine sw_eng;
+
+  // Stockfish-style 138ns SHA-NNUE-CF incremental board tracker (allocated ONLY when opt.nnue)
+  std::vector<int16_t> pb_nnue_cell; // pb -> (t*3 + reg)*32 + bit in [0, 3840), or -1
+  std::unique_ptr<sha_nnue::Weights> nnue_weights;
+  std::unique_ptr<sha_nnue::ShaNnueBoard<>> nnue_board;
+  uint64_t nnue_dec_ctr = 0;
+  int64_t nnue_next_allowed_confl = 0;
+  bool nnue_root_captured = false;
+  float nnue_root_surv_val = 0.0f;
+  float nnue_ema_surv = 0.0f;
+  int nnue_bad_streak = 0;
+  void nnue_init();
+  void nnue_rebuild_from_masks();
+  void nnue_selfcheck();
+  bool nnue_maybe_restart();
 
   // Split compact use lists (built from M.use in ctor): bit-slice uses and adder uses separate.
   // Packed 16-bit entries cut use-list memory footprint in half for L1/L2 residency.
@@ -561,6 +664,20 @@ private:
   int dir_pick_entropy_var();
   int dir_pick_guide_var();
 
+  struct WcGuidedVar {
+    int d;
+    int f;
+  };
+  bool wc_ready = false;
+  bool wc_active = false;
+  int64_t wc_confl0 = 0;
+  int64_t wc_last_eval_confl = -1;
+  std::vector<WcGuidedVar> wc_gvars;
+  std::vector<int> wc_phased_vars;
+  void wc_eval_board(bool is_initial);
+  void wc_init_once();
+  int wc_decide();
+
   bool spectral_ready = false;
   std::vector<int> spectral_phased_vars;
   void spectral_init_once();
@@ -649,5 +766,8 @@ private:
   void explain_adder(uint32_t a, int lo, int hi, int target, int hint_col, std::vector<int> &true_lits);
   void build_reason(int lit);
 };
+
+// Build 4-byte SHA-256 structural variable metadata (indexed by external var eidx) for G3_M3 --sha-carry-phase
+std::vector<CaDiCaL::ShaVarMeta> build_sha_var_meta(const Model &M, int nvars);
 
 } // namespace shaman

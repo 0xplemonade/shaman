@@ -1,5 +1,10 @@
 #include "shaprop.hpp"
 #include "spectral_prior.hpp"
+#include "weightcraft_heuristic.hpp"
+#define weightcraft weightcraft_v2
+#include "weightcraft_v2_distilled.hpp"
+#undef weightcraft
+#include "sha_nnue_cf_weights.hpp"
 #include "wordwise.hpp"
 #include <algorithm>
 #include <climits>
@@ -333,6 +338,7 @@ ShaProp::ShaProp(CaDiCaL::Solver *s, const Model &m, const PropOptions &o)
     ck_init();
   }
   if (opt.sw.mode != SW_NONE) sw_eng.init(M, opt.sw);
+  if (opt.nnue) nnue_init();
 
   solver->connect_external_propagator(this);
   for (size_t v = 1; v < nv; v++)
@@ -509,15 +515,16 @@ void ShaProp::clear_queues() {
 
 void ShaProp::notify_assignment(const std::vector<int> &lits) {
   if (!opt.propagate && !opt.decide && !opt.ww && !opt.char_profile
-      && !opt.spectral_sat && opt.dir == PincerDir::DEFAULT
+      && !opt.wc_prior && !opt.spectral_sat && opt.dir == PincerDir::DEFAULT
       && !opt.pincer_any() && !opt.seismic.active() && !need_wf && !need_ck
-      && opt.sw.mode == SW_NONE) return;
+      && opt.sw.mode == SW_NONE && !opt.automod_sha_carry_phase && !opt.nnue) return;
   uint64_t t0 = ticks();
   const size_t nv = val.size();
   const int * __restrict__ var_pb = M.var_pb.data();
   if (__builtin_expect(opt.propagate && !opt.ww && !opt.char_profile && !opt.gauss
                        && !opt.gauss_stride2 && !opt.joint_mc && M.deltas.empty()
-                       && M.ews.empty() && opt.dir != PincerDir::ENTROPY_PINCER, 1)) {
+                       && M.ews.empty() && opt.dir != PincerDir::ENTROPY_PINCER
+                       && !opt.nnue, 1)) {
     const bool save = opt.decide_saving;
     int8_t * __restrict__ vp = val.data();
     int8_t * __restrict__ dp = dphase.data();
@@ -587,6 +594,17 @@ void ShaProp::notify_assignment(const std::vector<int> &lits) {
         }
       }
       mask[pb] = nm;
+      if (__builtin_expect(opt.nnue, 0)) {
+        const int16_t c = pb_nnue_cell[(size_t) pb];
+        if (c >= 0) {
+          const uint64_t tn0 = ticks();
+          const int t = (int) c / 96;
+          const int rem = (int) c - t * 96;
+          nnue_board->set_cell_shaman_mask(t, rem >> 5, rem & 31, nm);
+          stats.nnue_updates++;
+          stats.ticks_nnue_update += ticks() - tn0;
+        }
+      }
       touch(pb);
     }
   }
@@ -595,19 +613,24 @@ void ShaProp::notify_assignment(const std::vector<int> &lits) {
 
 void ShaProp::notify_new_decision_level() {
   if (!opt.propagate && !opt.decide && !opt.ww && !opt.char_profile
-      && !opt.spectral_sat && opt.dir == PincerDir::DEFAULT
+      && !opt.wc_prior && !opt.spectral_sat && opt.dir == PincerDir::DEFAULT
       && !opt.pincer_any() && !opt.seismic.active() && !need_wf && !need_ck
-      && opt.sw.mode == SW_NONE) return;
+      && opt.sw.mode == SW_NONE && !opt.automod_sha_carry_phase && !opt.nnue) return;
   // the first decision: what is open now is the open characteristic
   if (opt.char_profile && !char_ready) char_snapshot();
   lim.push_back(trail_sz);
+  if (__builtin_expect(opt.nnue, 0)) {
+    const uint64_t tn0 = ticks();
+    nnue_board->push_level();
+    stats.ticks_nnue_update += ticks() - tn0;
+  }
 }
 
 void ShaProp::notify_backtrack(size_t new_level) {
   if (!opt.propagate && !opt.decide && !opt.ww && !opt.char_profile
-      && !opt.spectral_sat && opt.dir == PincerDir::DEFAULT
+      && !opt.wc_prior && !opt.spectral_sat && opt.dir == PincerDir::DEFAULT
       && !opt.pincer_any() && !opt.seismic.active() && !need_wf && !need_ck
-      && opt.sw.mode == SW_NONE) return;
+      && opt.sw.mode == SW_NONE && !opt.automod_sha_carry_phase && !opt.nnue) return;
   if (new_level >= lim.size()) return;
   uint64_t t0 = ticks();
   const size_t old_level = lim.size();
@@ -618,7 +641,8 @@ void ShaProp::notify_backtrack(size_t new_level) {
   const int * __restrict__ var_pb = M.var_pb.data();
   if (__builtin_expect(opt.propagate && !opt.ww && !opt.char_profile && !opt.gauss
                        && !opt.gauss_stride2 && !opt.joint_mc && M.deltas.empty()
-                       && M.ews.empty() && opt.dir != PincerDir::ENTROPY_PINCER, 1)) {
+                       && M.ews.empty() && opt.dir != PincerDir::ENTROPY_PINCER
+                       && !opt.nnue, 1)) {
     const int * __restrict__ tdata = trail_buf.data();
     int8_t * __restrict__ vp = val.data();
     uint8_t * __restrict__ pbb = pb_bits.data();
@@ -712,6 +736,12 @@ void ShaProp::notify_backtrack(size_t new_level) {
   if (__builtin_expect(need_wf, 0)) wf_eng.on_backtrack(new_level);
   if (__builtin_expect(need_ck, 0)) ck_on_backtrack(old_level, new_level, popped_dec_var);
   if (__builtin_expect(opt.sw.mode != SW_NONE, 0)) sw_eng.on_backtrack(new_level, trail_sz, stats.sw);
+  if (__builtin_expect(opt.nnue, 0)) {
+    const uint64_t tn0 = ticks();
+    nnue_board->backtrack(new_level);
+    nnue_bad_streak = 0;
+    stats.ticks_nnue_update += ticks() - tn0;
+  }
   clear_queues();
   stats.backtracks++;
   stats.ticks_notify += ticks() - t0;
@@ -2179,10 +2209,15 @@ void ShaProp::on_new_cube(int first_step, int last_step, int cut_lo, int cut_hi)
     for (int v : spectral_phased_vars) restore_var_phase(v);
     spectral_phased_vars.clear();
   }
+  if (!wc_phased_vars.empty()) {
+    for (int v : wc_phased_vars) restore_var_phase(v);
+    wc_phased_vars.clear();
+  }
   if (!polar_phased_vars.empty()) {
     for (int v : polar_phased_vars) restore_var_phase(v);
     polar_phased_vars.clear();
   }
+  // Permanent M1/M2 fix: restore full dynamic dphase snapshot across cube boundaries!
   dphase = static_dphase;
 
   cube_first_override = first_step;
@@ -2190,6 +2225,10 @@ void ShaProp::on_new_cube(int first_step, int last_step, int cut_lo, int cut_hi)
   cube_cut_lo_override = cut_lo;
   cube_cut_hi_override = cut_hi;
   bounds_ready = false;
+  wc_ready = false;
+  wc_active = false;
+  wc_confl0 = 0;
+  wc_last_eval_confl = -1;
   spectral_ready = false;
   pincer_ready = false;
   pincer_active = false;
@@ -2201,14 +2240,149 @@ void ShaProp::on_new_cube(int first_step, int last_step, int cut_lo, int cut_hi)
   polar_phase_ready = false;
   polar_phase_active = false;
   polar_confl0 = 0;
+  wc_gvars.clear();
   dir_dnext = 0;
   dnext = 0;
 
+  // Reset all shaman_v2.5 engines cleanly
   if (opt.seismic.active()) seismic_eng.reset_cube();
   if (!lbd_seen.empty()) { std::fill(lbd_seen.begin(), lbd_seen.end(), 0u); lbd_epoch = 0; }
   if (need_wf) wf_eng.reset_cube();
   if (need_ck) ck_reset();
   if (opt.sw.mode != SW_NONE) sw_eng.reset_cube();
+  if (opt.nnue) {
+    nnue_dec_ctr = 0;
+    nnue_next_allowed_confl = solver->get_statistic_value("conflicts");
+    nnue_root_captured = false;
+    nnue_root_surv_val = 0.0f;
+    nnue_ema_surv = 0.0f;
+    nnue_bad_streak = 0;
+    nnue_rebuild_from_masks();
+  }
+  v25_notify_cube(solver, first_step, last_step, cut_lo, cut_hi);
+}
+
+void ShaProp::nnue_init() {
+  pb_nnue_cell.assign(M.pb.size(), -1);
+  const int max_s = std::min(M.steps, sha_nnue::MAX_ROUNDS);
+  for (int t = M.first_step; t < max_s; ++t) {
+    for (int b = 0; b < 32; ++b) {
+      const int pa = ((size_t) (t + 4) < M.A.size()) ? M.A[(size_t) t + 4][b] : 0;
+      const int pe = ((size_t) (t + 4) < M.E.size()) ? M.E[(size_t) t + 4][b] : 0;
+      const int pw = ((size_t) t < M.W.size()) ? M.W[(size_t) t][b] : 0;
+      if (pa > 0 && (size_t) pa < pb_nnue_cell.size())
+        pb_nnue_cell[(size_t) pa] = (int16_t) (((t * 3 + 0) * 32) + b);
+      if (pe > 0 && (size_t) pe < pb_nnue_cell.size())
+        pb_nnue_cell[(size_t) pe] = (int16_t) (((t * 3 + 1) * 32) + b);
+      if (pw > 0 && (size_t) pw < pb_nnue_cell.size())
+        pb_nnue_cell[(size_t) pw] = (int16_t) (((t * 3 + 2) * 32) + b);
+    }
+  }
+  nnue_weights = std::make_unique<sha_nnue::Weights>();
+  sha_nnue::trained_weights::load_trained_weights(*nnue_weights);
+  nnue_board = std::make_unique<sha_nnue::ShaNnueBoard<>>(
+      nnue_weights.get(), /*enable_pair_context=*/opt.nnue_ctx, /*use_stack_snapshots=*/true);
+  nnue_rebuild_from_masks();
+}
+
+void ShaProp::nnue_rebuild_from_masks() {
+  if (!nnue_board) return;
+  nnue_board->reset();
+  for (size_t pb = 1; pb < M.pb.size(); ++pb) {
+    const int16_t c = pb_nnue_cell[pb];
+    if (c >= 0 && mask[pb] != M_ALL) {
+      const int t = (int) c / 96;
+      const int rem = (int) c - t * 96;
+      nnue_board->set_cell_shaman_mask(t, rem >> 5, rem & 31, mask[pb], /*record_undo=*/false);
+    }
+  }
+}
+
+void ShaProp::nnue_selfcheck() {
+  if (!nnue_board || !nnue_weights) return;
+  if (nnue_board->level() != lim.size())
+    die("nnue_selfcheck: decision level desync with CaDiCaL lim");
+  std::vector<uint32_t> feats;
+  nnue_board->collect_active_features(feats);
+  sha_nnue::ShaNnue<> ref(nnue_weights.get());
+  ref.refresh_from_features(feats.data(), feats.size());
+  if (std::memcmp(ref.accumulator(), nnue_board->engine().accumulator(),
+                  static_cast<size_t>(sha_nnue::ACC_DIM) * sizeof(int16_t)) != 0) {
+    die("nnue_selfcheck: 0-LSB incremental accumulator drift detected");
+  }
+  stats.nnue_selfchecks++;
+}
+
+bool ShaProp::nnue_maybe_restart() {
+  if (!nnue_board) return false;
+  const uint64_t ctr = nnue_dec_ctr++;
+  const uint64_t stride = (uint64_t) std::max(1, opt.nnue_eval_every);
+  if (nnue_root_captured && (ctr % stride) != 0) return false;
+
+  if (__builtin_expect(opt.selfcheck, 0) && ((stats.nnue_evals & 15u) == 0u))
+    nnue_selfcheck();
+
+  const uint64_t te0 = ticks();
+  const sha_nnue::EvalResult ev = nnue_board->evaluate();
+  stats.ticks_nnue_eval += ticks() - te0;
+  stats.nnue_evals++;
+  stats.nnue_sum_surv += (double) ev.score_survival;
+  stats.nnue_sum_dead += (double) ev.score_dead_prob;
+  stats.nnue_sum_spine += (double) ev.score_spine_bias;
+  if ((double) ev.score_survival < stats.nnue_min_surv) stats.nnue_min_surv = (double) ev.score_survival;
+  if ((double) ev.score_survival > stats.nnue_max_surv) stats.nnue_max_surv = (double) ev.score_survival;
+
+  if (!nnue_root_captured) {
+    nnue_root_captured = true;
+    nnue_root_surv_val = ev.score_survival;
+    nnue_ema_surv = ev.score_survival;
+    stats.nnue_root_surv = (double) ev.score_survival;
+    return false;
+  }
+
+  if (opt.nnue_mode == NnueMode::OBSERVE) return false;
+
+  if (opt.nnue_mode == NnueMode::RESTART) {
+    if (lim.size() < (size_t) std::max(1, opt.nnue_min_lvl)) return false;
+    const int64_t confl = solver->get_statistic_value("conflicts");
+    if (confl < nnue_next_allowed_confl) return false;
+    const bool surv_collapsed = (nnue_root_surv_val - ev.score_survival) >= opt.nnue_surv_drop;
+    const bool dead_triggered = ev.score_dead_prob >= opt.nnue_dead_thresh;
+    if (surv_collapsed || dead_triggered) {
+      const int tgt = (opt.nnue_jump <= 0) ? 0 : std::max(0, (int) lim.size() - opt.nnue_jump);
+      nnue_next_allowed_confl = confl + (int64_t) std::max(1, opt.nnue_cooldown);
+      stats.nnue_restarts++;
+      solver->force_backtrack(tgt);
+      return true;
+    }
+    return false;
+  }
+
+  // NnueMode::ADAPTIVE: EMA-tracked survival collapse + streak hysteresis + surgical partial jump
+  nnue_ema_surv = 0.96f * nnue_ema_surv + 0.04f * ev.score_survival;
+  const bool is_bad = ((nnue_ema_surv - ev.score_survival) >= opt.nnue_surv_drop)
+                      || (ev.score_dead_prob >= opt.nnue_dead_thresh);
+  if (is_bad) {
+    nnue_bad_streak++;
+  } else {
+    nnue_bad_streak = 0;
+    if (ev.score_survival > nnue_ema_surv + 0.15f) stats.nnue_live_hits++;
+  }
+  if (nnue_bad_streak >= std::max(1, opt.nnue_streak)
+      && lim.size() >= (size_t) std::max(1, opt.nnue_min_lvl)) {
+    const int64_t confl = solver->get_statistic_value("conflicts");
+    if (confl >= nnue_next_allowed_confl) {
+      const int tgt = (opt.nnue_jump <= 0)
+                          ? std::max(0, (int) lim.size() / 2)
+                          : std::max(0, (int) lim.size() - opt.nnue_jump);
+      nnue_bad_streak = 0;
+      nnue_next_allowed_confl = confl + (int64_t) std::max(1, opt.nnue_cooldown);
+      stats.nnue_restarts++;
+      solver->force_backtrack(tgt);
+      return true;
+    }
+  }
+  return false;
 }
 
 void ShaProp::seismic_on_learn(const std::vector<int> &lits) {
@@ -2242,7 +2416,7 @@ void ShaProp::detect_bridge_bounds() {
   static constexpr int32_t ENT_MB[5] = {0, 0, 1000, 1585, 2000};
   std::vector<int> active_d((size_t) R, 0);
   std::vector<int32_t> ent((size_t) R, 0);
-  for (int s = 0; s < R; ++s) {
+  for (int s = M.first_step; s < R; ++s) {
     for (int j = 0; j < 32; ++j) {
       const int pbs[2] = {M.A[(size_t) s + 4][j], M.E[(size_t) s + 4][j]};
       for (int pbi : pbs) {
@@ -2292,6 +2466,7 @@ void ShaProp::detect_bridge_bounds() {
   }
   eff_cut_lo = std::max(eff_first, std::min(eff_last, eff_cut_lo));
   eff_cut_hi = std::max(eff_cut_lo, std::min(eff_last, eff_cut_hi));
+  v25_notify_cube(solver, eff_first, eff_last, eff_cut_lo, eff_cut_hi);
 }
 
 void ShaProp::dir_init_once() {
@@ -2584,6 +2759,167 @@ int ShaProp::dir_pick_guide_var() {
   return 0;
 }
 
+void ShaProp::wc_eval_board(bool is_initial) {
+  wc_gvars.clear();
+  if (opt.wc_topk <= 0 || M.steps <= 0) return;
+  const uint64_t t0 = ticks();
+
+  uint8_t A_win[weightcraft::R_WIN][weightcraft::BITS];
+  uint8_t E_win[weightcraft::R_WIN][weightcraft::BITS];
+  uint8_t W_win[weightcraft::R_WIN][weightcraft::BITS];
+  std::memset(A_win, 0x0F, sizeof(A_win));
+  std::memset(E_win, 0x0F, sizeof(E_win));
+  std::memset(W_win, 0x0F, sizeof(W_win));
+
+  const int max_r0 = std::max(0, M.steps - weightcraft::R_WIN);
+  const int r0 = std::max(0, std::min(max_r0, ((eff_cut_lo + eff_cut_hi) / 2) - 7));
+  for (int r = 0; r < weightcraft::R_WIN; ++r) {
+    const int t = r0 + r;
+    const int idx = t + 4;
+    if (idx >= 0 && (size_t) idx < M.A.size() && (size_t) idx < M.E.size()) {
+      for (int b = 0; b < 32; ++b) {
+        const int pa = M.A[(size_t) idx][b];
+        const int pe = M.E[(size_t) idx][b];
+        if (pa > 0 && (size_t) pa < mask.size()) A_win[r][b] = shaman_mask_to_4bp(mask[(size_t) pa]);
+        if (pe > 0 && (size_t) pe < mask.size()) E_win[r][b] = shaman_mask_to_4bp(mask[(size_t) pe]);
+      }
+    }
+    if (t >= 0 && (size_t) t < M.W.size()) {
+      for (int b = 0; b < 32; ++b) {
+        const int pw = M.W[(size_t) t][b];
+        if (pw > 0 && (size_t) pw < mask.size()) W_win[r][b] = shaman_mask_to_4bp(mask[(size_t) pw]);
+      }
+    }
+  }
+
+  std::vector<weightcraft::CellGuidance> cells;
+  if (!opt.wc_v2) {
+    cells = weightcraft::rank_bridge_cells(A_win, E_win, W_win, r0, eff_cut_lo, eff_cut_hi, nullptr, opt.wc_feas_mask);
+  } else {
+    auto v2_cells = weightcraft_v2::rank_bridge_cells(A_win, E_win, W_win, r0, eff_cut_lo, eff_cut_hi);
+    cells.reserve(v2_cells.size());
+    for (const auto &c : v2_cells) {
+      weightcraft::CellGuidance cg;
+      cg.reg = c.reg; cg.round = c.round; cg.bit = c.bit;
+      cg.prio = c.prio; cg.best_move = c.best_move;
+      cg.diff_prob = c.diff_prob; cg.u_prob = c.u_prob; cg.one_prob = c.one_prob;
+      cells.push_back(cg);
+    }
+  }
+  if (opt.pincer_bits > 0 || opt.pincer_round) {
+    const RoundPincerZones rz = compute_round_pincer_zones(M.steps, eff_first, eff_last, eff_cut_lo, eff_cut_hi);
+    float min_p = 0.0f;
+    for (const auto &c : cells) if (c.prio < min_p) min_p = c.prio;
+    const float shift = -min_p + 0.1f;
+    std::stable_sort(cells.begin(), cells.end(),
+                     [&](const weightcraft::CellGuidance &a, const weightcraft::CellGuidance &b) {
+      if (opt.pincer_bits > 0 && opt.pincer_mode == PincerBitMode::HARD) {
+        const bool pa = is_polar_bit(a.bit, opt.pincer_bits);
+        const bool pb = is_polar_bit(b.bit, opt.pincer_bits);
+        if (pa != pb) return pa;
+      }
+      if (opt.pincer_round && opt.pincer_mode == PincerBitMode::HARD) {
+        const int ta = round_pincer_tier(a.round, eff_first, eff_last, rz);
+        const int tb = round_pincer_tier(b.round, eff_first, eff_last, rz);
+        if (ta != tb) return ta < tb;
+      }
+      float sa = a.prio + shift;
+      float sb = b.prio + shift;
+      if (opt.pincer_bits > 0 && opt.pincer_mode == PincerBitMode::SOFT) {
+        if (is_polar_bit(a.bit, opt.pincer_bits)) sa *= opt.pincer_boost;
+        if (is_polar_bit(b.bit, opt.pincer_bits)) sb *= opt.pincer_boost;
+      }
+      if (opt.pincer_round) {
+        auto rmult = [&](const weightcraft::CellGuidance &c) -> float {
+          const int t = round_pincer_tier(c.round, eff_first, eff_last, rz);
+          if (t == 0) return 16.0f;
+          if (t == 1) return 4.0f;
+          if (c.reg == 0 && c.round == rz.knot_round && c.bit >= 14) return 0.25f;
+          return 1.0f;
+        };
+        sa *= rmult(a);
+        sb *= rmult(b);
+      }
+      return sa > sb;
+    });
+  }
+  const size_t nv = val.size();
+  const int lim_k = std::min((int) cells.size(), opt.wc_topk);
+  wc_gvars.reserve((size_t) lim_k);
+  for (int i = 0; i < lim_k; ++i) {
+    const auto &c = cells[(size_t) i];
+    const int idx = c.round + 4;
+    if (idx < 0 || (size_t) idx >= M.A.size() || c.bit < 0 || c.bit >= 32) continue;
+    const int pbid = (c.reg == 0) ? M.A[(size_t) idx][c.bit] : M.E[(size_t) idx][c.bit];
+    if (pbid <= 0 || (size_t) pbid >= M.pb.size()) continue;
+    const PairBit &pb = M.pb[(size_t) pbid];
+    const int dv = (pb.d > 0 && (size_t) pb.d < nv && M.var_pb[(size_t) pb.d] >= 0) ? pb.d : 0;
+    const int fv = (pb.f > 0 && (size_t) pb.f < nv && M.var_pb[(size_t) pb.f] >= 0) ? pb.f : 0;
+    const int8_t dp = (opt.wc_neural_phase && c.diff_prob > 0.50f) ? 1 : -1;
+    const int8_t fp = (opt.wc_neural_phase && ((dp > 0) ? (c.u_prob > 0.50f) : (c.one_prob > 0.50f))) ? 1 : -1;
+    if (dv) dphase[(size_t) dv] = dp;
+    if (fv) dphase[(size_t) fv] = fp;
+    if (dv || fv) wc_gvars.push_back({dv, fv});
+  }
+  // Seed CaDiCaL decision phase on high-confidence neural bridge cells on initial root evaluation
+  // so even after opening handoff to VSIDS, WeightCraft's learned quiet/active polarity persists cleanly.
+  if (is_initial && opt.wc_neural_phase && !opt.spectral_sat) {
+    wc_phased_vars.reserve(cells.size());
+    for (const auto &c : cells) {
+      const int idx = c.round + 4;
+      if (idx < 0 || (size_t) idx >= M.A.size() || c.bit < 0 || c.bit >= 32) continue;
+      const int pbid = (c.reg == 0) ? M.A[(size_t) idx][c.bit] : M.E[(size_t) idx][c.bit];
+      if (pbid <= 0 || (size_t) pbid >= M.pb.size()) continue;
+      const PairBit &pb = M.pb[(size_t) pbid];
+      if (pb.d > 0 && (size_t) pb.d < nv && std::abs(c.diff_prob - 0.50f) >= 0.10f) {
+        solver->phase(c.diff_prob > 0.50f ? pb.d : -pb.d);
+        wc_phased_vars.push_back(pb.d);
+      }
+    }
+  }
+  stats.wc_evals++;
+  stats.ticks_wc += ticks() - t0;
+}
+
+void ShaProp::wc_init_once() {
+  wc_ready = true;
+  wc_active = false;
+  wc_gvars.clear();
+  wc_last_eval_confl = -1;
+  if (opt.wc_topk <= 0 || M.steps <= 0) return;
+  wc_eval_board(/*is_initial=*/true);
+  wc_confl0 = solver->get_statistic_value("conflicts");
+  wc_active = !wc_gvars.empty();
+  if (wc_active) wc_last_eval_confl = 0;
+}
+
+int ShaProp::wc_decide() {
+  if (!wc_active) return 0;
+  const int64_t dc = (opt.wc_max_confl > 0 || opt.wc_reeval_confl > 0)
+                         ? (solver->get_statistic_value("conflicts") - wc_confl0)
+                         : 0;
+  if (opt.wc_max_confl > 0 && dc >= (int64_t) opt.wc_max_confl) {
+    wc_active = false;
+    return 0;
+  }
+  if (opt.wc_reeval_confl > 0 && dc > wc_last_eval_confl &&
+      (dc - wc_last_eval_confl) >= (int64_t) opt.wc_reeval_confl) {
+    wc_eval_board(/*is_initial=*/false);
+    wc_last_eval_confl = dc;
+  }
+  for (const auto &gv : wc_gvars) {
+    if (gv.d && val[(size_t) gv.d] == 0) {
+      stats.wc_decisions++;
+      return (dphase[(size_t) gv.d] > 0) ? gv.d : -gv.d;
+    }
+    if (gv.d && val[(size_t) gv.d] > 0 && gv.f && val[(size_t) gv.f] == 0) {
+      stats.wc_decisions++;
+      return (dphase[(size_t) gv.f] > 0) ? gv.f : -gv.f;
+    }
+  }
+  return 0;
+}
+
 void ShaProp::spectral_init_once() {
   spectral_ready = true;
   if (M.steps <= 0) return;
@@ -2612,8 +2948,8 @@ void ShaProp::polar_phase_init_once() {
   polar_phase_active = false;
   if (opt.polar_phase == PolarPhaseMode::OFF || M.steps <= 0) return;
   const uint64_t t0 = ticks();
-  // Keep open d quiet unless spectral_sat is already setting differential polarity
-  const bool quiet_d = !opt.spectral_sat;
+  // Keep open d quiet unless spectral_sat or wc_prior is already setting differential polarity
+  const bool quiet_d = !opt.spectral_sat && !opt.wc_prior;
   PolarPhaseResult res = compute_polar_phase_hints(
       M, mask.data(), eff_first, eff_last, opt.polar_phase, opt.polar_scope, quiet_d);
   const size_t nv = val.size();
@@ -2869,7 +3205,7 @@ int ShaProp::pincer_decide() {
 }
 
 int ShaProp::cb_decide() {
-  if (__builtin_expect(!bounds_ready && (opt.dir != PincerDir::DEFAULT || opt.spectral_sat || opt.pincer_any()), 0)) {
+  if (__builtin_expect(!bounds_ready && (opt.dir != PincerDir::DEFAULT || opt.wc_prior || opt.spectral_sat || opt.pincer_any() || opt.automod_sha_carry_phase), 0)) {
     detect_bridge_bounds();
     if (opt.dir != PincerDir::DEFAULT) dir_init_once();
   }
@@ -2879,6 +3215,8 @@ int ShaProp::cb_decide() {
     polar_phase_maybe_release();
   if (__builtin_expect(opt.spectral_sat && !spectral_ready, 0))
     spectral_init_once();
+  if (__builtin_expect(opt.wc_prior && !wc_ready, 0))
+    wc_init_once();
   if (__builtin_expect((opt.pincer_bits > 0 || opt.pincer_round) && !pincer_ready, 0))
     pincer_init_once();
   if (__builtin_expect(opt.seismic.active(), 0)) {
@@ -2888,7 +3226,14 @@ int ShaProp::cb_decide() {
       return 0;
     }
   }
-  if ((opt.pincer_bits > 0 || opt.pincer_round) && opt.ww == 0) {
+  if (__builtin_expect(opt.nnue, 0)) {
+    if (nnue_maybe_restart()) return 0;
+  }
+  if (opt.wc_prior) {
+    const int lit = wc_decide();
+    if (lit) return lit;
+  }
+  if ((opt.pincer_bits > 0 || opt.pincer_round) && !opt.wc_prior && opt.ww == 0) {
     const int lit = pincer_decide();
     if (lit) return lit;
   }
@@ -4710,6 +5055,65 @@ int ShaProp::cb_add_reason_clause_lit(int propagated_lit) {
   if (rpos < rbuf.size()) return rbuf[rpos++];
   rlit = 0;
   return 0;
+}
+
+std::vector<CaDiCaL::ShaVarMeta> build_sha_var_meta(const Model &M, int nvars) {
+  std::vector<CaDiCaL::ShaVarMeta> meta((size_t) std::max(0, nvars) + 1u);
+  auto tag_pb = [&](int pbi, int8_t step, uint8_t diff_role, uint8_t val_role,
+                    uint8_t bit, uint8_t base_flags, bool overwrite) {
+    if (pbi <= 0 || (size_t) pbi >= M.pb.size()) return;
+    const PairBit &p = M.pb[(size_t) pbi];
+    const uint8_t msb_flag = (bit >= 24) ? 8u : 0u;
+    auto put = [&](int v, uint8_t role, uint8_t f) {
+      if (v <= 0 || v > nvars) return;
+      auto &e = meta[(size_t) v];
+      if (!overwrite && e.valid()) return;
+      e.step = step;
+      e.role = role;
+      e.bit = bit;
+      e.flags = f | msb_flag;
+    };
+    if (p.d > 0) put(p.d, diff_role, base_flags | 1u);
+    if (p.f > 0) put(p.f, val_role, base_flags);
+    if (p.g > 0 && p.g != p.f) put(p.g, val_role, base_flags);
+  };
+
+  for (const Adder &ad : M.adders) {
+    if (ad.virt) continue;
+    int8_t st = (int8_t) std::max(-4, std::min(63, ad.step));
+    for (int j = 0; j < 32; ++j) {
+      if (ad.t[j] > 0) tag_pb(ad.t[j], st, 7, 8, (uint8_t) j, 2u, false);
+      if (ad.T[j] > 0) tag_pb(ad.T[j], st, 7, 8, (uint8_t) j, 2u, false);
+      if (ad.z[j] > 0) tag_pb(ad.z[j], st, 9, 10, (uint8_t) j, 0u, false);
+    }
+  }
+  for (size_t s = 0; s < M.step_meta.size(); ++s) {
+    int8_t st = (int8_t) std::min<size_t>(63u, s);
+    const StepMeta &sm = M.step_meta[s];
+    for (int j = 0; j < 32; ++j) {
+      const int cids[6] = {sm.sg0_col[j], sm.sg1_col[j], sm.ch_col[j],
+                           sm.maj_col[j], sm.s0_col[j], sm.s1_col[j]};
+      for (int cid : cids) {
+        if (cid >= 0 && (size_t) cid < M.cols.size())
+          tag_pb(M.cols[(size_t) cid].out, st, 9, 10, (uint8_t) j, 0u, false);
+      }
+    }
+  }
+  for (int s = 0; s < (int) M.W.size(); ++s) {
+    for (int j = 0; j < 32; ++j)
+      tag_pb(M.W[(size_t) s][j], (int8_t) s, 3, 6, (uint8_t) j, 0u, true);
+  }
+  for (int k = 0; k < (int) M.E.size(); ++k) {
+    int8_t st = (int8_t) (k - 4);
+    for (int j = 0; j < 32; ++j)
+      tag_pb(M.E[(size_t) k][j], st, 2, 5, (uint8_t) j, 4u, true);
+  }
+  for (int k = 0; k < (int) M.A.size(); ++k) {
+    int8_t st = (int8_t) (k - 4);
+    for (int j = 0; j < 32; ++j)
+      tag_pb(M.A[(size_t) k][j], st, 1, 4, (uint8_t) j, 4u, true);
+  }
+  return meta;
 }
 
 } // namespace shaman

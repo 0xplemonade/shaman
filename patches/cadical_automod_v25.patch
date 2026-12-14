@@ -1,0 +1,441 @@
+diff -ruN '--exclude=makefile' '--exclude=*.o' '--exclude=*.a' a/src/analyze.cpp b/src/analyze.cpp
+--- a/src/analyze.cpp	2026-11-26 03:54:30.411338091 +0100
++++ b/src/analyze.cpp	2026-12-06 20:04:34.319845154 +0100
+@@ -1373,6 +1373,20 @@
+ 
+   int new_level = determine_actual_backtrack_level (jump);
+   UPDATE_AVERAGE (averages.current.level, new_level);
++  if (__builtin_expect (v25_g3m1 || v25_sha_carry_phase, 0)) {
++    v25_conflicts_in_cube++;
++    if (v25_g3m1) {
++      if (v25_conflicts_in_cube == 1) {
++        v25_fast_lbd = v25_slow_lbd = (double) glue;
++        v25_fast_lvl = v25_slow_lvl = (double) level;
++      } else {
++        v25_fast_lbd = 0.88 * v25_fast_lbd + 0.12 * (double) glue;
++        v25_slow_lbd = 0.99 * v25_slow_lbd + 0.01 * (double) glue;
++        v25_fast_lvl = 0.90 * v25_fast_lvl + 0.10 * (double) level;
++        v25_slow_lvl = 0.99 * v25_slow_lvl + 0.01 * (double) level;
++      }
++    }
++  }
+   backtrack (new_level);
+ 
+   // It should hold that (!level <=> size == 1)
+diff -ruN '--exclude=makefile' '--exclude=*.o' '--exclude=*.a' a/src/automod_v25.hpp b/src/automod_v25.hpp
+--- a/src/automod_v25.hpp	1970-01-01 01:00:00.000000000 +0100
++++ b/src/automod_v25.hpp	2026-12-06 20:03:39.726624472 +0100
+@@ -0,0 +1,42 @@
++// automod_v25.hpp -- Native zero-overhead AutoModSAT G3_M1 + G3_M3 types for shaman_v2.5.
++// Strictly class-member state inside CaDiCaL::Internal (ZERO static locals) for 100% daemon safety.
++#pragma once
++#ifndef CADICAL_AUTOMOD_V25_HPP_INCLUDED
++#define CADICAL_AUTOMOD_V25_HPP_INCLUDED
++
++#include <cstdint>
++
++namespace CaDiCaL {
++
++// Compact 4-byte SHA-256 structural metadata per external CNF variable (indexed by eidx).
++struct ShaVarMeta {
++  int8_t step = -128;   // SHA-256 round index (-4..39), or -128 if unmapped
++  uint8_t role = 0;     // 0=aux, 1=A_diff, 2=E_diff, 3=W_diff, 4=A_val, 5=E_val, 6=W_val,
++                        // 7=carry_diff, 8=carry_val, 9=fn3_or_T_diff, 10=fn3_or_T_val
++  uint8_t bit = 0;      // bit index 0..31 inside 32-bit SHA-256 word
++  uint8_t flags = 0;    // bit0: is_diff, bit1: is_carry, bit2: is_state_ae, bit3: is_msb_zone(>=24)
++
++  inline bool valid () const { return step != -128; }
++  inline bool is_diff () const { return (flags & 1u) != 0u; }
++  inline bool is_carry () const { return (flags & 2u) != 0u; }
++  inline bool is_state_ae () const { return (flags & 4u) != 0u; }
++  inline bool is_msb () const { return (flags & 8u) != 0u; }
++};
++
++struct AutoModV25Config {
++  bool g3m1 = false;            // --automod-g3m1: Focused Global EVSIDS (no redundant VMTF!) + calm-hold + 45% partial restart
++  bool sha_carry_phase = false; // --sha-carry-phase: G3_M3 shallow carry-diff-0 / deep target phase
++
++  inline bool any_active () const { return g3m1 || sha_carry_phase; }
++};
++
++struct AutoModV25Stats {
++  uint64_t restarts_total = 0;
++  uint64_t restarts_forced = 0;
++  uint64_t restarts_suppressed = 0;
++  uint64_t partial_restarts = 0;
++  uint64_t phase_overrides = 0;
++};
++
++} // namespace CaDiCaL
++#endif // CADICAL_AUTOMOD_V25_HPP_INCLUDED
+diff -ruN '--exclude=makefile' '--exclude=*.o' '--exclude=*.a' a/src/cadical.hpp b/src/cadical.hpp
+--- a/src/cadical.hpp	2026-11-26 03:54:30.412338133 +0100
++++ b/src/cadical.hpp	2026-12-06 20:03:39.754625611 +0100
+@@ -4,6 +4,7 @@
+ #include <cstdint>
+ #include <cstdio>
+ #include <vector>
++#include "automod_v25.hpp"
+ 
+ /*========================================================================*/
+ 
+@@ -894,6 +895,13 @@
+   void phase (int lit);
+   void unphase (int lit);
+ 
++  // shaman_v2.5 native zero-overhead G3_M1 / G3_M3 + M1/M2 verification API
++  void set_v25_config (const AutoModV25Config &cfg);
++  void set_v25_var_meta (const ShaVarMeta *meta, int nvars);
++  void v25_on_new_cube (int first_step, int last_step, int cut_lo, int cut_hi);
++  AutoModV25Stats get_v25_stats () const;
++  int get_forced_phase (int lit) const;
++
+   //------------------------------------------------------------------------
+ 
+   // Enables clausal proof tracing in various format and returns 'true' if
+diff -ruN '--exclude=makefile' '--exclude=*.o' '--exclude=*.a' a/src/decide.cpp b/src/decide.cpp
+--- a/src/decide.cpp	2026-11-26 03:54:30.416338300 +0100
++++ b/src/decide.cpp	2026-12-06 20:04:34.338845927 +0100
+@@ -136,6 +136,25 @@
+     phase = phases.forced[idx]; // swapped with opts.forcephase case!
+     LOG ("trying forced phase, i.e., %d", phase);
+   }
++  if (!phase && __builtin_expect (v25_sha_carry_phase, 0)) {
++    const int eidx =
++        (idx > 0 && (size_t) idx < i2e.size ()) ? abs (i2e[idx]) : 0;
++    if ((size_t) eidx < v25_phase_tag.size ()) {
++      const uint8_t tag = v25_phase_tag[(size_t) eidx];
++      if (v25_conflicts_in_cube < 350) {
++        if (tag == 1u) {
++          v25_stats.phase_overrides++;
++          phase = -1;
++        }
++      } else if (tag == 2u) {
++        const signed char tp = phases.target[idx];
++        if (tp) {
++          v25_stats.phase_overrides++;
++          phase = tp;
++        }
++      }
++    }
++  }
+   if (!phase && opts.forcephase) {
+     phase = initial_phase;
+     LOG ("trying initial phase, i.e., %d", phase);
+@@ -209,7 +228,7 @@
+ bool Internal::better_decision (int lit, int other) {
+   int lit_idx = abs (lit);
+   int other_idx = abs (other);
+-  if (stable)
++  if (stable || v25_g3m1)
+     return stab[lit_idx] > stab[other_idx];
+   else
+     return btab[lit_idx] > btab[other_idx];
+diff -ruN '--exclude=makefile' '--exclude=*.o' '--exclude=*.a' a/src/external.cpp b/src/external.cpp
+--- a/src/external.cpp	2026-11-26 03:54:30.418338383 +0100
++++ b/src/external.cpp	2026-12-06 20:03:39.835628906 +0100
+@@ -407,6 +407,26 @@
+   internal->unphase (ilit);
+ }
+ 
++int External::get_forced_phase (int elit) const {
++  assert (elit);
++  assert (elit != INT_MIN);
++  int eidx = abs (elit);
++  if (eidx > max_var)
++    return 0;
++  int ilit = internal_lit (eidx);
++  if (!ilit)
++    return 0;
++  int idx = abs (ilit);
++  if (idx <= 0 || idx > internal->max_var)
++    return 0;
++  int fp = (int) internal->phases.forced[idx];
++  if (ilit < 0)
++    fp = -fp;
++  if (elit < 0)
++    fp = -fp;
++  return fp;
++}
++
+ /*------------------------------------------------------------------------*/
+ 
+ // External propagation related functions
+diff -ruN '--exclude=makefile' '--exclude=*.o' '--exclude=*.a' a/src/external.hpp b/src/external.hpp
+--- a/src/external.hpp	2026-11-26 03:54:30.418338383 +0100
++++ b/src/external.hpp	2026-12-06 20:03:39.801627523 +0100
+@@ -449,6 +449,7 @@
+ 
+   void phase (int elit);
+   void unphase (int elit);
++  int get_forced_phase (int elit) const;
+ 
+   /*----------------------------------------------------------------------*/
+ 
+diff -ruN '--exclude=makefile' '--exclude=*.o' '--exclude=*.a' a/src/internal.cpp b/src/internal.cpp
+--- a/src/internal.cpp	2026-11-26 03:54:30.420338467 +0100
++++ b/src/internal.cpp	2026-12-06 20:04:13.105982240 +0100
+@@ -1452,4 +1452,67 @@
+   check_queue ();
+ #endif
+ }
++
++void Internal::v25_rebuild_phase_tags () {
++  if (!v25_sha_carry_phase || v25_var_meta.empty ()) {
++    v25_phase_tag.clear ();
++    v25_tag_cut_lo = -999;
++    v25_tag_cut_hi = -999;
++    return;
++  }
++  if (v25_tag_cut_lo == v25_eff_cut_lo && v25_tag_cut_hi == v25_eff_cut_hi &&
++      v25_phase_tag.size () == v25_var_meta.size ())
++    return;
++  v25_phase_tag.assign (v25_var_meta.size (), 0u);
++  for (size_t e = 1; e < v25_var_meta.size (); ++e) {
++    const ShaVarMeta &m = v25_var_meta[e];
++    if (!m.valid ())
++      continue;
++    if (m.is_carry () && m.is_diff () && m.step >= v25_eff_cut_lo &&
++        m.step <= v25_eff_cut_hi) {
++      v25_phase_tag[e] = 1u;
++    } else if (!m.is_diff ()) {
++      v25_phase_tag[e] = 2u;
++    }
++  }
++  v25_tag_cut_lo = v25_eff_cut_lo;
++  v25_tag_cut_hi = v25_eff_cut_hi;
++}
++
++void Internal::v25_set_config (const AutoModV25Config &cfg) {
++  v25_g3m1 = cfg.g3m1;
++  v25_sha_carry_phase = cfg.sha_carry_phase;
++  v25_stats = AutoModV25Stats ();
++  v25_on_new_cube (v25_eff_first, v25_eff_last, v25_eff_cut_lo,
++                   v25_eff_cut_hi);
++}
++
++void Internal::v25_set_var_meta (const ShaVarMeta *meta, int nvars) {
++  if (!meta || nvars <= 0) {
++    v25_var_meta.clear ();
++    v25_phase_tag.clear ();
++    v25_tag_cut_lo = -999;
++    v25_tag_cut_hi = -999;
++    return;
++  }
++  v25_var_meta.assign (meta, meta + nvars + 1);
++  v25_tag_cut_lo = -999;
++  v25_tag_cut_hi = -999;
++  v25_rebuild_phase_tags ();
++}
++
++void Internal::v25_on_new_cube (int first_step, int last_step, int cut_lo,
++                                int cut_hi) {
++  v25_eff_first = (first_step >= 0) ? first_step : 0;
++  v25_eff_last = (last_step >= 0) ? last_step : 39;
++  v25_eff_cut_lo = (cut_lo >= 0) ? cut_lo : 14;
++  v25_eff_cut_hi = (cut_hi >= 0) ? cut_hi : 22;
++  v25_fast_lbd = v25_slow_lbd = 4.0;
++  v25_fast_lvl = v25_slow_lvl = 10.0;
++  v25_conflicts_in_cube = 0;
++  v25_last_restart_conflict = 0;
++  v25_last_restart_kind = 1;
++  v25_rebuild_phase_tags ();
++}
++
+ } // namespace CaDiCaL
+diff -ruN '--exclude=makefile' '--exclude=*.o' '--exclude=*.a' a/src/internal.hpp b/src/internal.hpp
+--- a/src/internal.hpp	2026-11-26 03:54:30.420338467 +0100
++++ b/src/internal.hpp	2026-12-06 20:04:13.081981264 +0100
+@@ -6,6 +6,7 @@
+ // Wrapped build specific headers which should go first.
+ 
+ #include "inttypes.hpp"
++#include "automod_v25.hpp"
+ 
+ /*------------------------------------------------------------------------*/
+ 
+@@ -308,6 +309,34 @@
+   Proof *proof; // abstraction layer between solver and tracers
+   vector<Tracer *>
+       tracers; // proof tracing objects (ie interpolant calculator)
++
++  // shaman_v2.5 native zero-overhead G3_M1 + G3_M3 state (ZERO static locals!)
++  bool v25_g3m1 = false;
++  bool v25_sha_carry_phase = false;
++  int v25_eff_first = 0;
++  int v25_eff_last = 39;
++  int v25_eff_cut_lo = 14;
++  int v25_eff_cut_hi = 22;
++  int v25_tag_cut_lo = -999;
++  int v25_tag_cut_hi = -999;
++  double v25_fast_lbd = 4.0;
++  double v25_slow_lbd = 4.0;
++  double v25_fast_lvl = 10.0;
++  double v25_slow_lvl = 10.0;
++  int64_t v25_conflicts_in_cube = 0;
++  int64_t v25_last_restart_conflict = 0;
++  int v25_last_restart_kind = 1;
++  AutoModV25Stats v25_stats;
++  vector<ShaVarMeta> v25_var_meta;
++  // 1-byte/eidx fast lookup table for decide_phase:
++  //   0 = unmapped/normal, 1 = bridge carry-diff, 2 = valid non-diff
++  vector<uint8_t> v25_phase_tag;
++
++  void v25_set_config (const AutoModV25Config &cfg);
++  void v25_set_var_meta (const ShaVarMeta *meta, int nvars);
++  void v25_on_new_cube (int first_step, int last_step, int cut_lo, int cut_hi);
++  void v25_rebuild_phase_tags ();
++  AutoModV25Stats v25_get_stats () const { return v25_stats; }
+   vector<FileTracer *>
+       file_tracers; // file proof tracers (ie DRAT, LRAT...)
+   vector<StatTracer *> stat_tracers; // checkers
+@@ -497,7 +526,7 @@
+ 
+   // Variable bumping through exponential VSIDS (EVSIDS) as in MiniSAT.
+   //
+-  bool use_scores () const { return opts.score && stable; }
++  bool use_scores () const { return opts.score && (stable || v25_g3m1); }
+   void bump_variable_score (int lit);
+   void bump_variable_score_inc ();
+   void rescale_variable_scores ();
+diff -ruN '--exclude=makefile' '--exclude=*.o' '--exclude=*.a' a/src/restart.cpp b/src/restart.cpp
+--- a/src/restart.cpp	2026-11-26 03:54:30.426338718 +0100
++++ b/src/restart.cpp	2026-12-06 20:04:34.359846781 +0100
+@@ -95,25 +95,64 @@
+     return false;
+   if ((size_t) level < assumptions.size () + 2)
+     return false;
++  bool base_res = false;
+   if (stabilizing () && opts.reluctant)
+-    return reluctant;
+-  if (stats.conflicts <= lim.restart)
+-    return false;
+-  double f = averages.current.glue.fast;
+-  int p = stable ? opts.restartmarginstable : opts.restartmarginfocused;
+-  double m = (100.0 + p) / 100.0;
+-  double s = averages.current.glue.slow;
+-  double l = m * s;
++    base_res = reluctant;
++  else if (stats.conflicts > lim.restart) {
++    double f = averages.current.glue.fast;
++    int p = stable ? opts.restartmarginstable : opts.restartmarginfocused;
++    double m = (100.0 + p) / 100.0;
++    double s = averages.current.glue.slow;
++    double l = m * s;
+ 
+ #ifndef QUIET
+-  char c = l > f ? '>' : l < f ? '<' : '=';
+-  VERBOSE (3,
+-           "restart glue limit "
+-           "%g = %.2f * %g (slow glue) %c %g (fast glue)",
+-           l, m, s, c, f);
++    char c = l > f ? '>' : l < f ? '<' : '=';
++    VERBOSE (3,
++             "restart glue limit "
++             "%g = %.2f * %g (slow glue) %c %g (fast glue)",
++             l, m, s, c, f);
+ #endif
+ 
+-  return l <= f;
++    base_res = (l <= f);
++  }
++  if (__builtin_expect (v25_g3m1, 0)) {
++    if (stable) {
++      v25_last_restart_kind = 1;
++      return base_res;
++    }
++    const int min_level = (int) assumptions.size () + 2;
++    const int64_t gap = v25_conflicts_in_cube - v25_last_restart_conflict;
++    int kind = 0;
++    if (gap < 12 || level <= min_level) {
++      v25_last_restart_kind = 1;
++      kind = 0;
++    } else {
++      const double denom = (v25_slow_lbd > 1.0) ? v25_slow_lbd : 1.0;
++      const double lbd_ratio = v25_fast_lbd / denom;
++      if (lbd_ratio < 0.90 && v25_fast_lbd < 4.5) {
++        v25_last_restart_kind = 1;
++        kind = 0;
++      } else if (lbd_ratio > 1.25) {
++        v25_last_restart_kind = 1;
++        kind = 1;
++      } else if ((lbd_ratio > 1.07 && base_res) ||
++                 (gap >= 24 && level > min_level + 8 &&
++                  v25_fast_lvl >
++                      1.18 * (v25_slow_lvl > 4.0 ? v25_slow_lvl : 4.0))) {
++        v25_last_restart_kind = 2;
++        kind = 2;
++      } else {
++        v25_last_restart_kind = 1;
++        kind = base_res ? 1 : 0;
++      }
++    }
++    if (kind > 0 && !base_res)
++      v25_stats.restarts_forced++;
++    else if (kind == 0 && base_res)
++      v25_stats.restarts_suppressed++;
++    return kind > 0;
++  }
++  return base_res;
+ }
+ 
+ // This is Marijn's reuse trail idea.  Instead of always backtracking to
+@@ -165,7 +204,26 @@
+   if (stable)
+     stats.restart_stable++;
+   LOG ("restart %" PRId64 "", stats.restart);
+-  backtrack (reuse_trail ());
++  int bt_level = reuse_trail ();
++  if (__builtin_expect (v25_g3m1, 0)) {
++    v25_stats.restarts_total++;
++    v25_last_restart_conflict = v25_conflicts_in_cube;
++    if (v25_last_restart_kind == 2) {
++      const int trivial_decisions =
++          (int) assumptions.size () +
++          ((assumptions.size () + 1u < control.size ())
++               ? !control[assumptions.size () + 1u].decision
++               : 0);
++      const int partial =
++          trivial_decisions + ((level - trivial_decisions) * 9) / 20;
++      const int bt = (partial > bt_level) ? partial : bt_level;
++      if (bt > bt_level && bt < level) {
++        v25_stats.partial_restarts++;
++        bt_level = bt;
++      }
++    }
++  }
++  backtrack (bt_level);
+ 
+   lim.restart = stats.conflicts + opts.restartint;
+   LOG ("new restart limit at %" PRId64 " conflicts", lim.restart);
+diff -ruN '--exclude=makefile' '--exclude=*.o' '--exclude=*.a' a/src/solver.cpp b/src/solver.cpp
+--- a/src/solver.cpp	2026-11-26 03:54:30.427338760 +0100
++++ b/src/solver.cpp	2026-12-06 20:04:13.137983542 +0100
+@@ -1131,6 +1131,27 @@
+   LOG_API_CALL_END ("unphase", lit);
+ }
+ 
++void Solver::set_v25_config (const AutoModV25Config &cfg) {
++  internal->v25_set_config (cfg);
++}
++
++void Solver::set_v25_var_meta (const ShaVarMeta *meta, int nvars) {
++  internal->v25_set_var_meta (meta, nvars);
++}
++
++void Solver::v25_on_new_cube (int first_step, int last_step, int cut_lo,
++                              int cut_hi) {
++  internal->v25_on_new_cube (first_step, last_step, cut_lo, cut_hi);
++}
++
++AutoModV25Stats Solver::get_v25_stats () const {
++  return internal->v25_get_stats ();
++}
++
++int Solver::get_forced_phase (int lit) const {
++  return external->get_forced_phase (lit);
++}
++
+ /*------------------------------------------------------------------------*/
+ 
+ void Solver::terminate () {
