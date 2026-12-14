@@ -1,8 +1,8 @@
-# shaman-sha256
+# shaman
 
-A clean, standalone SHA-256 differential-cryptanalysis toolkit combining two complementary engines:
+A clean, standalone differential-cryptanalysis SAT toolkit built around an exact, SIMD-accelerated **4-bit pair-domain ARX / bit-slice IPASIR-UP propagator** for stock **CaDiCaL 3.1.0**, shipping with full SHA-256 frontends and verifiers:
 
-1. **`shaman`** (`src/` + `tools/`): Stock **CaDiCaL 3.1.0** coupled via IPASIR-UP with an exact, SIMD-accelerated **4-bit pair-domain SHA-256 propagator**, word-wise modular-difference decision heuristics (`--ww-decide`), paired-lane JSON spec compiler (`tools/pairspec.py`), bijective dead-prefix pruner (`tools/prune_firststep.py`), and independent clause auditor (`tools/audit.cpp`).
+1. **`shaman`** (`src/` + `tools/`): Stock **CaDiCaL 3.1.0** coupled via IPASIR-UP with an exact, SIMD-accelerated **4-bit pair-domain propagator** (`pairtab`, `shaprop`, `wordwise` — generic across 32-bit ARX/bit-slice primitives with modular additions and 3-input bit-slices), plus the SHA-256 Nejati model loader & replayer, paired-lane JSON spec compiler (`tools/pairspec.py`), bijective dead-prefix pruner (`tools/prune_firststep.py`), and independent clause auditor (`tools/audit.cpp`).
 2. **`trail`** (`trail-rs/`): A fast **Rust signed-difference characteristic searcher** that reads Li–Liu–Wang / AutoSHA2Collision `.cvc` (STP) models directly, encodes `BVPLUS` cardinality sums as Bailleux–Boufkhad totalisers, searches incrementally in a single CaDiCaL instance across tightening objective bounds, checks every model against the original `.cvc`, and replays/verifies `pairspec` collision witnesses.
 
 ---
