@@ -213,9 +213,21 @@ def read_autosha2(path, swap=False):
 
 # ------------------------------------------------------------------ spec --
 
+KNOWN_SPEC_KEYS = frozenset({
+    'rounds', 'entry', 'words', 'state_equal', 'rows', 'assume', 'autosha2',
+    'mod_zero', 'weight_caps', 'active', 'comment', 'description', 'name', 'notes',
+})
+
+
 class Spec:
     def __init__(self, data, base_dir=Path('.')):
         self.data = data
+        unknown = sorted(set(data) - KNOWN_SPEC_KEYS)
+        if unknown:
+            hint = ''
+            if any(k in ('A', 'E', 'W') for k in unknown):
+                hint = ' (put A/E/W constraints under "rows": {"A": ..., "E": ...})'
+            raise SpecError(f'unknown spec key(s): {", ".join(unknown)}{hint}')
         self.rounds = R = int(data['rounds'])
         if not 16 <= R <= 64:
             raise SpecError('rounds must be 16..64')

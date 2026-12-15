@@ -331,6 +331,12 @@ def test_spec_errors():
     except ps.SpecError:
         ok = True
     check('spec: conflicting word constraints are rejected', ok)
+    try:
+        ps.Spec(dict(rounds=20, A={'11': '-' * 32}))
+        ok2 = False
+    except ps.SpecError as e:
+        ok2 = 'rows' in str(e)
+    check('spec: top-level A/E/W keys rejected with rows hint', ok2)
 
 
 def main():
