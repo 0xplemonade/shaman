@@ -390,6 +390,16 @@ def test_quotient_4bp_selftest():
           f"rc={r.returncode} out={r.stdout.strip()} err={r.stderr.strip()}")
 
 
+def test_state_only_4bp_selftest():
+    r = subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "state_only_4bp.py"), "--selftest"],
+        capture_output=True, text=True,
+    )
+    check("state_only_4bp: CV-rewind FIPS replay + Step-10 guard + CNF/live solve",
+          r.returncode == 0 and "SELFTEST PASS" in r.stdout,
+          f"rc={r.returncode} out={r.stdout.strip()} err={r.stderr.strip()}")
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="shaman_wrap_test_") as td:
         tmp = Path(td)
@@ -401,6 +411,7 @@ def main() -> int:
         test_crosscheck_and_audit_inconclusive(tmp)
         test_exact_energy_and_new_cli_flags()
         test_quotient_4bp_selftest()
+        test_state_only_4bp_selftest()
     failed = [n for n, ok in RESULTS if not ok]
     print(f"{len(RESULTS) - len(failed)}/{len(RESULTS)} wrapper regression checks passed")
     return 1 if failed else 0

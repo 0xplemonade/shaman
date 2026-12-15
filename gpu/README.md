@@ -11,7 +11,7 @@ Each 32-bit word is stored across 4 bitplanes `(m00, m01, m10, m11)` encoding al
 - **`gpu_trail_prop.cu`** — Implements and benchmarks two complementary GPU mappings head-to-head, verifying GPU == CPU bit-exact parity:
   1. **Mapping A (1 warp = 1 state, register-resident Kogge–Stone carry DP):** Exact 32-bit modular addition propagation via 5-step `__shfl_sync` Kogge–Stone prefix scan over an 8 KB constant-memory 4×4 Boolean transition LUT (`bmul4`).
   2. **Mapping B (1 thread = 1 state, word-parallel `LOP3.LUT` + `SHF.R`):** Parallel LNS / cube-and-conquer trail filter with warp-aggregated `__ballot_sync` / `__popc` compaction (`Kernel 1A-LNS`) and shared-memory-resident 40-step message-schedule cube filter (`Kernel 1B`, `640 B/thread` in SMEM, zero global traffic inside the loop).
-- **`sha256_schedule_blaster.cu`** — Bare-metal CUDA SHA-256 differential message-schedule miner across **all rounds `R = 16..64`** (`LOP3.LUT` 3-way XOR for $\sigma_0/\sigma_1$, `__funnelshift_r`, branchless cyclic mod-$2^{32}$ NAF weight, Phase 1 bidirectional cancellation blast + Phase 2 6-island VRAM evolutionary/SA search + Phase 3 carry-collapse polish; works cleanly from Pascal `sm_61` through Blackwell `sm_120`, and produced the 167 champions in [`0xplemonade/hash-trail-atlas`](https://github.com/0xplemonade/hash-trail-atlas)).
+- **`sha256_schedule_blaster.cu`** — Bare-metal CUDA SHA-256 differential message-schedule miner across **all rounds `R = 16..64`** (`LOP3.LUT` 3-way XOR for $\sigma_0/\sigma_1$, `__funnelshift_r`, branchless cyclic mod-$2^{32}$ NAF weight, Phase 1 bidirectional cancellation blast + Phase 2 6-island VRAM evolutionary/SA search + Phase 3 carry-collapse polish, plus `--front-weight-mode`, `--front-lo=N`, `--front-hi=M`, `--r40-focus`, and `--all-rounds` for minimizing front-window XOR/NAF density such as `hw_xor(W[9..14])`; works cleanly from Pascal `sm_61` through Blackwell `sm_120`, and produced the 167 champions in [`0xplemonade/hash-trail-atlas`](https://github.com/0xplemonade/hash-trail-atlas)).
 
 ### Standalone CUDA Research Kernels (`gpu/research/`)
 
@@ -41,6 +41,8 @@ make ARCH=sm_80 test-gpu
 # 3. Build & run the R=16..64 GPU SHA-256 differential schedule blaster (runs pure de-novo even without seeds.bin):
 make ARCH=sm_120 sha256_schedule_blaster
 ./sha256_schedule_blaster ./seeds.bin ./atlas_raw.json ./telemetry.jsonl 60.0
+# Front-window weight minimization mode (e.g., R=40 qf=9 minimizing hw_xor(W[9..14])):
+./sha256_schedule_blaster --front-weight-mode --front-lo=9 --front-hi=14 ./seeds.bin ./front_atlas.json ./front_telem.jsonl 60.0
 
 # Optionally pass a custom signed-difference characteristic file to gpu_trail_prop:
 ./gpu_trail_prop path/to/characteristic.txt

@@ -162,6 +162,19 @@ static constexpr int BUCKET_R40_OFF = BUCKET_R39_OFF + 9;   // 410
 static constexpr int BUCKET_R41_48_OFF = BUCKET_R40_OFF + 16; // 426
 static constexpr int TOTAL_SLOTS = BUCKET_R41_48_OFF + 32;  // 458
 
+// ============================================================================
+// Device Constant Configuration (set from CLI flags before kernel launch)
+// ============================================================================
+__constant__ int c_front_mode = 0;  // 1: optimize front-window XOR/NAF weight (e.g. hw(W[9..14]))
+__constant__ int c_front_lo   = -1; // >=0: fixed word start index; <0: relative `first` (qf)
+__constant__ int c_front_hi   = -1; // >=0: fixed word end index (inclusive); <0: relative `first + 5`
+__constant__ int c_r40_focus  = 0;  // 1: focus Phase 2 islands heavily on R=40 (qf=8..11, qt=8..11) + R=39
+
+static int g_front_mode = 0;
+static int g_front_lo   = -1;
+static int g_front_hi   = -1;
+static int g_r40_focus  = 0;
+
 struct ChampionSlot {
     uint64_t best_key;      // lower is better; ~0ULL = empty
     int      lock;          // 0 = unlocked, 1 = locked
@@ -174,6 +187,8 @@ struct ChampionSlot {
     uint32_t tot_xor;
     uint32_t tot_rough;
     uint32_t tail8_naf;
+    uint32_t front6_xor;
+    uint32_t front6_naf;
     uint32_t max_zrun;
     uint32_t origin;        // 0:p1_exh, 1:p1_cancel, 2:p2_denovo, 3:p2_gf2_esc, 4:p2_inc_opt
     uint32_t left16[16];    // W_L[0..15] for this exact R-round schedule!
@@ -223,7 +238,8 @@ __device__ __forceinline__ void try_update_slot(
     ChampionSlot *slots, int idx, uint64_t key,
     uint32_t R, uint32_t qf, uint32_t qt, uint32_t act_words,
     uint32_t tot_naf, uint32_t tot_xor, uint32_t tot_rough,
-    uint32_t tail8_naf, uint32_t max_zrun, uint32_t origin,
+    uint32_t tail8_naf, uint32_t front6_xor, uint32_t front6_naf,
+    uint32_t max_zrun, uint32_t origin,
     const uint32_t *wL_start, const uint32_t *wR_start
 ) {
     // Warp-deadlock-free spinlock with fast lock-free pre-check (>99.9999% early exit!)
@@ -246,6 +262,8 @@ __device__ __forceinline__ void try_update_slot(
                 slots[idx].tot_xor = tot_xor;
                 slots[idx].tot_rough = tot_rough;
                 slots[idx].tail8_naf = tail8_naf;
+                slots[idx].front6_xor = front6_xor;
+                slots[idx].front6_naf = front6_naf;
                 slots[idx].max_zrun = max_zrun;
                 slots[idx].origin = origin;
                 #pragma unroll
@@ -315,7 +333,7 @@ __device__ __noinline__ void harvest_64r_schedule(
 
         uint64_t best_k0 = ~0ULL, best_k1 = ~0ULL, best_k2 = ~0ULL, best_k3 = ~0ULL;
         int best_s0 = -1, best_s1 = -1, best_s2 = -1, best_s3 = -1;
-        uint32_t meta0[6], meta1[6], meta2[6], meta3[6];
+        uint32_t meta0[7], meta1[7], meta2[7], meta3[7];
 
         int max_s = 64 - R;
         for (int s = 0; s <= max_s; ++s) {
@@ -334,6 +352,11 @@ __device__ __noinline__ void harvest_64r_schedule(
             uint32_t trough = (uint32_t)(pref_rough[s + R] - pref_rough[s]);
             int tlo = (last >= 7) ? (last - 7) : 0;
             uint32_t t8naf  = (uint32_t)(pref_naf[s + last + 1] - pref_naf[s + tlo]);
+            int flo = (c_front_lo >= 0) ? min(R - 1, c_front_lo) : first;
+            int fhi = (c_front_hi >= 0) ? min(R - 1, c_front_hi) : min(R - 1, first + 5);
+            uint32_t f6xor = (fhi >= flo) ? (uint32_t)(pref_xor[s + fhi + 1] - pref_xor[s + flo]) : 0u;
+            uint32_t f6naf = (fhi >= flo) ? (uint32_t)(pref_naf[s + fhi + 1] - pref_naf[s + flo]) : 0u;
+            uint32_t f6pack = (f6xor << 16) | (f6naf & 0xFFFFu);
 
             // Niche 3 (GLOBAL_SPARSE): unrestricted minimum-weight differential / boomerang core
             if (act >= 3) {
@@ -343,7 +366,7 @@ __device__ __noinline__ void harvest_64r_schedule(
                 if (k3 < best_k3) {
                     best_k3 = k3; best_s3 = s;
                     meta3[0] = qf; meta3[1] = qt; meta3[2] = act;
-                    meta3[3] = tnaf; meta3[4] = txor; meta3[5] = (trough << 16) | t8naf;
+                    meta3[3] = tnaf; meta3[4] = txor; meta3[5] = (trough << 16) | t8naf; meta3[6] = f6pack;
                 }
             }
 
@@ -357,15 +380,22 @@ __device__ __noinline__ void harvest_64r_schedule(
                 if (k0 < best_k0) {
                     best_k0 = k0; best_s0 = s;
                     meta0[0] = qf; meta0[1] = qt; meta0[2] = act;
-                    meta0[3] = tnaf; meta0[4] = txor; meta0[5] = (trough << 16) | t8naf;
+                    meta0[3] = tnaf; meta0[4] = txor; meta0[5] = (trough << 16) | t8naf; meta0[6] = f6pack;
                 }
-                uint64_t k1 = ((uint64_t)tnaf << 46) | ((uint64_t)t8naf << 34)
-                            | ((uint64_t)trough << 20) | ((uint64_t)txor << 8)
-                            | (uint64_t)act;
+                uint64_t k1;
+                if (c_front_mode) {
+                    k1 = ((uint64_t)f6xor << 50) | ((uint64_t)f6naf << 38)
+                       | ((uint64_t)tnaf << 26) | ((uint64_t)txor << 14)
+                       | ((uint64_t)act << 6) | (uint64_t)(63 - min(63, qt));
+                } else {
+                    k1 = ((uint64_t)tnaf << 46) | ((uint64_t)t8naf << 34)
+                       | ((uint64_t)trough << 20) | ((uint64_t)txor << 8)
+                       | (uint64_t)act;
+                }
                 if (k1 < best_k1) {
                     best_k1 = k1; best_s1 = s;
                     meta1[0] = qf; meta1[1] = qt; meta1[2] = act;
-                    meta1[3] = tnaf; meta1[4] = txor; meta1[5] = (trough << 16) | t8naf;
+                    meta1[3] = tnaf; meta1[4] = txor; meta1[5] = (trough << 16) | t8naf; meta1[6] = f6pack;
                 }
             }
 
@@ -374,14 +404,21 @@ __device__ __noinline__ void harvest_64r_schedule(
                 int qcap = (R <= 24) ? (R - 9) : ((R <= 39) ? 20 : 21);
                 int qsum = min(qf + qt, qcap);
                 int qpen = qcap - qsum;
-                uint32_t front_naf = (uint32_t)w_naf[s + first] + (first + 1 < R ? (uint32_t)w_naf[s + first + 1] : 0u);
-                uint64_t k2 = ((uint64_t)qpen << 54) | ((uint64_t)t8naf << 42)
-                            | ((uint64_t)tnaf << 28) | ((uint64_t)front_naf << 20)
-                            | ((uint64_t)txor << 8) | (uint64_t)act;
+                uint64_t k2;
+                if (c_front_mode) {
+                    k2 = ((uint64_t)qpen << 56) | ((uint64_t)f6xor << 44)
+                       | ((uint64_t)f6naf << 32) | ((uint64_t)tnaf << 20)
+                       | ((uint64_t)txor << 8) | (uint64_t)act;
+                } else {
+                    uint32_t front_naf = (uint32_t)w_naf[s + first] + (first + 1 < R ? (uint32_t)w_naf[s + first + 1] : 0u);
+                    k2 = ((uint64_t)qpen << 54) | ((uint64_t)t8naf << 42)
+                       | ((uint64_t)tnaf << 28) | ((uint64_t)front_naf << 20)
+                       | ((uint64_t)txor << 8) | (uint64_t)act;
+                }
                 if (k2 < best_k2) {
                     best_k2 = k2; best_s2 = s;
                     meta2[0] = qf; meta2[1] = qt; meta2[2] = act;
-                    meta2[3] = tnaf; meta2[4] = txor; meta2[5] = (trough << 16) | t8naf;
+                    meta2[3] = tnaf; meta2[4] = txor; meta2[5] = (trough << 16) | t8naf; meta2[6] = f6pack;
                 }
             }
 
@@ -397,19 +434,26 @@ __device__ __noinline__ void harvest_64r_schedule(
                 bslot = BUCKET_R41_48_OFF + (R - 41) * 4 + (qt - 8);
             }
             if (bslot >= 0) {
-                uint32_t front_naf = (uint32_t)w_naf[s + first];
-                uint64_t bk = ((uint64_t)tnaf << 46) | ((uint64_t)t8naf << 34)
-                            | ((uint64_t)txor << 22) | ((uint64_t)front_naf << 14)
-                            | ((uint64_t)act << 6) | (uint64_t)(63 - min(63, qf));
+                uint64_t bk;
+                if (c_front_mode) {
+                    bk = ((uint64_t)f6xor << 50) | ((uint64_t)f6naf << 38)
+                       | ((uint64_t)tnaf << 26) | ((uint64_t)txor << 14)
+                       | ((uint64_t)act << 6) | (uint64_t)(63 - min(63, qf));
+                } else {
+                    uint32_t front_naf = (uint32_t)w_naf[s + first];
+                    bk = ((uint64_t)tnaf << 46) | ((uint64_t)t8naf << 34)
+                       | ((uint64_t)txor << 22) | ((uint64_t)front_naf << 14)
+                       | ((uint64_t)act << 6) | (uint64_t)(63 - min(63, qf));
+                }
                 if (bk < *((volatile uint64_t *)&slots[bslot].best_key)) {
                     uint32_t mz = (uint32_t)longest_zero_run(sub, R);
-                    try_update_slot(slots, bslot, bk, R, qf, qt, act, tnaf, txor, trough, t8naf, mz, origin, wL + s, wR + s);
+                    try_update_slot(slots, bslot, bk, R, qf, qt, act, tnaf, txor, trough, t8naf, f6xor, f6naf, mz, origin, wL + s, wR + s);
                 }
             }
         }
 
         // Flush best of this trajectory into main frontier slots (track 0 = overall, track 1 = pure de-novo if origin <= 2)
-        auto flush_niche = [&](int niche, uint64_t k, int bs, const uint32_t m[6]) {
+        auto flush_niche = [&](int niche, uint64_t k, int bs, const uint32_t m[7]) {
             if (bs < 0) return;
             uint64_t sub = (act_mask >> bs) & rmask;
             int idx0 = (ri * NUM_NICHES + niche) * NUM_TRACKS + 0;
@@ -418,8 +462,8 @@ __device__ __noinline__ void harvest_64r_schedule(
             bool want1 = (origin <= 2u) && (k < *((volatile uint64_t *)&slots[idx1].best_key));
             if (!want0 && !want1) return;
             uint32_t mz = (uint32_t)longest_zero_run(sub, R);
-            if (want0) try_update_slot(slots, idx0, k, R, m[0], m[1], m[2], m[3], m[4], m[5] >> 16, m[5] & 0xFFFFu, mz, origin, wL + bs, wR + bs);
-            if (want1) try_update_slot(slots, idx1, k, R, m[0], m[1], m[2], m[3], m[4], m[5] >> 16, m[5] & 0xFFFFu, mz, origin, wL + bs, wR + bs);
+            if (want0) try_update_slot(slots, idx0, k, R, m[0], m[1], m[2], m[3], m[4], m[5] >> 16, m[5] & 0xFFFFu, m[6] >> 16, m[6] & 0xFFFFu, mz, origin, wL + bs, wR + bs);
+            if (want1) try_update_slot(slots, idx1, k, R, m[0], m[1], m[2], m[3], m[4], m[5] >> 16, m[5] & 0xFFFFu, m[6] >> 16, m[6] & 0xFFFFu, mz, origin, wL + bs, wR + bs);
         };
         flush_niche(0, best_k0, best_s0, meta0);
         flush_niche(1, best_k1, best_s1, meta1);
@@ -890,8 +934,11 @@ __device__ __forceinline__ float eval_elite_64r(
     uint64_t mask = 0ULL;
     int qf_viol_bits = 0, qt_viol_bits = 0;
     int act_R = 0, naf_R = 0, xor_R = 0, rough_R = 0, tail_naf = 0;
+    int front_xor = 0, front_naf = 0;
     int first_act = R, last_act = -1;
     int tail_start = (R - qt_t > 8) ? (R - qt_t - 8) : 0;
+    int flo = (c_front_lo >= 0) ? min(R - 1, c_front_lo) : qf_t;
+    int fhi = (c_front_hi >= 0) ? min(R - 1, c_front_hi) : min(R - 1, qf_t + 5);
 
     for (int t = 0; t < 64; ++t) {
         uint32_t x = wL[t] ^ wR[t];
@@ -910,6 +957,10 @@ __device__ __forceinline__ float eval_elite_64r(
                 if (t < qf_t) qf_viol_bits += hw + 4 * nw;
                 if (t >= R - qt_t) qt_viol_bits += hw + 4 * nw;
                 if (t >= tail_start && t < R - qt_t) tail_naf += nw;
+                if (t >= flo && t <= fhi) {
+                    front_xor += hw;
+                    front_naf += nw;
+                }
             }
         }
     }
@@ -926,6 +977,22 @@ __device__ __forceinline__ float eval_elite_64r(
         int zrun = longest_zero_run(mask, R);
         return span_pen + 18.0f * (float)act_R + 5.0f * (float)naf_R
                + 1.6f * (float)xor_R + 0.8f * (float)rough_R - 12.0f * (float)zrun;
+    }
+
+    if (c_front_mode) {
+        // Front-window density objective: enforce exact quiet-front/quiet-tail first,
+        // then aggressively minimize hw(W[flo..fhi]) (e.g., W[9..14] for R=40 qf=9)
+        // and front signed-NAF weight while keeping overall schedule sparse!
+        float viol = 140.0f * (float)(qf_viol_bits + qt_viol_bits);
+        float carry_cascade = (float)(xor_R - naf_R);
+        return viol + span_pen
+               + 28.0f * (float)front_xor
+               + 12.0f * (float)front_naf
+               + 10.0f * (float)act_R
+               + 2.5f  * (float)naf_R
+               + 2.0f  * (float)tail_naf
+               + 1.0f  * carry_cascade
+               + 0.5f  * (float)rough_R;
     }
 
     // Quiet-flanked collision schedule energy:
@@ -956,6 +1023,13 @@ __global__ void init_elites_kernel(
     rng.seed(seed_base ^ ((uint64_t)e * 0x9e3779b97f4a7c15ULL), ((uint64_t)e + 13ULL) * 0xbf58476d1ce4e5b9ULL);
 
     int R = elite_target_R(e);
+    if (c_r40_focus) {
+        // Focus ~75% of elites on R=40 (with 25% on R=38, 39, 41 for cross-round promotion)
+        int m8 = e & 7;
+        if (m8 < 6)      R = 40;
+        else if (m8 == 6) R = 39;
+        else              R = ((e >> 3) & 1) ? 38 : 41;
+    }
     int ri = R - R_MIN;
     int qf_min, qt_min, qf_std, qt_std;
     get_round_reqs(R, qf_min, qt_min, qf_std, qt_std);
@@ -974,8 +1048,17 @@ __global__ void init_elites_kernel(
         qf_t = 8 + (sub % 3);        // 8, 9, 10
         qt_t = 10 + ((sub / 3) % 3); // 10, 11, 12
     } else if (R == 40) {
-        qf_t = 9 + (sub % 4);        // 9, 10, 11, 12
-        qt_t = 8 + ((sub / 4) % 4);  // 8, 9, 10, 11
+        if (c_r40_focus) {
+            // Concentrate on r40-003 (qf=9, qt=11) plus neighboring R=40 quiet-flanked buckets
+            static const int qf_tab[8] = {9, 9, 9, 9, 9, 10, 10, 11};
+            static const int qt_tab[8] = {11, 11, 11, 10, 9, 11, 10, 8};
+            int idx8 = sub & 7;
+            qf_t = qf_tab[idx8];
+            qt_t = qt_tab[idx8];
+        } else {
+            qf_t = 9 + (sub % 4);        // 9, 10, 11, 12
+            qt_t = 8 + ((sub / 4) % 4);  // 8, 9, 10, 11
+        }
     } else if (R >= 41 && R <= 48) {
         qf_t = 6 + (sub % 5);        // 6..10
         qt_t = 8 + ((sub / 5) % 4);  // 8..11
@@ -996,8 +1079,8 @@ __global__ void init_elites_kernel(
         if (qf_t + qt_t > R - 9) qf_t = max(0, R - 9 - qt_t);
     }
 
-    if (pin_mode == 0 && (sub & 3) == 1 && qf_t > 0 && qf_t <= 14) {
-        pin_mode = 1; // 25% front-pinned at apos = 0!
+    if (pin_mode == 0 && ((c_r40_focus ? ((sub & 1) == 1) : ((sub & 3) == 1))) && qf_t > 0 && qf_t <= 14) {
+        pin_mode = 1; // 25% (50% in r40-focus mode) front-pinned at apos = 0!
         apos = 0;
     }
 
@@ -1563,8 +1646,19 @@ static bool verify_slot_host(const ChampionSlot &s) {
     }
     uint32_t qf = (uint32_t)first;
     uint32_t qt = (uint32_t)((last >= 0) ? (R - 1 - last) : R);
+    int flo = (g_front_lo >= 0) ? std::min(R - 1, g_front_lo) : first;
+    int fhi = (g_front_hi >= 0) ? std::min(R - 1, g_front_hi) : std::min(R - 1, first + 5);
+    uint32_t f6xor = 0, f6naf = 0;
+    for (int t = flo; t <= fhi; ++t) {
+        uint32_t x = wL[t] ^ wR[t];
+        if (x) {
+            f6xor += (uint32_t)__builtin_popcount(x);
+            f6naf += (uint32_t)h_naf_weight(wR[t] - wL[t]);
+        }
+    }
     return (act == s.act_words && qf == s.qf && qt == s.qt &&
-            tnaf == s.tot_naf && txor == s.tot_xor && trough == s.tot_rough);
+            tnaf == s.tot_naf && txor == s.tot_xor && trough == s.tot_rough &&
+            f6xor == s.front6_xor && f6naf == s.front6_naf);
 }
 
 static std::string slot_label(int idx) {
@@ -1604,21 +1698,66 @@ static const char *origin_name(uint32_t o) {
     }
 }
 
+static void print_usage(const char *prog) {
+    printf("Usage: %s [options] [seeds.bin] [atlas_raw.json] [telemetry.jsonl] [budget_sec] [p1_frac] [p2_frac]\n", prog);
+    printf("Options:\n");
+    printf("  --front-weight-mode   Minimize front-window XOR/NAF weight (default: first 6 active words, e.g. W[9..14] for R=40 qf=9)\n");
+    printf("                        Automatically enables --r40-focus unless --all-rounds is passed.\n");
+    printf("  --front-lo=N          Fix front window start word index N (e.g. --front-lo=9; default: relative qf)\n");
+    printf("  --front-hi=M          Fix front window end word index M inclusive (e.g. --front-hi=14; default: relative qf+5)\n");
+    printf("  --r40-focus           Dedicate 75%% of Phase 2 elites to R=40 (qf=9..11, qt=8..11) + 25%% to R=38,39,41\n");
+    printf("  --all-rounds          Keep full R=16..64 Phase 2 island allocation even when --front-weight-mode is enabled\n");
+    printf("  -h, --help            Show this help message\n");
+}
+
 int main(int argc, char **argv) {
-    const char *seeds_path = (argc > 1) ? argv[1] : "./seeds.bin";
-    const char *out_json   = (argc > 2) ? argv[2] : "./atlas_raw.json";
-    const char *out_telem  = (argc > 3) ? argv[3] : "./telemetry.jsonl";
-    double budget_sec      = (argc > 4) ? atof(argv[4]) : 280.0; // Default 4m40s (well under 6-8 min cap!)
-    double p1_frac         = (argc > 5) ? atof(argv[5]) : 0.45;
-    double p2_frac         = (argc > 6) ? atof(argv[6]) : 0.45;
+    std::vector<const char *> pos;
+    bool explicit_all_rounds = false;
+    for (int i = 1; i < argc; ++i) {
+        const char *arg = argv[i];
+        if (strcmp(arg, "-h") == 0 || strcmp(arg, "--help") == 0) {
+            print_usage(argv[0]);
+            return 0;
+        } else if (strcmp(arg, "--front-weight-mode") == 0) {
+            g_front_mode = 1;
+        } else if (strncmp(arg, "--front-lo=", 11) == 0) {
+            g_front_lo = atoi(arg + 11);
+        } else if (strncmp(arg, "--front-hi=", 11) == 0) {
+            g_front_hi = atoi(arg + 11);
+        } else if (strcmp(arg, "--r40-focus") == 0) {
+            g_r40_focus = 1;
+        } else if (strcmp(arg, "--all-rounds") == 0) {
+            explicit_all_rounds = true;
+        } else if (arg[0] == '-' && arg[1] == '-') {
+            fprintf(stderr, "Unknown option: %s\n", arg);
+            print_usage(argv[0]);
+            return 1;
+        } else {
+            pos.push_back(arg);
+        }
+    }
+    if (g_front_mode && !explicit_all_rounds) g_r40_focus = 1;
+
+    const char *seeds_path = (pos.size() > 0) ? pos[0] : "./seeds.bin";
+    const char *out_json   = (pos.size() > 1) ? pos[1] : "./atlas_raw.json";
+    const char *out_telem  = (pos.size() > 2) ? pos[2] : "./telemetry.jsonl";
+    double budget_sec      = (pos.size() > 3) ? atof(pos[3]) : 280.0; // Default 4m40s (well under 6-8 min cap!)
+    double p1_frac         = (pos.size() > 4) ? atof(pos[4]) : (g_front_mode ? 0.25 : 0.45);
+    double p2_frac         = (pos.size() > 5) ? atof(pos[5]) : (g_front_mode ? 0.65 : 0.45);
+
+    CUDA_CHECK(cudaMemcpyToSymbol(c_front_mode, &g_front_mode, sizeof(int)));
+    CUDA_CHECK(cudaMemcpyToSymbol(c_front_lo,   &g_front_lo,   sizeof(int)));
+    CUDA_CHECK(cudaMemcpyToSymbol(c_front_hi,   &g_front_hi,   sizeof(int)));
+    CUDA_CHECK(cudaMemcpyToSymbol(c_r40_focus,  &g_r40_focus,  sizeof(int)));
 
     cudaDeviceProp prop;
     CUDA_CHECK(cudaGetDeviceProperties(&prop, 0));
     size_t mem_free = 0, mem_total = 0;
     CUDA_CHECK(cudaMemGetInfo(&mem_free, &mem_total));
-    printf("[GPU-BLAST] GPU: %s | SM %d.%d | SMs=%d | VRAM Free=%.1f / %.1f MiB | Budget=%.1fs\n",
+    printf("[GPU-BLAST] GPU: %s | SM %d.%d | SMs=%d | VRAM Free=%.1f / %.1f MiB | Budget=%.1fs | front_mode=%d (lo=%d,hi=%d,r40_focus=%d)\n",
            prop.name, prop.major, prop.minor, prop.multiProcessorCount,
-           mem_free / (1024.0 * 1024.0), mem_total / (1024.0 * 1024.0), budget_sec);
+           mem_free / (1024.0 * 1024.0), mem_total / (1024.0 * 1024.0), budget_sec,
+           g_front_mode, g_front_lo, g_front_hi, g_r40_focus);
     fflush(stdout);
 
     // Load seeds.bin
@@ -1701,15 +1840,25 @@ int main(int argc, char **argv) {
             int i3 = ((R - R_MIN) * NUM_NICHES + 3) * NUM_TRACKS;
             const ChampionSlot &s = h_slots[i1].valid ? h_slots[i1] : (h_slots[i0].valid ? h_slots[i0] : h_slots[i3]);
             if (k == 0 || k == 4 || k == 7 || k == 8 || k == 10 || k == 12) {
-                if (s.valid) printf(" R%d:%da/%dn", R, s.act_words, s.tot_naf);
-                else         printf(" R%d:--", R);
+                if (s.valid) {
+                    if (g_front_mode) printf(" R%d:%da/f%u/%dn", R, s.act_words, s.front6_xor, s.tot_naf);
+                    else              printf(" R%d:%da/%dn", R, s.act_words, s.tot_naf);
+                } else {
+                    printf(" R%d:--", R);
+                }
             }
             if (ft) {
-                fprintf(ft, "%s\"R%d\":{\"valid\":%u,\"act\":%u,\"naf\":%u,\"xor\":%u,\"qf\":%u,\"qt\":%u,\"g_naf\":%u,\"g_act\":%u}",
-                        (k ? "," : ""), R, s.valid, s.act_words, s.tot_naf, s.tot_xor, s.qf, s.qt,
+                fprintf(ft, "%s\"R%d\":{\"valid\":%u,\"act\":%u,\"naf\":%u,\"xor\":%u,\"f6x\":%u,\"qf\":%u,\"qt\":%u,\"g_naf\":%u,\"g_act\":%u}",
+                        (k ? "," : ""), R, s.valid, s.act_words, s.tot_naf, s.tot_xor, s.front6_xor, s.qf, s.qt,
                         h_slots[i3].valid ? h_slots[i3].tot_naf : 0u,
                         h_slots[i3].valid ? h_slots[i3].act_words : 0u);
             }
+        }
+        if (g_front_mode) {
+            const ChampionSlot &b911 = h_slots[BUCKET_R40_OFF + 3]; // R40 qf=9, qt=11
+            const ChampionSlot &b910 = h_slots[BUCKET_R40_OFF + 2]; // R40 qf=9, qt=10
+            if (b911.valid) printf(" | R40(9,11):f6x=%u/a%u/x%u", b911.front6_xor, b911.act_words, b911.tot_xor);
+            if (b910.valid) printf(" R40(9,10):f6x=%u/a%u/x%u", b910.front6_xor, b910.act_words, b910.tot_xor);
         }
         printf("\n");
         fflush(stdout);
@@ -1844,6 +1993,10 @@ int main(int argc, char **argv) {
     fprintf(fj, "  \"phase1_promising_hits\": %llu,\n", total_hits);
     fprintf(fj, "  \"phase2_generations\": %d,\n", gen);
     fprintf(fj, "  \"phase3_polish_waves\": %d,\n", pol);
+    fprintf(fj, "  \"front_weight_mode\": %d,\n", g_front_mode);
+    fprintf(fj, "  \"front_lo\": %d,\n", g_front_lo);
+    fprintf(fj, "  \"front_hi\": %d,\n", g_front_hi);
+    fprintf(fj, "  \"r40_focus\": %d,\n", g_r40_focus);
     fprintf(fj, "  \"valid_slots\": %d,\n", n_valid);
     fprintf(fj, "  \"host_verified_slots\": %d,\n", n_verified);
     fprintf(fj, "  \"host_invalid_slots\": %d,\n", n_invalid);
@@ -1857,10 +2010,12 @@ int main(int argc, char **argv) {
         first_item = false;
         std::string lbl = slot_label(i);
         fprintf(fj, "    {\"slot_id\":%d,\"label\":\"%s\",\"R\":%u,\"qf\":%u,\"qt\":%u,\"act_words\":%u,"
-                    "\"tot_naf\":%u,\"tot_xor\":%u,\"tot_rough\":%u,\"tail8_naf\":%u,\"max_zrun\":%u,"
+                    "\"tot_naf\":%u,\"tot_xor\":%u,\"tot_rough\":%u,\"tail8_naf\":%u,"
+                    "\"front6_xor\":%u,\"front6_naf\":%u,\"max_zrun\":%u,"
                     "\"origin_id\":%u,\"origin\":\"%s\",\"best_key\":%llu,\"left16\":[",
                 i, lbl.c_str(), s.R, s.qf, s.qt, s.act_words,
-                s.tot_naf, s.tot_xor, s.tot_rough, s.tail8_naf, s.max_zrun,
+                s.tot_naf, s.tot_xor, s.tot_rough, s.tail8_naf,
+                s.front6_xor, s.front6_naf, s.max_zrun,
                 s.origin, origin_name(s.origin), (unsigned long long)s.best_key);
         for (int j = 0; j < 16; ++j) fprintf(fj, "%s\"%08x\"", j ? "," : "", s.left16[j]);
         fprintf(fj, "],\"right16\":[");
