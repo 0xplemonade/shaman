@@ -1,7 +1,12 @@
 /-!
-Pure-kernel Lean 4 formalization of the 40-round SHA-256 (`r40-003`) Quotient Theorem,
-96-bit Gauge Bijection, Exact `σ₁` Invertibility, Eliminated Stride-9 / 3-Step / Dual-E / Elim-E2
-Propagator Identities, `S037a` Zero-A-Spine Collapse Laws, and Universal 10-Round 3-Bit Obstruction.
+Pure-kernel Lean 4 formalization of:
+  - Exact `σ₁` invertibility & bijectivity over all `2³²` words (Section 1),
+  - 40-round SHA-256 (`r40-003`) Quotient Theorem, Stride-9/3-Step eliminators, & 96-bit Gauge Bijection (Section 2),
+  - Eliminated Dual-E / Elim-E2 Propagator Identities & `S037a` Zero-A-Spine Collapse Laws (Section 3),
+  - Universal 10-Round Exact Cancellation & 3-Bit LSB Obstruction (Section 4),
+  - Rotated `exactR1` Step-18 Carry-Boundary Obstruction Refuting `A_L[14] = A_R[14]` for `k ∈ {27..31}` (Section 5),
+  - Exact Round-25 Low-Bit Divisibility Law (`ΔW[25] ≡ 0 (mod 2^(k-25))`) & `r40_003_k29_f40` Refutation (Section 6),
+  - Exact 192-bit 6-Word Gauge Bijection & Fiber Uniqueness for the 10-Word `S10` Family (Section 7).
 
 Every theorem is proved directly by the Lean 4 kernel:
   - Zero `sorry` / `admit`
@@ -1537,5 +1542,775 @@ theorem exact_r1_step18_refutes_zero_a14
 
 #print axioms exact_r1_step18_a14_bit_obstruction
 #print axioms exact_r1_step18_refutes_zero_a14
+
+-- ============================================================================
+-- Section 6: Exact Round-25 Low-Bit Divisibility Law (`ΔW[25] ≡ 0 (mod 2^(k-25))`)
+--            Under Zero-`A[21..24]` Carrier Tails (`k ∈ {26..31}`) & `r40_003_k29_f40` Refutation
+-- ============================================================================
+
+/-- FIPS-180-4 SHA-256 state rotation `Σ₁(x) = ROTR⁶(x) ⊕ ROTR¹¹(x) ⊕ ROTR²⁵(x)`. -/
+def sha256_S1 (x : BitVec 32) : BitVec 32 :=
+  x.rotateRight 6 ^^^ x.rotateRight 11 ^^^ x.rotateRight 25
+
+private theorem getLsbD_sha256_S1 (x : BitVec 32) (i : Nat) (hi : i < 32) :
+    (sha256_S1 x).getLsbD i =
+      xor (xor (x.getLsbD ((i + 6) % 32)) (x.getLsbD ((i + 11) % 32)))
+          (x.getLsbD ((i + 25) % 32)) := by
+  dsimp only [sha256_S1]
+  simp only [BitVec.getLsbD_xor]
+  rw [getLsbD_rotateRight_32 x 6 i (by omega) hi,
+      getLsbD_rotateRight_32 x 11 i (by omega) hi,
+      getLsbD_rotateRight_32 x 25 i (by omega) hi]
+
+private theorem getLsbD_bwCh_eq {w : Nat} (e₁ f₁ g₁ e₂ f₂ g₂ : BitVec w) (j : Nat)
+    (he : e₁.getLsbD j = e₂.getLsbD j)
+    (hf : f₁.getLsbD j = f₂.getLsbD j)
+    (hg : g₁.getLsbD j = g₂.getLsbD j) :
+    (bwCh e₁ f₁ g₁).getLsbD j = (bwCh e₂ f₂ g₂).getLsbD j := by
+  simp only [bwCh, BitVec.getLsbD_xor, BitVec.getLsbD_and, BitVec.getLsbD_not, he, hf, hg]
+
+private theorem cancel_add_right_lowbits {w : Nat} (n : Nat) (hn : n ≤ w) (a₁ b₁ a₂ b₂ : BitVec w)
+    (hb : ∀ j, j < n → b₁.getLsbD j = b₂.getLsbD j)
+    (hsum : ∀ j, j < n → (a₁ + b₁).getLsbD j = (a₂ + b₂).getLsbD j) :
+    ∀ j, j < n → a₁.getLsbD j = a₂.getLsbD j := by
+  apply cancel_add_left_lowbits n hn b₁ a₁ b₂ a₂ hb
+  intro j hj
+  rw [BitVec.add_comm b₁ a₁, BitVec.add_comm b₂ a₂]
+  exact hsum j hj
+
+private theorem sub_lowbits_zero_of_eq {w : Nat} (n : Nat) (hn : n ≤ w) (x y : BitVec w)
+    (h : ∀ j, j < n → x.getLsbD j = y.getLsbD j) :
+    ∀ j, j < n → (x - y).getLsbD j = false := by
+  have hz : ∀ j, j < n → (y + (x - y)).getLsbD j = (y + 0#w).getLsbD j := by
+    intro j hj
+    rw [BitVec.add_comm y (x - y), bv_sub_add_cancel, BitVec.add_zero]
+    exact h j hj
+  have hdiff := cancel_add_left_lowbits n hn y (x - y) y 0#w (fun _ _ => rfl) hz
+  intro j hj
+  rw [hdiff j hj]
+  simp
+
+/-- **Theorem 6a (Exact Round-25 Low-Bit Divisibility Law for Carrier Tails, `26 ≤ k < 32`):**
+    In ANY SHA-256 trace pair `(L, R)` sharing `K[25]` with:
+      - zero-difference tail spine `A[21..24]` equal across lanes (`L.A t = R.A t` for `t ∈ {21..24}`),
+      - Round-25 `E[25]` agreeing on bits `j < k - 25` (e.g. `L.E 25 = R.E 25`),
+      - carrier `A[18..20]` agreeing on all bits `b < k` (arbitrary carries across `k..31` allowed!),
+      - `A[17]` agreeing on all bits `b < k - 25` (as holds in `exactR1(k)` where the lowest active bit is `k - 25`),
+    the SHA-256 state equations `ae[21..24]` and `hE[25]` **automatically** force:
+      1. `E[22]`, `E[23]`, `E[24]` agree across lanes on ALL bits `b < k` (zero hypotheses on `E[21..24]` needed!),
+      2. `E[21]` agrees across lanes on ALL bits `b < k - 25`,
+      3. **`W[25]` agrees across lanes on ALL bits `b < k - 25`**, and hence
+      4. **`(L.W 25 - R.W 25).getLsbD b = false` for all `b < k - 25`** (`ΔW[25] ≡ 0 (mod 2^(k-25))`). -/
+theorem exact_r1_round25_dw25_lowbits_zero
+    (k : Nat) (hk_lo : 26 ≤ k) (hk_hi : k < 32)
+    (L R : Sha2Trace 32 sha256_S0 sha256_S1 bwCh bwMaj)
+    (hK25 : L.K 25 = R.K 25)
+    (hA21 : L.A 21 = R.A 21) (hA22 : L.A 22 = R.A 22)
+    (hA23 : L.A 23 = R.A 23) (hA24 : L.A 24 = R.A 24)
+    (hE25_low : ∀ j, j < k - 25 → (L.E 25).getLsbD j = (R.E 25).getLsbD j)
+    (hA18_low : ∀ j, j < k → (L.A 18).getLsbD j = (R.A 18).getLsbD j)
+    (hA19_low : ∀ j, j < k → (L.A 19).getLsbD j = (R.A 19).getLsbD j)
+    (hA20_low : ∀ j, j < k → (L.A 20).getLsbD j = (R.A 20).getLsbD j)
+    (hA17_low : ∀ j, j < k - 25 → (L.A 17).getLsbD j = (R.A 17).getLsbD j) :
+    (∀ j, j < k - 25 → (L.W 25).getLsbD j = (R.W 25).getLsbD j) ∧
+    (∀ j, j < k - 25 → (L.W 25 - R.W 25).getLsbD j = false) := by
+  -- Step 1: ae[24] forces E[24] equal on all j < k
+  have hE24_low : ∀ j, j < k → (L.E 24).getLsbD j = (R.E 24).getLsbD j := by
+    have h24L := trace_ae_add_eq L 24 (by omega)
+    have h24R := trace_ae_add_eq R 24 (by omega)
+    change L.A 24 + L.A 20 = L.E 24 + (sha256_S0 (L.A 23) + bwMaj (L.A 23) (L.A 22) (L.A 21)) at h24L
+    change R.A 24 + R.A 20 = R.E 24 + (sha256_S0 (R.A 23) + bwMaj (R.A 23) (R.A 22) (R.A 21)) at h24R
+    rw [hA24, hA23, hA22, hA21] at h24L
+    have hsum : ∀ j, j < k →
+        (L.E 24 + (sha256_S0 (R.A 23) + bwMaj (R.A 23) (R.A 22) (R.A 21))).getLsbD j =
+        (R.E 24 + (sha256_S0 (R.A 23) + bwMaj (R.A 23) (R.A 22) (R.A 21))).getLsbD j := by
+      intro j hj
+      rw [← h24L, ← h24R]
+      exact add_lowbits_eq k (by omega) _ _ _ _ (fun _ _ => rfl) hA20_low j hj
+    exact cancel_add_right_lowbits k (by omega) _ _ _ _ (fun _ _ => rfl) hsum
+  -- Step 2: ae[23] forces E[23] equal on all j < k
+  have hE23_low : ∀ j, j < k → (L.E 23).getLsbD j = (R.E 23).getLsbD j := by
+    have h23L := trace_ae_add_eq L 23 (by omega)
+    have h23R := trace_ae_add_eq R 23 (by omega)
+    change L.A 23 + L.A 19 = L.E 23 + (sha256_S0 (L.A 22) + bwMaj (L.A 22) (L.A 21) (L.A 20)) at h23L
+    change R.A 23 + R.A 19 = R.E 23 + (sha256_S0 (R.A 22) + bwMaj (R.A 22) (R.A 21) (R.A 20)) at h23R
+    rw [hA23, hA22, hA21] at h23L
+    have hMaj23 : ∀ j, j < k →
+        (bwMaj (R.A 22) (R.A 21) (L.A 20)).getLsbD j =
+        (bwMaj (R.A 22) (R.A 21) (R.A 20)).getLsbD j :=
+      fun j hj => getLsbD_bwMaj_eq _ _ _ _ _ _ j rfl rfl (hA20_low j hj)
+    have hT2_23 := add_lowbits_eq k (by omega) (sha256_S0 (R.A 22)) _ (sha256_S0 (R.A 22)) _ (fun _ _ => rfl) hMaj23
+    have hsum : ∀ j, j < k →
+        (L.E 23 + (sha256_S0 (R.A 22) + bwMaj (R.A 22) (R.A 21) (L.A 20))).getLsbD j =
+        (R.E 23 + (sha256_S0 (R.A 22) + bwMaj (R.A 22) (R.A 21) (R.A 20))).getLsbD j := by
+      intro j hj
+      rw [← h23L, ← h23R]
+      exact add_lowbits_eq k (by omega) _ _ _ _ (fun _ _ => rfl) hA19_low j hj
+    exact cancel_add_right_lowbits k (by omega) _ _ _ _ hT2_23 hsum
+  -- Step 3: ae[22] forces E[22] equal on all j < k
+  have hE22_low : ∀ j, j < k → (L.E 22).getLsbD j = (R.E 22).getLsbD j := by
+    have h22L := trace_ae_add_eq L 22 (by omega)
+    have h22R := trace_ae_add_eq R 22 (by omega)
+    change L.A 22 + L.A 18 = L.E 22 + (sha256_S0 (L.A 21) + bwMaj (L.A 21) (L.A 20) (L.A 19)) at h22L
+    change R.A 22 + R.A 18 = R.E 22 + (sha256_S0 (R.A 21) + bwMaj (R.A 21) (R.A 20) (R.A 19)) at h22R
+    rw [hA22, hA21] at h22L
+    have hMaj22 : ∀ j, j < k →
+        (bwMaj (R.A 21) (L.A 20) (L.A 19)).getLsbD j =
+        (bwMaj (R.A 21) (R.A 20) (R.A 19)).getLsbD j :=
+      fun j hj => getLsbD_bwMaj_eq _ _ _ _ _ _ j rfl (hA20_low j hj) (hA19_low j hj)
+    have hT2_22 := add_lowbits_eq k (by omega) (sha256_S0 (R.A 21)) _ (sha256_S0 (R.A 21)) _ (fun _ _ => rfl) hMaj22
+    have hsum : ∀ j, j < k →
+        (L.E 22 + (sha256_S0 (R.A 21) + bwMaj (R.A 21) (L.A 20) (L.A 19))).getLsbD j =
+        (R.E 22 + (sha256_S0 (R.A 21) + bwMaj (R.A 21) (R.A 20) (R.A 19))).getLsbD j := by
+      intro j hj
+      rw [← h22L, ← h22R]
+      exact add_lowbits_eq k (by omega) _ _ _ _ (fun _ _ => rfl) hA18_low j hj
+    exact cancel_add_right_lowbits k (by omega) _ _ _ _ hT2_22 hsum
+  -- Step 4: ae[21] forces E[21] equal on all j < k - 25
+  have hE21_low : ∀ j, j < k - 25 → (L.E 21).getLsbD j = (R.E 21).getLsbD j := by
+    have h21L := trace_ae_add_eq L 21 (by omega)
+    have h21R := trace_ae_add_eq R 21 (by omega)
+    change L.A 21 + L.A 17 = L.E 21 + (sha256_S0 (L.A 20) + bwMaj (L.A 20) (L.A 19) (L.A 18)) at h21L
+    change R.A 21 + R.A 17 = R.E 21 + (sha256_S0 (R.A 20) + bwMaj (R.A 20) (R.A 19) (R.A 18)) at h21R
+    rw [hA21] at h21L
+    have hS0_20 : ∀ j, j < k - 25 →
+        (sha256_S0 (L.A 20)).getLsbD j = (sha256_S0 (R.A 20)).getLsbD j := by
+      intro j hj
+      rw [getLsbD_sha256_S0 (L.A 20) j (by omega), getLsbD_sha256_S0 (R.A 20) j (by omega),
+          hA20_low ((j + 2) % 32) (by omega),
+          hA20_low ((j + 13) % 32) (by omega),
+          hA20_low ((j + 22) % 32) (by omega)]
+    have hMaj21 : ∀ j, j < k - 25 →
+        (bwMaj (L.A 20) (L.A 19) (L.A 18)).getLsbD j =
+        (bwMaj (R.A 20) (R.A 19) (R.A 18)).getLsbD j :=
+      fun j hj => getLsbD_bwMaj_eq _ _ _ _ _ _ j
+        (hA20_low j (by omega)) (hA19_low j (by omega)) (hA18_low j (by omega))
+    have hT2_21 := add_lowbits_eq (k - 25) (by omega) _ _ _ _ hS0_20 hMaj21
+    have hsum : ∀ j, j < k - 25 →
+        (L.E 21 + (sha256_S0 (L.A 20) + bwMaj (L.A 20) (L.A 19) (L.A 18))).getLsbD j =
+        (R.E 21 + (sha256_S0 (R.A 20) + bwMaj (R.A 20) (R.A 19) (R.A 18))).getLsbD j := by
+      intro j hj
+      rw [← h21L, ← h21R]
+      exact add_lowbits_eq (k - 25) (by omega) _ _ _ _ (fun _ _ => rfl) hA17_low j hj
+    exact cancel_add_right_lowbits (k - 25) (by omega) _ _ _ _ hT2_21 hsum
+  -- Step 5: Σ₁(E[24]) and Ch(E[24], E[23], E[22]) agree on all j < k - 25
+  have hS1_24 : ∀ j, j < k - 25 →
+      (sha256_S1 (L.E 24)).getLsbD j = (sha256_S1 (R.E 24)).getLsbD j := by
+    intro j hj
+    rw [getLsbD_sha256_S1 (L.E 24) j (by omega), getLsbD_sha256_S1 (R.E 24) j (by omega),
+        hE24_low ((j + 6) % 32) (by omega),
+        hE24_low ((j + 11) % 32) (by omega),
+        hE24_low ((j + 25) % 32) (by omega)]
+  have hCh25 : ∀ j, j < k - 25 →
+      (bwCh (L.E 24) (L.E 23) (L.E 22)).getLsbD j =
+      (bwCh (R.E 24) (R.E 23) (R.E 22)).getLsbD j :=
+    fun j hj => getLsbD_bwCh_eq _ _ _ _ _ _ j
+      (hE24_low j (by omega)) (hE23_low j (by omega)) (hE22_low j (by omega))
+  -- Step 6: Round 25 (hE 25) cancels A[21], E[21], Σ₁(E[24]), Ch, K[25], leaving W[25] equal on j < k - 25
+  have hT1_25 : ∀ j, j < k - 25 →
+      (L.E 21 + sha256_S1 (L.E 24) + bwCh (L.E 24) (L.E 23) (L.E 22) + L.K 25 + L.W 25).getLsbD j =
+      (R.E 21 + sha256_S1 (R.E 24) + bwCh (R.E 24) (R.E 23) (R.E 22) + R.K 25 + R.W 25).getLsbD j := by
+    have h25L := L.hE 25 (by omega)
+    have h25R := R.hE 25 (by omega)
+    change L.E 25 = L.A 21 + (L.E 21 + sha256_S1 (L.E 24) + bwCh (L.E 24) (L.E 23) (L.E 22) + L.K 25 + L.W 25) at h25L
+    change R.E 25 = R.A 21 + (R.E 21 + sha256_S1 (R.E 24) + bwCh (R.E 24) (R.E 23) (R.E 22) + R.K 25 + R.W 25) at h25R
+    rw [hA21] at h25L
+    apply cancel_add_left_lowbits (k - 25) (by omega) (R.A 21) _ (R.A 21) _ (fun _ _ => rfl)
+    intro j hj
+    rw [← h25L, ← h25R]
+    exact hE25_low j hj
+  have hPref25 : ∀ j, j < k - 25 →
+      (L.E 21 + sha256_S1 (L.E 24) + bwCh (L.E 24) (L.E 23) (L.E 22) + L.K 25).getLsbD j =
+      (R.E 21 + sha256_S1 (R.E 24) + bwCh (R.E 24) (R.E 23) (R.E 22) + R.K 25).getLsbD j := by
+    have h1 := add_lowbits_eq (k - 25) (by omega) _ _ _ _ hE21_low hS1_24
+    have h2 := add_lowbits_eq (k - 25) (by omega) _ _ _ _ h1 hCh25
+    exact add_lowbits_eq (k - 25) (by omega) _ _ _ _ h2 (fun j _ => by rw [hK25])
+  have hW25_low : ∀ j, j < k - 25 → (L.W 25).getLsbD j = (R.W 25).getLsbD j :=
+    cancel_add_left_lowbits (k - 25) (by omega) _ (L.W 25) _ (R.W 25) hPref25 hT1_25
+  exact ⟨hW25_low, sub_lowbits_zero_of_eq (k - 25) (by omega) (L.W 25) (R.W 25) hW25_low⟩
+
+/-- **Corollary 6b (Refutation of `r40_003_k29_f40` Under `exactR1(29)`):**
+    Because `r40_003_k29_f40` has `ΔW[25] = 0x1c1aec65#32` (whose bit `0` is `1`, so
+    `ΔW[25] ≢ 0 (mod 16)`), NO `exactR1(29)`-compatible Round-25 tail closure exists for it
+    — explaining why `r40_003_k29_f40` requires open `ΔE[21]` (single-stage `build_r40_003_full40r.py`). -/
+theorem exact_r1_k29_refutes_f40
+    (L R : Sha2Trace 32 sha256_S0 sha256_S1 bwCh bwMaj)
+    (hK25 : L.K 25 = R.K 25)
+    (hA21 : L.A 21 = R.A 21) (hA22 : L.A 22 = R.A 22)
+    (hA23 : L.A 23 = R.A 23) (hA24 : L.A 24 = R.A 24)
+    (hE25_low : ∀ j, j < 4 → (L.E 25).getLsbD j = (R.E 25).getLsbD j)
+    (hA18_low : ∀ j, j < 29 → (L.A 18).getLsbD j = (R.A 18).getLsbD j)
+    (hA19_low : ∀ j, j < 29 → (L.A 19).getLsbD j = (R.A 19).getLsbD j)
+    (hA20_low : ∀ j, j < 29 → (L.A 20).getLsbD j = (R.A 20).getLsbD j)
+    (hA17_low : ∀ j, j < 4 → (L.A 17).getLsbD j = (R.A 17).getLsbD j) :
+    L.W 25 - R.W 25 ≠ 0x1c1aec65#32 := by
+  intro hdw
+  have hbit0 := (exact_r1_round25_dw25_lowbits_zero 29 (by omega) (by omega) L R
+    hK25 hA21 hA22 hA23 hA24 hE25_low hA18_low hA19_low hA20_low hA17_low).2 0 (by omega)
+  rw [hdw] at hbit0
+  cases hbit0
+
+#print axioms exact_r1_round25_dw25_lowbits_zero
+#print axioms exact_r1_k29_refutes_f40
+
+-- ============================================================================
+-- Section 7: Exact 192-Bit 6-Word Gauge Bijection for the 10-Word `S10` Family
+--            (`S10 = {9, 10, 12, 14, 17, 19, 25, 26, 27, 28}`, `qf = 9`, `qt = 11`)
+-- ============================================================================
+
+/-- Exact 10-word `S10` Quotient Schedule Core (`S10 = {9, 10, 12, 14, 17, 19, 25, 26, 27, 28}`)
+    satisfying the 15 modular-difference expansion equations (`h16..h35`). -/
+structure S10_Core (w : Nat) (s0 s1 : BitVec w → BitVec w) where
+  wL : Nat → BitVec w
+  wR : Nat → BitVec w
+  h16 : (wL 9 - wR 9) + (s1 (wL 14) - s1 (wR 14)) = 0#w
+  h17 : (wL 17 - wR 17) - (wL 10 - wR 10) = 0#w
+  h19 : (wL 19 - wR 19) - (s1 (wL 17) - s1 (wR 17)) - (wL 12 - wR 12) = 0#w
+  h21 : (s1 (wL 19) - s1 (wR 19)) + (wL 14 - wR 14) = 0#w
+  h24 : (wL 17 - wR 17) + (s0 (wL 9) - s0 (wR 9)) = 0#w
+  h25 : (wL 25 - wR 25) = (s0 (wL 10) - s0 (wR 10)) + (wL 9 - wR 9)
+  h26 : (wL 26 - wR 26) = (wL 19 - wR 19) + (wL 10 - wR 10)
+  h27 : (wL 27 - wR 27) = (s1 (wL 25) - s1 (wR 25)) + (s0 (wL 12) - s0 (wR 12))
+  h28 : (wL 28 - wR 28) = (s1 (wL 26) - s1 (wR 26)) + (wL 12 - wR 12)
+  h29 : (s1 (wL 27) - s1 (wR 27)) + (s0 (wL 14) - s0 (wR 14)) = 0#w
+  h30 : (s1 (wL 28) - s1 (wR 28)) + (wL 14 - wR 14) = 0#w
+  h32 : (wL 25 - wR 25) + (s0 (wL 17) - s0 (wR 17)) = 0#w
+  h33 : (wL 26 - wR 26) + (wL 17 - wR 17) = 0#w
+  h34 : (wL 27 - wR 27) + (s0 (wL 19) - s0 (wR 19)) = 0#w
+  h35 : (wL 28 - wR 28) + (wL 19 - wR 19) = 0#w
+
+/-- Bundled 30 common words produced by the bijective `S10` 192-bit 6-word gauge lift. -/
+structure S10CommonLift where
+  w0  : BitVec 32
+  w1  : BitVec 32
+  w2  : BitVec 32
+  w3  : BitVec 32
+  w4  : BitVec 32
+  w5  : BitVec 32
+  w6  : BitVec 32
+  w7  : BitVec 32
+  w8  : BitVec 32
+  w11 : BitVec 32
+  w13 : BitVec 32
+  w15 : BitVec 32
+  w16 : BitVec 32
+  w18 : BitVec 32
+  w20 : BitVec 32
+  w21 : BitVec 32
+  w22 : BitVec 32
+  w23 : BitVec 32
+  w24 : BitVec 32
+  w29 : BitVec 32
+  w30 : BitVec 32
+  w31 : BitVec 32
+  w32 : BitVec 32
+  w33 : BitVec 32
+  w34 : BitVec 32
+  w35 : BitVec 32
+  w36 : BitVec 32
+  w37 : BitVec 32
+  w38 : BitVec 32
+  w39 : BitVec 32
+
+/-- Construct all 30 common words of a 40-round `S10` schedule from core `C` and arbitrary
+    192-bit 6-word gauge `(g11, g13, g15, g16, g18, g22)`. -/
+def buildS10Common (C : S10_Core 32 sha256_s0 sha256_s1)
+    (g11 g13 g15 g16 g18 g22 : BitVec 32) : S10CommonLift :=
+  let w23 := sha256_s1_inv (C.wL 25 - g18 - sha256_s0 (C.wL 10) - C.wL 9)
+  let w24 := sha256_s1_inv (C.wL 26 - C.wL 19 - sha256_s0 g11 - C.wL 10)
+  let w20 := C.wL 27 - sha256_s1 (C.wL 25) - sha256_s0 (C.wL 12) - g11
+  let w21 := C.wL 28 - sha256_s1 (C.wL 26) - sha256_s0 g13 - C.wL 12
+  let w8  := wBack sha256_s0 sha256_s1 w24 (C.wL 9) (C.wL 17) g22
+  let w7  := wBack sha256_s0 sha256_s1 w23 w8 g16 w21
+  let w6  := wBack sha256_s0 sha256_s1 g22 w7 g15 w20
+  let w5  := wBack sha256_s0 sha256_s1 w21 w6 (C.wL 14) (C.wL 19)
+  let w4  := wBack sha256_s0 sha256_s1 w20 w5 g13 g18
+  let w3  := wBack sha256_s0 sha256_s1 (C.wL 19) w4 (C.wL 12) (C.wL 17)
+  let w2  := wBack sha256_s0 sha256_s1 g18 w3 g11 g16
+  let w1  := wBack sha256_s0 sha256_s1 (C.wL 17) w2 (C.wL 10) g15
+  let w0  := wBack sha256_s0 sha256_s1 g16 w1 (C.wL 9) (C.wL 14)
+  let w29 := wStep sha256_s0 sha256_s1 g13 (C.wL 14) g22 (C.wL 27)
+  let w30 := wStep sha256_s0 sha256_s1 (C.wL 14) g15 w23 (C.wL 28)
+  let w31 := wStep sha256_s0 sha256_s1 g15 g16 w24 w29
+  let w32 := wStep sha256_s0 sha256_s1 g16 (C.wL 17) (C.wL 25) w30
+  let w33 := wStep sha256_s0 sha256_s1 (C.wL 17) g18 (C.wL 26) w31
+  let w34 := wStep sha256_s0 sha256_s1 g18 (C.wL 19) (C.wL 27) w32
+  let w35 := wStep sha256_s0 sha256_s1 (C.wL 19) w20 (C.wL 28) w33
+  let w36 := wStep sha256_s0 sha256_s1 w20 w21 w29 w34
+  let w37 := wStep sha256_s0 sha256_s1 w21 g22 w30 w35
+  let w38 := wStep sha256_s0 sha256_s1 g22 w23 w31 w36
+  let w39 := wStep sha256_s0 sha256_s1 w23 w24 w32 w37
+  { w0, w1, w2, w3, w4, w5, w6, w7, w8,
+    w11 := g11, w13 := g13, w15 := g15, w16 := g16, w18 := g18,
+    w20, w21, w22 := g22, w23, w24,
+    w29, w30, w31, w32, w33, w34, w35, w36, w37, w38, w39 }
+
+/-- Index into the lifted 40-word `S10` schedule for either lane (`core = C.wL` or `C.wR`). -/
+def liftS10At (S : S10CommonLift) (core : Nat → BitVec 32) : Nat → BitVec 32
+  | 0 => S.w0 | 1 => S.w1 | 2 => S.w2 | 3 => S.w3 | 4 => S.w4
+  | 5 => S.w5 | 6 => S.w6 | 7 => S.w7 | 8 => S.w8
+  | 9 => core 9 | 10 => core 10 | 11 => S.w11 | 12 => core 12
+  | 13 => S.w13 | 14 => core 14 | 15 => S.w15 | 16 => S.w16
+  | 17 => core 17 | 18 => S.w18 | 19 => core 19
+  | 20 => S.w20 | 21 => S.w21 | 22 => S.w22 | 23 => S.w23 | 24 => S.w24
+  | 25 => core 25 | 26 => core 26 | 27 => core 27 | 28 => core 28
+  | 29 => S.w29 | 30 => S.w30 | 31 => S.w31 | 32 => S.w32 | 33 => S.w33
+  | 34 => S.w34 | 35 => S.w35 | 36 => S.w36 | 37 => S.w37 | 38 => S.w38 | 39 => S.w39
+  | _ => 0#32
+
+private theorem eq_sub2_of_diff_eq {w : Nat} {aL aR bL bR cL cR : BitVec w}
+    (h : aL - aR = (bL - bR) + (cL - cR)) : aL - bL - cL = aR - bR - cR := by
+  apply bv_eq_of_sub_eq_zero
+  simp only [bv_sub_eq, bv_neg_add, BitVec.neg_neg] at h ⊢
+  have h1 : aL + -bL + -cL + (-aR + bR + cR) =
+      (aL + -aR) + -((bL + -bR) + (cL + -cR)) := by
+    simp only [bv_neg_add, BitVec.neg_neg]; ac_rfl
+  rw [h1, h, bv_add_neg_self]
+
+/-- **Theorem 7a (Exact 40-Round `S10` 192-Bit 6-Word Gauge Lift Theorem):**
+    Given ANY `S10` 10-word core `C` (`{9, 10, 12, 14, 17, 19, 25, 26, 27, 28}`) and **ANY**
+    192-bit 6-word free gauge `(g11, g13, g15, g16, g18, g22) : (BitVec 32)⁶`, let
+    `S := buildS10Common C g11 g13 g15 g16 g18 g22`, `fL := liftS10At S C.wL`, `fR := liftS10At S C.wR`.
+    Then:
+      1. BOTH lanes satisfy the FULL 40-round FIPS-180-4 SHA-256 message expansion (`IsSha256Expand40`),
+      2. ALL 10 active words `W[9, 10, 12, 14, 17, 19, 25, 26, 27, 28]` equal `C.wL / C.wR` identically,
+      3. ALL 30 inactive words match identically (`fL t = fR t`, including quiet front `0..8` and quiet tail `29..39`),
+      4. The 192-bit gauge `(fL 11, fL 13, fL 15, fL 16, fL 18, fL 22) = (g11, g13, g15, g16, g18, g22)` is completely free! -/
+theorem s10_quotient_gauge_lift_40r
+    (C : S10_Core 32 sha256_s0 sha256_s1)
+    (g11 g13 g15 g16 g18 g22 : BitVec 32) :
+    let S := buildS10Common C g11 g13 g15 g16 g18 g22
+    let fL := liftS10At S C.wL
+    let fR := liftS10At S C.wR
+    IsSha256Expand40 fL ∧
+    IsSha256Expand40 fR ∧
+    (fL 11 = g11 ∧ fL 13 = g13 ∧ fL 15 = g15 ∧ fL 16 = g16 ∧ fL 18 = g18 ∧ fL 22 = g22) ∧
+    (∀ t, t < 40 →
+      t ≠ 9 → t ≠ 10 → t ≠ 12 → t ≠ 14 → t ≠ 17 →
+      t ≠ 19 → t ≠ 25 → t ≠ 26 → t ≠ 27 → t ≠ 28 →
+      fL t = fR t) := by
+  intro S fL fR
+  have hS11 : S.w11 = g11 := rfl
+  have hS13 : S.w13 = g13 := rfl
+  have hS15 : S.w15 = g15 := rfl
+  have hS16 : S.w16 = g16 := rfl
+  have hS18 : S.w18 = g18 := rfl
+  have hS22 : S.w22 = g22 := rfl
+  have hS23 : S.w23 = sha256_s1_inv (C.wL 25 - S.w18 - sha256_s0 (C.wL 10) - C.wL 9) := rfl
+  have hS24 : S.w24 = sha256_s1_inv (C.wL 26 - C.wL 19 - sha256_s0 S.w11 - C.wL 10) := rfl
+  have hS20 : S.w20 = C.wL 27 - sha256_s1 (C.wL 25) - sha256_s0 (C.wL 12) - S.w11 := rfl
+  have hS21 : S.w21 = C.wL 28 - sha256_s1 (C.wL 26) - sha256_s0 S.w13 - C.wL 12 := rfl
+  have hS8  : S.w8  = wBack sha256_s0 sha256_s1 S.w24 (C.wL 9) (C.wL 17) S.w22 := rfl
+  have hS7  : S.w7  = wBack sha256_s0 sha256_s1 S.w23 S.w8 S.w16 S.w21 := rfl
+  have hS6  : S.w6  = wBack sha256_s0 sha256_s1 S.w22 S.w7 S.w15 S.w20 := rfl
+  have hS5  : S.w5  = wBack sha256_s0 sha256_s1 S.w21 S.w6 (C.wL 14) (C.wL 19) := rfl
+  have hS4  : S.w4  = wBack sha256_s0 sha256_s1 S.w20 S.w5 S.w13 S.w18 := rfl
+  have hS3  : S.w3  = wBack sha256_s0 sha256_s1 (C.wL 19) S.w4 (C.wL 12) (C.wL 17) := rfl
+  have hS2  : S.w2  = wBack sha256_s0 sha256_s1 S.w18 S.w3 S.w11 S.w16 := rfl
+  have hS1  : S.w1  = wBack sha256_s0 sha256_s1 (C.wL 17) S.w2 (C.wL 10) S.w15 := rfl
+  have hS0  : S.w0  = wBack sha256_s0 sha256_s1 S.w16 S.w1 (C.wL 9) (C.wL 14) := rfl
+  have hS29 : S.w29 = wStep sha256_s0 sha256_s1 S.w13 (C.wL 14) S.w22 (C.wL 27) := rfl
+  have hS30 : S.w30 = wStep sha256_s0 sha256_s1 (C.wL 14) S.w15 S.w23 (C.wL 28) := rfl
+  have hS31 : S.w31 = wStep sha256_s0 sha256_s1 S.w15 S.w16 S.w24 S.w29 := rfl
+  have hS32 : S.w32 = wStep sha256_s0 sha256_s1 S.w16 (C.wL 17) (C.wL 25) S.w30 := rfl
+  have hS33 : S.w33 = wStep sha256_s0 sha256_s1 (C.wL 17) S.w18 (C.wL 26) S.w31 := rfl
+  have hS34 : S.w34 = wStep sha256_s0 sha256_s1 S.w18 (C.wL 19) (C.wL 27) S.w32 := rfl
+  have hS35 : S.w35 = wStep sha256_s0 sha256_s1 (C.wL 19) S.w20 (C.wL 28) S.w33 := rfl
+  have hS36 : S.w36 = wStep sha256_s0 sha256_s1 S.w20 S.w21 S.w29 S.w34 := rfl
+  have hS37 : S.w37 = wStep sha256_s0 sha256_s1 S.w21 S.w22 S.w30 S.w35 := rfl
+  have hS38 : S.w38 = wStep sha256_s0 sha256_s1 S.w22 S.w23 S.w31 S.w36 := rfl
+  have hS39 : S.w39 = wStep sha256_s0 sha256_s1 S.w23 S.w24 S.w32 S.w37 := rfl
+  -- Lane-difference sum equalities from C.h16..h35:
+  have eq16_s : sha256_s1 (C.wL 14) + C.wL 9 = sha256_s1 (C.wR 14) + C.wR 9 := by
+    have h := C.h16; rw [BitVec.add_comm] at h; exact eq_add_of_diff_sum_zero h
+  have eq17_s : C.wL 17 - C.wL 10 = C.wR 17 - C.wR 10 :=
+    eq_sub_of_diff_eq (bv_eq_of_sub_eq_zero C.h17)
+  have eq19_s : C.wL 19 - sha256_s1 (C.wL 17) - C.wL 12 =
+      C.wR 19 - sha256_s1 (C.wR 17) - C.wR 12 := by
+    apply bv_eq_of_sub_eq_zero
+    have h := C.h19
+    simp only [bv_sub_eq, bv_neg_add, BitVec.neg_neg] at h ⊢
+    have h1 : C.wL 19 + -sha256_s1 (C.wL 17) + -C.wL 12 +
+        (-C.wR 19 + sha256_s1 (C.wR 17) + C.wR 12) =
+        C.wL 19 + -C.wR 19 + (-sha256_s1 (C.wL 17) + sha256_s1 (C.wR 17)) +
+        (-C.wL 12 + C.wR 12) := by ac_rfl
+    rw [h1, h]
+  have eq21_s : sha256_s1 (C.wL 19) + C.wL 14 = sha256_s1 (C.wR 19) + C.wR 14 :=
+    eq_add_of_diff_sum_zero C.h21
+  have eq24_s : C.wL 17 + sha256_s0 (C.wL 9) = C.wR 17 + sha256_s0 (C.wR 9) :=
+    eq_add_of_diff_sum_zero C.h24
+  have eq25_s : C.wL 25 - sha256_s0 (C.wL 10) - C.wL 9 =
+      C.wR 25 - sha256_s0 (C.wR 10) - C.wR 9 := eq_sub2_of_diff_eq C.h25
+  have eq26_s : C.wL 26 - C.wL 19 - C.wL 10 =
+      C.wR 26 - C.wR 19 - C.wR 10 := eq_sub2_of_diff_eq C.h26
+  have eq27_s : C.wL 27 - sha256_s1 (C.wL 25) - sha256_s0 (C.wL 12) =
+      C.wR 27 - sha256_s1 (C.wR 25) - sha256_s0 (C.wR 12) := eq_sub2_of_diff_eq C.h27
+  have eq28_s : C.wL 28 - sha256_s1 (C.wL 26) - C.wL 12 =
+      C.wR 28 - sha256_s1 (C.wR 26) - C.wR 12 := eq_sub2_of_diff_eq C.h28
+  have eq29_s : sha256_s1 (C.wL 27) + sha256_s0 (C.wL 14) =
+      sha256_s1 (C.wR 27) + sha256_s0 (C.wR 14) := eq_add_of_diff_sum_zero C.h29
+  have eq30_s : sha256_s1 (C.wL 28) + C.wL 14 = sha256_s1 (C.wR 28) + C.wR 14 :=
+    eq_add_of_diff_sum_zero C.h30
+  have eq32_s : C.wL 25 + sha256_s0 (C.wL 17) = C.wR 25 + sha256_s0 (C.wR 17) :=
+    eq_add_of_diff_sum_zero C.h32
+  have eq33_s : C.wL 26 + C.wL 17 = C.wR 26 + C.wR 17 :=
+    eq_add_of_diff_sum_zero C.h33
+  have eq34_s : C.wL 27 + sha256_s0 (C.wL 19) = C.wR 27 + sha256_s0 (C.wR 19) :=
+    eq_add_of_diff_sum_zero C.h34
+  have eq35_s : C.wL 28 + C.wL 19 = C.wR 28 + C.wR 19 :=
+    eq_add_of_diff_sum_zero C.h35
+  refine ⟨?_, ?_, ⟨hS11, hS13, hS15, hS16, hS18, hS22⟩, ?_⟩
+  · -- Lane L: full 40-round expansion for t = 16..39
+    intro t ht1 ht2
+    match t with
+    | 16 => change S.w16 = wStep sha256_s0 sha256_s1 S.w0 S.w1 (C.wL 9) (C.wL 14); rw [hS0, wStep_wBack_right]
+    | 17 => change C.wL 17 = wStep sha256_s0 sha256_s1 S.w1 S.w2 (C.wL 10) S.w15; rw [hS1, wStep_wBack_right]
+    | 18 => change S.w18 = wStep sha256_s0 sha256_s1 S.w2 S.w3 S.w11 S.w16; rw [hS2, wStep_wBack_right]
+    | 19 => change C.wL 19 = wStep sha256_s0 sha256_s1 S.w3 S.w4 (C.wL 12) (C.wL 17); rw [hS3, wStep_wBack_right]
+    | 20 => change S.w20 = wStep sha256_s0 sha256_s1 S.w4 S.w5 S.w13 S.w18; rw [hS4, wStep_wBack_right]
+    | 21 => change S.w21 = wStep sha256_s0 sha256_s1 S.w5 S.w6 (C.wL 14) (C.wL 19); rw [hS5, wStep_wBack_right]
+    | 22 => change S.w22 = wStep sha256_s0 sha256_s1 S.w6 S.w7 S.w15 S.w20; rw [hS6, wStep_wBack_right]
+    | 23 => change S.w23 = wStep sha256_s0 sha256_s1 S.w7 S.w8 S.w16 S.w21; rw [hS7, wStep_wBack_right]
+    | 24 => change S.w24 = wStep sha256_s0 sha256_s1 S.w8 (C.wL 9) (C.wL 17) S.w22; rw [hS8, wStep_wBack_right]
+    | 25 =>
+      change C.wL 25 = wStep sha256_s0 sha256_s1 (C.wL 9) (C.wL 10) S.w18 S.w23
+      dsimp only [wStep]
+      rw [hS23, sha256_s1_inv_right]
+      simp only [bv_sub_eq]
+      have h1 : C.wL 25 + -S.w18 + -sha256_s0 (C.wL 10) + -C.wL 9 +
+          S.w18 + sha256_s0 (C.wL 10) + C.wL 9 =
+          C.wL 25 + (S.w18 + -S.w18) + (sha256_s0 (C.wL 10) + -sha256_s0 (C.wL 10)) +
+          (C.wL 9 + -C.wL 9) := by ac_rfl
+      rw [h1, bv_add_neg_self, bv_add_neg_self, bv_add_neg_self,
+          BitVec.add_zero, BitVec.add_zero, BitVec.add_zero]
+    | 26 =>
+      change C.wL 26 = wStep sha256_s0 sha256_s1 (C.wL 10) S.w11 (C.wL 19) S.w24
+      dsimp only [wStep]
+      rw [hS24, sha256_s1_inv_right]
+      simp only [bv_sub_eq]
+      have h1 : C.wL 26 + -C.wL 19 + -sha256_s0 S.w11 + -C.wL 10 +
+          C.wL 19 + sha256_s0 S.w11 + C.wL 10 =
+          C.wL 26 + (C.wL 19 + -C.wL 19) + (sha256_s0 S.w11 + -sha256_s0 S.w11) +
+          (C.wL 10 + -C.wL 10) := by ac_rfl
+      rw [h1, bv_add_neg_self, bv_add_neg_self, bv_add_neg_self,
+          BitVec.add_zero, BitVec.add_zero, BitVec.add_zero]
+    | 27 =>
+      change C.wL 27 = wStep sha256_s0 sha256_s1 S.w11 (C.wL 12) S.w20 (C.wL 25)
+      dsimp only [wStep]
+      rw [hS20]
+      simp only [bv_sub_eq]
+      have h1 : sha256_s1 (C.wL 25) + (C.wL 27 + -sha256_s1 (C.wL 25) + -sha256_s0 (C.wL 12) + -S.w11) +
+          sha256_s0 (C.wL 12) + S.w11 =
+          C.wL 27 + (sha256_s1 (C.wL 25) + -sha256_s1 (C.wL 25)) +
+          (sha256_s0 (C.wL 12) + -sha256_s0 (C.wL 12)) + (S.w11 + -S.w11) := by ac_rfl
+      rw [h1, bv_add_neg_self, bv_add_neg_self, bv_add_neg_self,
+          BitVec.add_zero, BitVec.add_zero, BitVec.add_zero]
+    | 28 =>
+      change C.wL 28 = wStep sha256_s0 sha256_s1 (C.wL 12) S.w13 S.w21 (C.wL 26)
+      dsimp only [wStep]
+      rw [hS21]
+      simp only [bv_sub_eq]
+      have h1 : sha256_s1 (C.wL 26) + (C.wL 28 + -sha256_s1 (C.wL 26) + -sha256_s0 S.w13 + -C.wL 12) +
+          sha256_s0 S.w13 + C.wL 12 =
+          C.wL 28 + (sha256_s1 (C.wL 26) + -sha256_s1 (C.wL 26)) +
+          (sha256_s0 S.w13 + -sha256_s0 S.w13) + (C.wL 12 + -C.wL 12) := by ac_rfl
+      rw [h1, bv_add_neg_self, bv_add_neg_self, bv_add_neg_self,
+          BitVec.add_zero, BitVec.add_zero, BitVec.add_zero]
+    | 29 => exact hS29
+    | 30 => exact hS30
+    | 31 => exact hS31
+    | 32 => exact hS32
+    | 33 => exact hS33
+    | 34 => exact hS34
+    | 35 => exact hS35
+    | 36 => exact hS36
+    | 37 => exact hS37
+    | 38 => exact hS38
+    | 39 => exact hS39
+    | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 => omega
+    | n + 40 => omega
+  · -- Lane R: full 40-round expansion for t = 16..39
+    intro t ht1 ht2
+    match t with
+    | 16 =>
+      change S.w16 = wStep sha256_s0 sha256_s1 S.w0 S.w1 (C.wR 9) (C.wR 14)
+      dsimp only [wStep]
+      rw [← eq16_s, hS0]
+      exact (wStep_wBack_right sha256_s0 sha256_s1 S.w16 S.w1 (C.wL 9) (C.wL 14)).symm
+    | 17 =>
+      change C.wR 17 = wStep sha256_s0 sha256_s1 S.w1 S.w2 (C.wR 10) S.w15
+      dsimp only [wStep]
+      rw [hS1]; dsimp only [wBack]
+      have h2 : C.wR 17 = (C.wL 17 - C.wL 10) + C.wR 10 := by rw [eq17_s, bv_sub_add_cancel]
+      rw [h2]; simp only [bv_sub_eq]
+      have h3 : sha256_s1 S.w15 + C.wR 10 + sha256_s0 S.w2 +
+          (C.wL 17 + -sha256_s1 S.w15 + -C.wL 10 + -sha256_s0 S.w2) =
+          C.wL 17 + -C.wL 10 + C.wR 10 +
+          (sha256_s1 S.w15 + -sha256_s1 S.w15) +
+          (sha256_s0 S.w2 + -sha256_s0 S.w2) := by ac_rfl
+      rw [h3, bv_add_neg_self, bv_add_neg_self, BitVec.add_zero, BitVec.add_zero]
+    | 18 => change S.w18 = wStep sha256_s0 sha256_s1 S.w2 S.w3 S.w11 S.w16; rw [hS2, wStep_wBack_right]
+    | 19 =>
+      change C.wR 19 = wStep sha256_s0 sha256_s1 S.w3 S.w4 (C.wR 12) (C.wR 17)
+      dsimp only [wStep]
+      rw [hS3]; dsimp only [wBack]
+      have h2 : C.wR 19 = (C.wL 19 - sha256_s1 (C.wL 17) - C.wL 12) + C.wR 12 + sha256_s1 (C.wR 17) := by
+        rw [eq19_s, bv_sub_add_cancel, bv_sub_add_cancel]
+      rw [h2]; simp only [bv_sub_eq]
+      have h3 : sha256_s1 (C.wR 17) + C.wR 12 + sha256_s0 S.w4 +
+          (C.wL 19 + -sha256_s1 (C.wL 17) + -C.wL 12 + -sha256_s0 S.w4) =
+          C.wL 19 + -sha256_s1 (C.wL 17) + -C.wL 12 + C.wR 12 + sha256_s1 (C.wR 17) +
+          (sha256_s0 S.w4 + -sha256_s0 S.w4) := by ac_rfl
+      rw [h3, bv_add_neg_self, BitVec.add_zero]
+    | 20 => change S.w20 = wStep sha256_s0 sha256_s1 S.w4 S.w5 S.w13 S.w18; rw [hS4, wStep_wBack_right]
+    | 21 =>
+      change S.w21 = wStep sha256_s0 sha256_s1 S.w5 S.w6 (C.wR 14) (C.wR 19)
+      dsimp only [wStep]
+      rw [← eq21_s, hS5]
+      exact (wStep_wBack_right sha256_s0 sha256_s1 S.w21 S.w6 (C.wL 14) (C.wL 19)).symm
+    | 22 => change S.w22 = wStep sha256_s0 sha256_s1 S.w6 S.w7 S.w15 S.w20; rw [hS6, wStep_wBack_right]
+    | 23 => change S.w23 = wStep sha256_s0 sha256_s1 S.w7 S.w8 S.w16 S.w21; rw [hS7, wStep_wBack_right]
+    | 24 =>
+      change S.w24 = wStep sha256_s0 sha256_s1 S.w8 (C.wR 9) (C.wR 17) S.w22
+      dsimp only [wStep]
+      have hgrp : sha256_s1 S.w22 + C.wR 17 + sha256_s0 (C.wR 9) + S.w8 =
+          sha256_s1 S.w22 + (C.wR 17 + sha256_s0 (C.wR 9)) + S.w8 := by ac_rfl
+      rw [hgrp, ← eq24_s]
+      have hgrpL : sha256_s1 S.w22 + (C.wL 17 + sha256_s0 (C.wL 9)) + S.w8 =
+          wStep sha256_s0 sha256_s1 S.w8 (C.wL 9) (C.wL 17) S.w22 := by dsimp only [wStep]; ac_rfl
+      rw [hgrpL, hS8, wStep_wBack_right]
+    | 25 =>
+      change C.wR 25 = wStep sha256_s0 sha256_s1 (C.wR 9) (C.wR 10) S.w18 S.w23
+      dsimp only [wStep]
+      rw [hS23, sha256_s1_inv_right]
+      have hre : C.wL 25 - S.w18 - sha256_s0 (C.wL 10) - C.wL 9 =
+          (C.wL 25 - sha256_s0 (C.wL 10) - C.wL 9) - S.w18 := by simp only [bv_sub_eq]; ac_rfl
+      rw [hre, eq25_s]
+      simp only [bv_sub_eq]
+      have h1 : C.wR 25 + -sha256_s0 (C.wR 10) + -C.wR 9 + -S.w18 +
+          S.w18 + sha256_s0 (C.wR 10) + C.wR 9 =
+          C.wR 25 + (S.w18 + -S.w18) + (sha256_s0 (C.wR 10) + -sha256_s0 (C.wR 10)) +
+          (C.wR 9 + -C.wR 9) := by ac_rfl
+      rw [h1, bv_add_neg_self, bv_add_neg_self, bv_add_neg_self,
+          BitVec.add_zero, BitVec.add_zero, BitVec.add_zero]
+    | 26 =>
+      change C.wR 26 = wStep sha256_s0 sha256_s1 (C.wR 10) S.w11 (C.wR 19) S.w24
+      dsimp only [wStep]
+      rw [hS24, sha256_s1_inv_right]
+      have hre : C.wL 26 - C.wL 19 - sha256_s0 S.w11 - C.wL 10 =
+          (C.wL 26 - C.wL 19 - C.wL 10) - sha256_s0 S.w11 := by simp only [bv_sub_eq]; ac_rfl
+      rw [hre, eq26_s]
+      simp only [bv_sub_eq]
+      have h1 : C.wR 26 + -C.wR 19 + -C.wR 10 + -sha256_s0 S.w11 +
+          C.wR 19 + sha256_s0 S.w11 + C.wR 10 =
+          C.wR 26 + (C.wR 19 + -C.wR 19) + (sha256_s0 S.w11 + -sha256_s0 S.w11) +
+          (C.wR 10 + -C.wR 10) := by ac_rfl
+      rw [h1, bv_add_neg_self, bv_add_neg_self, bv_add_neg_self,
+          BitVec.add_zero, BitVec.add_zero, BitVec.add_zero]
+    | 27 =>
+      change C.wR 27 = wStep sha256_s0 sha256_s1 S.w11 (C.wR 12) S.w20 (C.wR 25)
+      dsimp only [wStep]
+      rw [hS20, eq27_s]
+      simp only [bv_sub_eq]
+      have h1 : sha256_s1 (C.wR 25) + (C.wR 27 + -sha256_s1 (C.wR 25) + -sha256_s0 (C.wR 12) + -S.w11) +
+          sha256_s0 (C.wR 12) + S.w11 =
+          C.wR 27 + (sha256_s1 (C.wR 25) + -sha256_s1 (C.wR 25)) +
+          (sha256_s0 (C.wR 12) + -sha256_s0 (C.wR 12)) + (S.w11 + -S.w11) := by ac_rfl
+      rw [h1, bv_add_neg_self, bv_add_neg_self, bv_add_neg_self,
+          BitVec.add_zero, BitVec.add_zero, BitVec.add_zero]
+    | 28 =>
+      change C.wR 28 = wStep sha256_s0 sha256_s1 (C.wR 12) S.w13 S.w21 (C.wR 26)
+      dsimp only [wStep]
+      rw [hS21]
+      have hre : C.wL 28 - sha256_s1 (C.wL 26) - sha256_s0 S.w13 - C.wL 12 =
+          (C.wL 28 - sha256_s1 (C.wL 26) - C.wL 12) - sha256_s0 S.w13 := by simp only [bv_sub_eq]; ac_rfl
+      rw [hre, eq28_s]
+      simp only [bv_sub_eq]
+      have h1 : sha256_s1 (C.wR 26) + (C.wR 28 + -sha256_s1 (C.wR 26) + -C.wR 12 + -sha256_s0 S.w13) +
+          sha256_s0 S.w13 + C.wR 12 =
+          C.wR 28 + (sha256_s1 (C.wR 26) + -sha256_s1 (C.wR 26)) +
+          (sha256_s0 S.w13 + -sha256_s0 S.w13) + (C.wR 12 + -C.wR 12) := by ac_rfl
+      rw [h1, bv_add_neg_self, bv_add_neg_self, bv_add_neg_self,
+          BitVec.add_zero, BitVec.add_zero, BitVec.add_zero]
+    | 29 =>
+      change S.w29 = wStep sha256_s0 sha256_s1 S.w13 (C.wR 14) S.w22 (C.wR 27)
+      rw [hS29]; dsimp only [wStep]
+      have h1 : sha256_s1 (C.wL 27) + S.w22 + sha256_s0 (C.wL 14) + S.w13 =
+          (sha256_s1 (C.wL 27) + sha256_s0 (C.wL 14)) + S.w22 + S.w13 := by ac_rfl
+      have h2 : sha256_s1 (C.wR 27) + S.w22 + sha256_s0 (C.wR 14) + S.w13 =
+          (sha256_s1 (C.wR 27) + sha256_s0 (C.wR 14)) + S.w22 + S.w13 := by ac_rfl
+      rw [h1, h2, eq29_s]
+    | 30 =>
+      change S.w30 = wStep sha256_s0 sha256_s1 (C.wR 14) S.w15 S.w23 (C.wR 28)
+      rw [hS30]; dsimp only [wStep]
+      have h1 : sha256_s1 (C.wL 28) + S.w23 + sha256_s0 S.w15 + C.wL 14 =
+          (sha256_s1 (C.wL 28) + C.wL 14) + S.w23 + sha256_s0 S.w15 := by ac_rfl
+      have h2 : sha256_s1 (C.wR 28) + S.w23 + sha256_s0 S.w15 + C.wR 14 =
+          (sha256_s1 (C.wR 28) + C.wR 14) + S.w23 + sha256_s0 S.w15 := by ac_rfl
+      rw [h1, h2, eq30_s]
+    | 31 => exact hS31
+    | 32 =>
+      change S.w32 = wStep sha256_s0 sha256_s1 S.w16 (C.wR 17) (C.wR 25) S.w30
+      rw [hS32]; dsimp only [wStep]
+      have h1 : sha256_s1 S.w30 + C.wL 25 + sha256_s0 (C.wL 17) + S.w16 =
+          sha256_s1 S.w30 + (C.wL 25 + sha256_s0 (C.wL 17)) + S.w16 := by ac_rfl
+      have h2 : sha256_s1 S.w30 + C.wR 25 + sha256_s0 (C.wR 17) + S.w16 =
+          sha256_s1 S.w30 + (C.wR 25 + sha256_s0 (C.wR 17)) + S.w16 := by ac_rfl
+      rw [h1, h2, eq32_s]
+    | 33 =>
+      change S.w33 = wStep sha256_s0 sha256_s1 (C.wR 17) S.w18 (C.wR 26) S.w31
+      rw [hS33]; dsimp only [wStep]
+      have h1 : sha256_s1 S.w31 + C.wL 26 + sha256_s0 S.w18 + C.wL 17 =
+          sha256_s1 S.w31 + (C.wL 26 + C.wL 17) + sha256_s0 S.w18 := by ac_rfl
+      have h2 : sha256_s1 S.w31 + C.wR 26 + sha256_s0 S.w18 + C.wR 17 =
+          sha256_s1 S.w31 + (C.wR 26 + C.wR 17) + sha256_s0 S.w18 := by ac_rfl
+      rw [h1, h2, eq33_s]
+    | 34 =>
+      change S.w34 = wStep sha256_s0 sha256_s1 S.w18 (C.wR 19) (C.wR 27) S.w32
+      rw [hS34]; dsimp only [wStep]
+      have h1 : sha256_s1 S.w32 + C.wL 27 + sha256_s0 (C.wL 19) + S.w18 =
+          sha256_s1 S.w32 + (C.wL 27 + sha256_s0 (C.wL 19)) + S.w18 := by ac_rfl
+      have h2 : sha256_s1 S.w32 + C.wR 27 + sha256_s0 (C.wR 19) + S.w18 =
+          sha256_s1 S.w32 + (C.wR 27 + sha256_s0 (C.wR 19)) + S.w18 := by ac_rfl
+      rw [h1, h2, eq34_s]
+    | 35 =>
+      change S.w35 = wStep sha256_s0 sha256_s1 (C.wR 19) S.w20 (C.wR 28) S.w33
+      rw [hS35]; dsimp only [wStep]
+      have h1 : sha256_s1 S.w33 + C.wL 28 + sha256_s0 S.w20 + C.wL 19 =
+          sha256_s1 S.w33 + (C.wL 28 + C.wL 19) + sha256_s0 S.w20 := by ac_rfl
+      have h2 : sha256_s1 S.w33 + C.wR 28 + sha256_s0 S.w20 + C.wR 19 =
+          sha256_s1 S.w33 + (C.wR 28 + C.wR 19) + sha256_s0 S.w20 := by ac_rfl
+      rw [h1, h2, eq35_s]
+    | 36 => exact hS36
+    | 37 => exact hS37
+    | 38 => exact hS38
+    | 39 => exact hS39
+    | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 => omega
+    | n + 40 => omega
+  · -- All 30 inactive words match identically between fL and fR
+    intro t ht h9 h10 h12 h14 h17 h19 h25 h26 h27 h28
+    match t with
+    | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8
+    | 11 | 13 | 15 | 16 | 18 | 20 | 21 | 22 | 23 | 24
+    | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 | 39 => rfl
+    | 9 | 10 | 12 | 14 | 17 | 19 | 25 | 26 | 27 | 28 => contradiction
+    | n + 40 => omega
+
+/-- **Theorem 7b (Uniqueness / Exact 1-to-1 Bijection of the `S10` 192-Bit Gauge Fiber):**
+    Any two valid 40-round SHA-256 message schedules `f, g` agreeing on the 10 active `S10`
+    positions `{9, 10, 12, 14, 17, 19, 25, 26, 27, 28}` AND the 6 gauge positions
+    `{11, 13, 15, 16, 18, 22}` are **identically equal on ALL 40 words `t ∈ 0..39`**.
+    Together with Theorem 7a, this establishes an exact 1-to-1 bijection between every fixed
+    `S10` core's 40-round schedule fiber and `(BitVec 32)⁶` (`2¹⁹²` schedules). -/
+theorem s10_gauge_fiber_uniqueness
+    (f g : Nat → BitVec 32)
+    (hf : IsSha256Expand40 f) (hg : IsSha256Expand40 g)
+    (h9  : f 9  = g 9)  (h10 : f 10 = g 10) (h11 : f 11 = g 11) (h12 : f 12 = g 12)
+    (h13 : f 13 = g 13) (h14 : f 14 = g 14) (h15 : f 15 = g 15) (h16 : f 16 = g 16)
+    (h17 : f 17 = g 17) (h18 : f 18 = g 18) (h19 : f 19 = g 19) (h22 : f 22 = g 22)
+    (h25 : f 25 = g 25) (h26 : f 26 = g 26) (h27 : f 27 = g 27) (h28 : f 28 = g 28) :
+    ∀ t, t < 40 → f t = g t := by
+  have h23 : f 23 = g 23 := by
+    have eL := hf 25 (by omega) (by omega)
+    have eR := hg 25 (by omega) (by omega)
+    change f 25 = sha256_s1 (f 23) + f 18 + sha256_s0 (f 10) + f 9 at eL
+    change g 25 = sha256_s1 (g 23) + g 18 + sha256_s0 (g 10) + g 9 at eR
+    rw [h25, h18, h10, h9] at eL
+    have hs : sha256_s1 (f 23) = sha256_s1 (g 23) := by
+      apply bv_eq_of_sub_eq_zero
+      have h0 : (sha256_s1 (f 23) + g 18 + sha256_s0 (g 10) + g 9) -
+                (sha256_s1 (g 23) + g 18 + sha256_s0 (g 10) + g 9) = 0#32 := by
+        rw [← eL, ← eR, BitVec.sub_self]
+      rw [bv_sub_sub_cancel, bv_sub_sub_cancel, bv_sub_sub_cancel] at h0
+      exact h0
+    have hi := congrArg sha256_s1_inv hs
+    rw [sha256_s1_inv_left, sha256_s1_inv_left] at hi
+    exact hi
+  have h24 : f 24 = g 24 := by
+    have eL := hf 26 (by omega) (by omega)
+    have eR := hg 26 (by omega) (by omega)
+    change f 26 = sha256_s1 (f 24) + f 19 + sha256_s0 (f 11) + f 10 at eL
+    change g 26 = sha256_s1 (g 24) + g 19 + sha256_s0 (g 11) + g 10 at eR
+    rw [h26, h19, h11, h10] at eL
+    have hs : sha256_s1 (f 24) = sha256_s1 (g 24) := by
+      apply bv_eq_of_sub_eq_zero
+      have h0 : (sha256_s1 (f 24) + g 19 + sha256_s0 (g 11) + g 10) -
+                (sha256_s1 (g 24) + g 19 + sha256_s0 (g 11) + g 10) = 0#32 := by
+        rw [← eL, ← eR, BitVec.sub_self]
+      rw [bv_sub_sub_cancel, bv_sub_sub_cancel, bv_sub_sub_cancel] at h0
+      exact h0
+    have hi := congrArg sha256_s1_inv hs
+    rw [sha256_s1_inv_left, sha256_s1_inv_left] at hi
+    exact hi
+  have h20 : f 20 = g 20 := by
+    have eL := hf 27 (by omega) (by omega)
+    have eR := hg 27 (by omega) (by omega)
+    change f 27 = sha256_s1 (f 25) + f 20 + sha256_s0 (f 12) + f 11 at eL
+    change g 27 = sha256_s1 (g 25) + g 20 + sha256_s0 (g 12) + g 11 at eR
+    rw [h27, h25, h12, h11] at eL
+    apply bv_eq_of_sub_eq_zero
+    have h0 : (sha256_s1 (g 25) + f 20 + sha256_s0 (g 12) + g 11) -
+              (sha256_s1 (g 25) + g 20 + sha256_s0 (g 12) + g 11) = 0#32 := by
+      rw [← eL, ← eR, BitVec.sub_self]
+    rw [bv_sub_sub_cancel, bv_sub_sub_cancel, BitVec.add_comm (sha256_s1 (g 25)) (f 20),
+        BitVec.add_comm (sha256_s1 (g 25)) (g 20), bv_sub_sub_cancel] at h0
+    exact h0
+  have h21 : f 21 = g 21 := by
+    have eL := hf 28 (by omega) (by omega)
+    have eR := hg 28 (by omega) (by omega)
+    change f 28 = sha256_s1 (f 26) + f 21 + sha256_s0 (f 13) + f 12 at eL
+    change g 28 = sha256_s1 (g 26) + g 21 + sha256_s0 (g 13) + g 12 at eR
+    rw [h28, h26, h13, h12] at eL
+    apply bv_eq_of_sub_eq_zero
+    have h0 : (sha256_s1 (g 26) + f 21 + sha256_s0 (g 13) + g 12) -
+              (sha256_s1 (g 26) + g 21 + sha256_s0 (g 13) + g 12) = 0#32 := by
+      rw [← eL, ← eR, BitVec.sub_self]
+    rw [bv_sub_sub_cancel, bv_sub_sub_cancel, BitVec.add_comm (sha256_s1 (g 26)) (f 21),
+        BitVec.add_comm (sha256_s1 (g 26)) (g 21), bv_sub_sub_cancel] at h0
+    exact h0
+  have stepBack : ∀ t, 16 ≤ t → t < 40 →
+      f t = g t → f (t - 15) = g (t - 15) → f (t - 7) = g (t - 7) → f (t - 2) = g (t - 2) →
+      f (t - 16) = g (t - 16) := by
+    intro t ht1 ht2 ht h15' h7' h2'
+    have bL := congrArg (fun z => wBack sha256_s0 sha256_s1 z (f (t - 15)) (f (t - 7)) (f (t - 2)))
+      (hf t ht1 ht2)
+    have bR := congrArg (fun z => wBack sha256_s0 sha256_s1 z (g (t - 15)) (g (t - 7)) (g (t - 2)))
+      (hg t ht1 ht2)
+    rw [wStep_wBack_left] at bL bR
+    rw [← bL, ← bR, ht, h15', h7', h2']
+  have h8 : f 8 = g 8 := stepBack 24 (by omega) (by omega) h24 h9 h17 h22
+  have h7 : f 7 = g 7 := stepBack 23 (by omega) (by omega) h23 h8 h16 h21
+  have h6 : f 6 = g 6 := stepBack 22 (by omega) (by omega) h22 h7 h15 h20
+  have h5 : f 5 = g 5 := stepBack 21 (by omega) (by omega) h21 h6 h14 h19
+  have h4 : f 4 = g 4 := stepBack 20 (by omega) (by omega) h20 h5 h13 h18
+  have h3 : f 3 = g 3 := stepBack 19 (by omega) (by omega) h19 h4 h12 h17
+  have h2 : f 2 = g 2 := stepBack 18 (by omega) (by omega) h18 h3 h11 h16
+  have h1 : f 1 = g 1 := stepBack 17 (by omega) (by omega) h17 h2 h10 h15
+  have h0 : f 0 = g 0 := stepBack 16 (by omega) (by omega) h16 h1 h9 h14
+  have h29 : f 29 = g 29 := by rw [hf 29 (by omega) (by omega), hg 29 (by omega) (by omega), h13, h14, h22, h27]
+  have h30 : f 30 = g 30 := by rw [hf 30 (by omega) (by omega), hg 30 (by omega) (by omega), h14, h15, h23, h28]
+  have h31 : f 31 = g 31 := by rw [hf 31 (by omega) (by omega), hg 31 (by omega) (by omega), h15, h16, h24, h29]
+  have h32 : f 32 = g 32 := by rw [hf 32 (by omega) (by omega), hg 32 (by omega) (by omega), h16, h17, h25, h30]
+  have h33 : f 33 = g 33 := by rw [hf 33 (by omega) (by omega), hg 33 (by omega) (by omega), h17, h18, h26, h31]
+  have h34 : f 34 = g 34 := by rw [hf 34 (by omega) (by omega), hg 34 (by omega) (by omega), h18, h19, h27, h32]
+  have h35 : f 35 = g 35 := by rw [hf 35 (by omega) (by omega), hg 35 (by omega) (by omega), h19, h20, h28, h33]
+  have h36 : f 36 = g 36 := by rw [hf 36 (by omega) (by omega), hg 36 (by omega) (by omega), h20, h21, h29, h34]
+  have h37 : f 37 = g 37 := by rw [hf 37 (by omega) (by omega), hg 37 (by omega) (by omega), h21, h22, h30, h35]
+  have h38 : f 38 = g 38 := by rw [hf 38 (by omega) (by omega), hg 38 (by omega) (by omega), h22, h23, h31, h36]
+  have h39 : f 39 = g 39 := by rw [hf 39 (by omega) (by omega), hg 39 (by omega) (by omega), h23, h24, h32, h37]
+  intro t ht
+  match t with
+  | 0 => exact h0 | 1 => exact h1 | 2 => exact h2 | 3 => exact h3 | 4 => exact h4
+  | 5 => exact h5 | 6 => exact h6 | 7 => exact h7 | 8 => exact h8 | 9 => exact h9
+  | 10 => exact h10 | 11 => exact h11 | 12 => exact h12 | 13 => exact h13 | 14 => exact h14
+  | 15 => exact h15 | 16 => exact h16 | 17 => exact h17 | 18 => exact h18 | 19 => exact h19
+  | 20 => exact h20 | 21 => exact h21 | 22 => exact h22 | 23 => exact h23 | 24 => exact h24
+  | 25 => exact h25 | 26 => exact h26 | 27 => exact h27 | 28 => exact h28 | 29 => exact h29
+  | 30 => exact h30 | 31 => exact h31 | 32 => exact h32 | 33 => exact h33 | 34 => exact h34
+  | 35 => exact h35 | 36 => exact h36 | 37 => exact h37 | 38 => exact h38 | 39 => exact h39
+  | n + 40 => omega
+
+#print axioms s10_quotient_gauge_lift_40r
+#print axioms s10_gauge_fiber_uniqueness
 
 end HashFrontier.Sha256R40
