@@ -6,7 +6,8 @@ Pure-kernel Lean 4 formalization of:
   - Universal 10-Round Exact Cancellation & 3-Bit LSB Obstruction (Section 4),
   - Rotated `exactR1` Step-18 Carry-Boundary Obstruction Refuting `A_L[14] = A_R[14]` for `k ∈ {27..31}` (Section 5),
   - Exact Round-25 Low-Bit Divisibility Law (`ΔW[25] ≡ 0 (mod 2^(k-25))`) & `r40_003_k29_f40` Refutation (Section 6),
-  - Exact 192-bit 6-Word Gauge Bijection & Fiber Uniqueness for the 10-Word `S10` Family (Section 7).
+  - Exact 192-bit 6-Word Gauge Bijection & Fiber Uniqueness for the 10-Word `S10` Family (Section 7),
+  - `S10` Carrier-Doubling / Eliminator Laws & `r40-003` `Z1819` Bypass-Tail Collapse Laws (Section 8).
 
 Every theorem is proved directly by the Lean 4 kernel:
   - Zero `sorry` / `admit`
@@ -2312,5 +2313,185 @@ theorem s10_gauge_fiber_uniqueness
 
 #print axioms s10_quotient_gauge_lift_40r
 #print axioms s10_gauge_fiber_uniqueness
+
+-- ============================================================================
+-- Section 8: `S10` Carrier-Doubling & Eliminator Laws + `r40-003` `Z1819` Tail Collapse Laws
+-- ============================================================================
+
+/-- **Theorem 8a (`S10` Exact Carrier-Doubling & Eliminator Laws, All Widths `w`):**
+    Directly from the 15 `S10_Core` modular-difference equations (arbitrary width `w` and
+    arbitrary `s0, s1`):
+      1. `ΔW[19] + 2·ΔW[10] = 0` (`ΔW[19] = -2·ΔW[10] = -2·ΔW[17] = 2·ΔW[26] = -ΔW[28]`),
+      2. `ΔW[9] + Δs0(W[10]) + Δs0(W[17]) = 0`,
+      3. `Δs1(W[19]) = Δs1(W[28])`. -/
+theorem s10_carrier_doubling_and_eliminators {w : Nat} {s0 s1 : BitVec w → BitVec w}
+    (C : S10_Core w s0 s1) :
+    ((C.wL 19 - C.wR 19) + (C.wL 10 - C.wR 10) + (C.wL 10 - C.wR 10) = 0#w) ∧
+    ((C.wL 9 - C.wR 9) + (s0 (C.wL 10) - s0 (C.wR 10)) + (s0 (C.wL 17) - s0 (C.wR 17)) = 0#w) ∧
+    (s1 (C.wL 19) - s1 (C.wR 19) = s1 (C.wL 28) - s1 (C.wR 28)) := by
+  have hd17 : C.wL 17 - C.wR 17 = C.wL 10 - C.wR 10 := bv_eq_of_sub_eq_zero C.h17
+  have h1 : (C.wL 19 - C.wR 19) + (C.wL 10 - C.wR 10) + (C.wL 10 - C.wR 10) = 0#w := by
+    have h := C.h33
+    rw [C.h26, hd17] at h
+    exact h
+  have h2 : (C.wL 9 - C.wR 9) + (s0 (C.wL 10) - s0 (C.wR 10)) + (s0 (C.wL 17) - s0 (C.wR 17)) = 0#w := by
+    have h := C.h32
+    rw [C.h25] at h
+    have hr : (C.wL 9 - C.wR 9) + (s0 (C.wL 10) - s0 (C.wR 10)) + (s0 (C.wL 17) - s0 (C.wR 17)) =
+        (s0 (C.wL 10) - s0 (C.wR 10)) + (C.wL 9 - C.wR 9) + (s0 (C.wL 17) - s0 (C.wR 17)) := by ac_rfl
+    rw [hr]
+    exact h
+  have h3 : s1 (C.wL 19) - s1 (C.wR 19) = s1 (C.wL 28) - s1 (C.wR 28) := by
+    apply bv_eq_of_sub_eq_zero
+    have h : ((s1 (C.wL 19) - s1 (C.wR 19)) + (C.wL 14 - C.wR 14)) -
+             ((s1 (C.wL 28) - s1 (C.wR 28)) + (C.wL 14 - C.wR 14)) = 0#w := by
+      rw [C.h21, C.h30, BitVec.sub_self]
+    rw [bv_sub_sub_cancel] at h
+    exact h
+  exact ⟨h1, h2, h3⟩
+
+/-- **Theorem 8b (Exact `Z1819` Bypass-Tail Collapse Laws on `r40-003`, All Widths `w`):**
+    In ANY `w`-bit SHA-2 trace pair `(L, R)` sharing round constants `K` with:
+      - zero-`A` spine `A[18], A[19], A[21..28]` equal across lanes,
+      - zero-`E` collision `E[25..28]` equal across lanes,
+      - common `W[26], W[27]` (`L.W 26 = R.W 26`, `L.W 27 = R.W 27`),
+      - carrier-bit selector alignment (`A[21]_j = A[19]_j` and `A[22]_j = A[21]_j` wherever `A[20]_j` differs),
+    the SHA-2 compression equations force ALL SIX tail collapse laws identically across all `w` bits:
+      1. `ΔA[20] = ΔE[24] = -ΔW[28]`,
+      2. `L.E 22 = R.E 22` and `L.E 23 = R.E 23` (automatic zero-`E` tail collapse!),
+      3. Round 25 exact closure: `ΔE[21] + ΔS1(E[24]) + ΔCh(E[24], E[23], E[22]) + ΔW[25] = 0`,
+      4. Round 26 exact closure: `bwCh (L.E 25) (L.E 24) (L.E 23) = bwCh (R.E 25) (R.E 24) (R.E 23)`,
+      5. Round 27 exact closure: `bwCh (L.E 26) (L.E 25) (L.E 24) = bwCh (R.E 26) (R.E 25) (R.E 24)`. -/
+theorem z1819_tail_collapse_laws {w : Nat} {S0 S1 : BitVec w → BitVec w}
+    (L R : Sha2Trace w S0 S1 bwCh bwMaj) (hK : ∀ t, L.K t = R.K t)
+    (hA18 : L.A 18 = R.A 18) (hA19 : L.A 19 = R.A 19)
+    (hA21 : L.A 21 = R.A 21) (hA22 : L.A 22 = R.A 22)
+    (hA23 : L.A 23 = R.A 23) (hA24 : L.A 24 = R.A 24)
+    (hE25 : L.E 25 = R.E 25) (hE26 : L.E 26 = R.E 26)
+    (hE27 : L.E 27 = R.E 27) (hE28 : L.E 28 = R.E 28)
+    (hW26 : L.W 26 = R.W 26) (hW27 : L.W 27 = R.W 27)
+    (hSel22 : ∀ j, j < w → (L.A 20).getLsbD j ≠ (R.A 20).getLsbD j →
+      (R.A 21).getLsbD j = (R.A 19).getLsbD j)
+    (hSel23 : ∀ j, j < w → (L.A 20).getLsbD j ≠ (R.A 20).getLsbD j →
+      (R.A 22).getLsbD j = (R.A 21).getLsbD j) :
+    (L.A 20 - R.A 20 = L.E 24 - R.E 24) ∧
+    (L.E 24 - R.E 24 = -(L.W 28 - R.W 28)) ∧
+    (L.E 22 = R.E 22) ∧
+    (L.E 23 = R.E 23) ∧
+    ((L.E 21 - R.E 21) + (S1 (L.E 24) - S1 (R.E 24)) +
+      (bwCh (L.E 24) (L.E 23) (L.E 22) - bwCh (R.E 24) (R.E 23) (R.E 22)) +
+      (L.W 25 - R.W 25) = 0#w) ∧
+    (bwCh (L.E 25) (L.E 24) (L.E 23) = bwCh (R.E 25) (R.E 24) (R.E 23)) ∧
+    (bwCh (L.E 26) (L.E 25) (L.E 24) = bwCh (R.E 26) (R.E 25) (R.E 24)) := by
+  have hA20E24 : L.A 20 - R.A 20 = L.E 24 - R.E 24 := by
+    rw [trace_ae_elim L 24 (by omega), trace_ae_elim R 24 (by omega)]
+    change L.A 20 - R.A 20 =
+      (L.A 24 + L.A 20 - (S0 (L.A 23) + bwMaj (L.A 23) (L.A 22) (L.A 21))) -
+      (R.A 24 + R.A 20 - (S0 (R.A 23) + bwMaj (R.A 23) (R.A 22) (R.A 21)))
+    rw [hA24, hA23, hA22, hA21]
+    simp only [bv_sub_eq, bv_neg_add, BitVec.neg_neg]
+    have h1 : R.A 24 + L.A 20 + (-S0 (R.A 23) + -bwMaj (R.A 23) (R.A 22) (R.A 21)) +
+        (-R.A 24 + -R.A 20 + (S0 (R.A 23) + bwMaj (R.A 23) (R.A 22) (R.A 21))) =
+        L.A 20 + -R.A 20 + (R.A 24 + -R.A 24) + (S0 (R.A 23) + -S0 (R.A 23)) +
+        (bwMaj (R.A 23) (R.A 22) (R.A 21) + -bwMaj (R.A 23) (R.A 22) (R.A 21)) := by ac_rfl
+    rw [h1, bv_add_neg_self, bv_add_neg_self, bv_add_neg_self,
+        BitVec.add_zero, BitVec.add_zero, BitVec.add_zero]
+  have hE24W28 : L.E 24 - R.E 24 = -(L.W 28 - R.W 28) := by
+    have h0 := bv_sub_eq_zero_of_eq hE28
+    rw [L.hE 28 (by omega), R.hE 28 (by omega), hK 28] at h0
+    change (L.A 24 + (L.E 24 + S1 (L.E 27) + bwCh (L.E 27) (L.E 26) (L.E 25) + R.K 28 + L.W 28)) -
+           (R.A 24 + (R.E 24 + S1 (R.E 27) + bwCh (R.E 27) (R.E 26) (R.E 25) + R.K 28 + R.W 28)) = 0#w at h0
+    rw [hA24, hE27, hE26, hE25] at h0
+    have hsum : (L.E 24 - R.E 24) + (L.W 28 - R.W 28) = 0#w := by
+      rw [← h0]; simp only [bv_sub_eq, bv_neg_add]
+      have hx : R.A 24 + (L.E 24 + S1 (R.E 27) + bwCh (R.E 27) (R.E 26) (R.E 25) + R.K 28 + L.W 28) +
+          (-R.A 24 + (-R.E 24 + -S1 (R.E 27) + -bwCh (R.E 27) (R.E 26) (R.E 25) + -R.K 28 + -R.W 28)) =
+          L.E 24 + -R.E 24 + (L.W 28 + -R.W 28) + (R.A 24 + -R.A 24) +
+          (S1 (R.E 27) + -S1 (R.E 27)) +
+          (bwCh (R.E 27) (R.E 26) (R.E 25) + -bwCh (R.E 27) (R.E 26) (R.E 25)) +
+          (R.K 28 + -R.K 28) := by ac_rfl
+      rw [hx, bv_add_neg_self, bv_add_neg_self, bv_add_neg_self, bv_add_neg_self,
+          BitVec.add_zero, BitVec.add_zero, BitVec.add_zero, BitVec.add_zero]
+    apply bv_eq_of_sub_eq_zero
+    rw [bv_sub_eq, BitVec.neg_neg]; exact hsum
+  have hMaj22 : bwMaj (L.A 21) (L.A 20) (L.A 19) = bwMaj (R.A 21) (R.A 20) (R.A 19) := by
+    rw [hA21, hA19]
+    apply BitVec.eq_of_getLsbD_eq
+    intro j hj
+    simp only [bwMaj, BitVec.getLsbD_xor, BitVec.getLsbD_and]
+    by_cases h20 : (L.A 20).getLsbD j = (R.A 20).getLsbD j
+    · rw [h20]
+    · have hs := hSel22 j hj h20
+      rw [hs]
+      cases (R.A 19).getLsbD j <;> cases (L.A 20).getLsbD j <;> cases (R.A 20).getLsbD j <;> rfl
+  have hMaj23 : bwMaj (L.A 22) (L.A 21) (L.A 20) = bwMaj (R.A 22) (R.A 21) (R.A 20) := by
+    rw [hA22, hA21]
+    apply BitVec.eq_of_getLsbD_eq
+    intro j hj
+    simp only [bwMaj, BitVec.getLsbD_xor, BitVec.getLsbD_and]
+    by_cases h20 : (L.A 20).getLsbD j = (R.A 20).getLsbD j
+    · rw [h20]
+    · have hs := hSel23 j hj h20
+      rw [hs]
+      cases (R.A 21).getLsbD j <;> cases (L.A 20).getLsbD j <;> cases (R.A 20).getLsbD j <;> rfl
+  have hE22 : L.E 22 = R.E 22 := by
+    rw [trace_ae_elim L 22 (by omega), trace_ae_elim R 22 (by omega)]
+    change L.A 22 + L.A 18 - (S0 (L.A 21) + bwMaj (L.A 21) (L.A 20) (L.A 19)) =
+           R.A 22 + R.A 18 - (S0 (R.A 21) + bwMaj (R.A 21) (R.A 20) (R.A 19))
+    rw [hMaj22, hA22, hA18, hA21]
+  have hE23 : L.E 23 = R.E 23 := by
+    rw [trace_ae_elim L 23 (by omega), trace_ae_elim R 23 (by omega)]
+    change L.A 23 + L.A 19 - (S0 (L.A 22) + bwMaj (L.A 22) (L.A 21) (L.A 20)) =
+           R.A 23 + R.A 19 - (S0 (R.A 22) + bwMaj (R.A 22) (R.A 21) (R.A 20))
+    rw [hMaj23, hA23, hA19, hA22]
+  have hR25 : (L.E 21 - R.E 21) + (S1 (L.E 24) - S1 (R.E 24)) +
+      (bwCh (L.E 24) (L.E 23) (L.E 22) - bwCh (R.E 24) (R.E 23) (R.E 22)) +
+      (L.W 25 - R.W 25) = 0#w := by
+    have h0 := bv_sub_eq_zero_of_eq hE25
+    rw [L.hE 25 (by omega), R.hE 25 (by omega), hK 25] at h0
+    change (L.A 21 + (L.E 21 + S1 (L.E 24) + bwCh (L.E 24) (L.E 23) (L.E 22) + R.K 25 + L.W 25)) -
+           (R.A 21 + (R.E 21 + S1 (R.E 24) + bwCh (R.E 24) (R.E 23) (R.E 22) + R.K 25 + R.W 25)) = 0#w at h0
+    rw [hA21] at h0
+    rw [← h0]; simp only [bv_sub_eq, bv_neg_add]
+    have hx : R.A 21 + (L.E 21 + S1 (L.E 24) + bwCh (L.E 24) (L.E 23) (L.E 22) + R.K 25 + L.W 25) +
+        (-R.A 21 + (-R.E 21 + -S1 (R.E 24) + -bwCh (R.E 24) (R.E 23) (R.E 22) + -R.K 25 + -R.W 25)) =
+        L.E 21 + -R.E 21 + (S1 (L.E 24) + -S1 (R.E 24)) +
+        (bwCh (L.E 24) (L.E 23) (L.E 22) + -bwCh (R.E 24) (R.E 23) (R.E 22)) +
+        (L.W 25 + -R.W 25) + (R.A 21 + -R.A 21) + (R.K 25 + -R.K 25) := by ac_rfl
+    rw [hx, bv_add_neg_self, bv_add_neg_self, BitVec.add_zero, BitVec.add_zero]
+  have hR26 : bwCh (L.E 25) (L.E 24) (L.E 23) = bwCh (R.E 25) (R.E 24) (R.E 23) := by
+    apply bv_eq_of_sub_eq_zero
+    have h0 := bv_sub_eq_zero_of_eq hE26
+    rw [L.hE 26 (by omega), R.hE 26 (by omega), hK 26] at h0
+    change (L.A 22 + (L.E 22 + S1 (L.E 25) + bwCh (L.E 25) (L.E 24) (L.E 23) + R.K 26 + L.W 26)) -
+           (R.A 22 + (R.E 22 + S1 (R.E 25) + bwCh (R.E 25) (R.E 24) (R.E 23) + R.K 26 + R.W 26)) = 0#w at h0
+    rw [hA22, hE22, hE25, hW26] at h0
+    rw [← h0]; simp only [bv_sub_eq, bv_neg_add]
+    have hx : R.A 22 + (R.E 22 + S1 (R.E 25) + bwCh (R.E 25) (L.E 24) (L.E 23) + R.K 26 + R.W 26) +
+        (-R.A 22 + (-R.E 22 + -S1 (R.E 25) + -bwCh (R.E 25) (R.E 24) (R.E 23) + -R.K 26 + -R.W 26)) =
+        bwCh (R.E 25) (L.E 24) (L.E 23) + -bwCh (R.E 25) (R.E 24) (R.E 23) +
+        (R.A 22 + -R.A 22) + (R.E 22 + -R.E 22) + (S1 (R.E 25) + -S1 (R.E 25)) +
+        (R.K 26 + -R.K 26) + (R.W 26 + -R.W 26) := by ac_rfl
+    rw [hx, bv_add_neg_self, bv_add_neg_self, bv_add_neg_self, bv_add_neg_self, bv_add_neg_self]
+    simp only [BitVec.add_zero, hE25]
+  have hR27 : bwCh (L.E 26) (L.E 25) (L.E 24) = bwCh (R.E 26) (R.E 25) (R.E 24) := by
+    apply bv_eq_of_sub_eq_zero
+    have h0 := bv_sub_eq_zero_of_eq hE27
+    rw [L.hE 27 (by omega), R.hE 27 (by omega), hK 27] at h0
+    change (L.A 23 + (L.E 23 + S1 (L.E 26) + bwCh (L.E 26) (L.E 25) (L.E 24) + R.K 27 + L.W 27)) -
+           (R.A 23 + (R.E 23 + S1 (R.E 26) + bwCh (R.E 26) (R.E 25) (R.E 24) + R.K 27 + R.W 27)) = 0#w at h0
+    rw [hA23, hE23, hE26, hW27] at h0
+    rw [← h0]; simp only [bv_sub_eq, bv_neg_add]
+    have hx : R.A 23 + (R.E 23 + S1 (R.E 26) + bwCh (R.E 26) (L.E 25) (L.E 24) + R.K 27 + R.W 27) +
+        (-R.A 23 + (-R.E 23 + -S1 (R.E 26) + -bwCh (R.E 26) (R.E 25) (R.E 24) + -R.K 27 + -R.W 27)) =
+        bwCh (R.E 26) (L.E 25) (L.E 24) + -bwCh (R.E 26) (R.E 25) (R.E 24) +
+        (R.A 23 + -R.A 23) + (R.E 23 + -R.E 23) + (S1 (R.E 26) + -S1 (R.E 26)) +
+        (R.K 27 + -R.K 27) + (R.W 27 + -R.W 27) := by ac_rfl
+    rw [hx, bv_add_neg_self, bv_add_neg_self, bv_add_neg_self, bv_add_neg_self, bv_add_neg_self]
+    simp only [BitVec.add_zero, hE26]
+  exact ⟨hA20E24, hE24W28, hE22, hE23, hR25, hR26, hR27⟩
+
+#print axioms s10_carrier_doubling_and_eliminators
+#print axioms z1819_tail_collapse_laws
 
 end HashFrontier.Sha256R40
