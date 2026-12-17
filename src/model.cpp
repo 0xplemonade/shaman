@@ -529,10 +529,14 @@ bool build_quotient_model(const Cnf &cnf, Model &m, std::string &err) {
     return id;
   };
   auto const_pb = [&](int mode) -> int {
-    // mode: 0=(0,0), 1=(0,1)=n, 2=(1,0)=u, 3=(1,1)
+    // pairtab.hpp encodes k = x + 2*x' (x=L, x'=R):
+    //   mode 0 = (0,0) = '0' -> 0x1 (pb 0)
+    //   mode 1 = (0,1) = 'n' -> k=2 -> 0x4
+    //   mode 2 = (1,0) = 'u' -> k=1 -> 0x2
+    //   mode 3 = (1,1) = '1' -> k=3 -> 0x8
     if (mode == 0) return 0;
-    if (mode == 1) { if (m.pb_n < 0) m.pb_n = virtual_pb(0x2); return m.pb_n; }
-    if (mode == 2) { if (m.pb_u < 0) m.pb_u = virtual_pb(0x4); return m.pb_u; }
+    if (mode == 1) { if (m.pb_n < 0) m.pb_n = virtual_pb(0x4); return m.pb_n; }
+    if (mode == 2) { if (m.pb_u < 0) m.pb_u = virtual_pb(0x2); return m.pb_u; }
     if (m.pb_one < 0) m.pb_one = virtual_pb(0x8);
     return m.pb_one;
   };
@@ -906,8 +910,8 @@ bool verify_model(const Cnf &cnf, const Model &m, std::string &report) {
           Mask bm = m.base[(size_t) pb_id];
           if (bm == 0x1) cval[slot] = 0;
           else if (bm == 0x8) cval[slot] = 1;
-          else if (bm == 0x4) cval[slot] = copy ? 0 : 1;
-          else if (bm == 0x2) cval[slot] = copy ? 1 : 0;
+          else if (bm == 0x2) cval[slot] = copy ? 0 : 1; // k=1: (x=1, x'=0) = 'u'
+          else if (bm == 0x4) cval[slot] = copy ? 1 : 0; // k=2: (x=0, x'=1) = 'n'
           return;
         }
         int v = (copy && p.g) ? p.g : p.f;

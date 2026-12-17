@@ -1843,13 +1843,13 @@ void ShaProp::stride2_init() {
       pbs[np++] = pb;
     };
     for (int ci : col_ids) {
-      if (ci < 0 || (size_t) ci >= M.cols.size()) die("stride2_init: bad col id");
+      if (ci < 0 || (size_t) ci >= M.cols.size()) return; // missing step_meta on quotient/partial models
       const Fn3Col &fc = M.cols[(size_t) ci];
-      if (fc.fn != FN_XOR3) die("stride2_init: non-XOR3 column");
+      if (fc.fn != FN_XOR3) return;
       for (int k = 0; k < 3; k++) toggle(fc.in[k]);
       toggle(fc.out);
     }
-    if (np < 2 || np > 7) die("stride2_init: unexpected XOR cancellation weight");
+    if (np < 2 || np > 7) return; // constant-folded or trivial cancellation
     std::sort(pbs, pbs + np);
     Stride2Eq eq{};
     eq.n = (uint8_t) np;

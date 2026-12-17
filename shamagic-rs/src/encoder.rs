@@ -418,8 +418,16 @@ impl CompactModel {
             a_is_common[r + 4] = true;
             e_is_common[r + 4] = true;
         }
-        a_is_common[hi + 4] = true;
-        e_is_common[hi + 4] = true;
+        let hi_a_has_diff = spec
+            .a_masks
+            .iter()
+            .any(|&(r, m)| r == hi && m.iter().any(|&x| (x & MASK_X) != 0));
+        let hi_e_has_diff = spec
+            .e_masks
+            .iter()
+            .any(|&(r, m)| r == hi && m.iter().any(|&x| (x & MASK_X) != 0));
+        a_is_common[hi + 4] = !hi_a_has_diff;
+        e_is_common[hi + 4] = !hi_e_has_diff;
         for &(r, m) in &spec.a_masks {
             if r <= hi && m.iter().all(|&x| (x & MASK_X) == 0) {
                 a_is_common[r + 4] = true;

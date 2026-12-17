@@ -2477,6 +2477,11 @@ int main(int argc, char **argv) {
     }
     have_model = true;
     printf("c model: %s\n", model.describe().c_str());
+    if (model.is_quotient && (elim_e2 || dual_e2 || comp7 || ew_adder || w_elim) &&
+        model.deltas.empty() && model.ews.empty()) {
+      printf("c note: c quotient_model 1 uses explicit c q_ae / c q_ew / c q_delta directives "
+             "(Nejati CLI synthesis flags are only active when emitted in the CNF header)\n");
+    }
     if (verify) {
       double v0 = wall_seconds();
       std::string rep;
