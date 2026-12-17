@@ -13,6 +13,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <atomic>
 #include <mutex>
@@ -355,6 +356,124 @@ struct SeismicLearner : CaDiCaL::Learner {
     else prop->seismic_on_learn(cur);
   }
 };
+
+// Pure 2-step propositional resolution closure for binary equivalence / XOR gates:
+//   (-x v y) & (x v -y) & (x v y v z) & (-x v -y v z)  ==>  (z)
+//   (x v y) & (-x v -y) & (x v -y v z) & (-x v y v z)  ==>  (z)
+// Closes the common BCP blind spot where locking L == R (or L != R) via binary clauses
+// fails to unit-propagate D = 0 (or D = 1) through 4-clause XOR gates, feeding ShaProp
+// and --ew-adder all implied root D units automatically with 100% propositional soundness.
+static size_t emit_propositional_d_closure(const Cnf &cnf, CaDiCaL::Solver &S, bool log_msg) {
+  auto enc_lit = [](int l) -> uint32_t {
+    const uint32_t v = (uint32_t) (l < 0 ? -l : l);
+    return (v << 1) | (l < 0 ? 1u : 0u);
+  };
+  auto enc_bin = [&](int a, int b) -> uint64_t {
+    uint32_t ea = enc_lit(a), eb = enc_lit(b);
+    if (ea > eb) std::swap(ea, eb);
+    return ((uint64_t) ea << 32) | (uint64_t) eb;
+  };
+  auto enc_vpair = [](int va, int vb) -> uint64_t {
+    if (va > vb) std::swap(va, vb);
+    return ((uint64_t) (uint32_t) va << 32) | (uint64_t) (uint32_t) vb;
+  };
+
+  std::unordered_set<int> units;
+  std::unordered_set<uint64_t> bins;
+  std::vector<uint64_t> cand_vpairs;
+  for (size_t i = 0; i < cnf.lits.size();) {
+    size_t j = i;
+    while (j < cnf.lits.size() && cnf.lits[j] != 0) ++j;
+    const size_t len = j - i;
+    if (len == 1) {
+      units.insert(cnf.lits[i]);
+    } else if (len == 2) {
+      const int a = cnf.lits[i], b = cnf.lits[i + 1];
+      const int va = a < 0 ? -a : a, vb = b < 0 ? -b : b;
+      if (va != vb) {
+        if (bins.insert(enc_bin(a, b)).second)
+          cand_vpairs.push_back(enc_vpair(va, vb));
+      }
+    }
+    i = j + 1;
+  }
+  if (cand_vpairs.empty()) return 0;
+
+  std::unordered_set<uint64_t> eq_pairs, neq_pairs;
+  for (uint64_t vp : cand_vpairs) {
+    const int x = (int) (vp >> 32);
+    const int y = (int) (vp & 0xFFFFFFFFu);
+    if (bins.count(enc_bin(-x, y)) && bins.count(enc_bin(x, -y)))
+      eq_pairs.insert(vp);
+    if (bins.count(enc_bin(x, y)) && bins.count(enc_bin(-x, -y)))
+      neq_pairs.insert(vp);
+  }
+  if (eq_pairs.empty() && neq_pairs.empty()) return 0;
+
+  // Map (vp, z) -> 2-bit bitmask of required complementary 3-lit XOR clauses.
+  struct Key {
+    uint64_t vp;
+    int z;
+    bool operator==(const Key &o) const { return vp == o.vp && z == o.z; }
+  };
+  struct KeyHash {
+    size_t operator()(const Key &k) const {
+      uint64_t h = k.vp ^ ((uint64_t) (uint32_t) k.z * 0x9e3779b97f4a7c15ULL);
+      h ^= h >> 30; h *= 0xbf58476d1ce4e5b9ULL;
+      h ^= h >> 27; h *= 0x94d049bb133111ebULL;
+      return (size_t) (h ^ (h >> 31));
+    }
+  };
+  std::unordered_map<Key, uint8_t, KeyHash> eq_seen, neq_seen;
+  std::vector<int> derived;
+
+  for (size_t i = 0; i < cnf.lits.size();) {
+    size_t j = i;
+    while (j < cnf.lits.size() && cnf.lits[j] != 0) ++j;
+    if (j - i == 3) {
+      const int cl[3] = {cnf.lits[i], cnf.lits[i + 1], cnf.lits[i + 2]};
+      for (int k = 0; k < 3; ++k) {
+        int u = cl[(k + 1) % 3], v = cl[(k + 2) % 3];
+        const int z = cl[k];
+        int vu = u < 0 ? -u : u, vv = v < 0 ? -v : v;
+        if (vu == vv) continue;
+        if (vu > vv) { std::swap(vu, vv); std::swap(u, v); }
+        const uint64_t vp = ((uint64_t) (uint32_t) vu << 32) | (uint64_t) (uint32_t) vv;
+        if ((u > 0) == (v > 0)) {
+          if (eq_pairs.count(vp)) {
+            uint8_t &m = eq_seen[Key{vp, z}];
+            const uint8_t prev = m;
+            m |= (u > 0) ? 1u : 2u;
+            if (prev != 3u && m == 3u && !units.count(z)) {
+              units.insert(z);
+              derived.push_back(z);
+            }
+          }
+        } else {
+          if (neq_pairs.count(vp)) {
+            uint8_t &m = neq_seen[Key{vp, z}];
+            const uint8_t prev = m;
+            m |= (u > 0) ? 1u : 2u;
+            if (prev != 3u && m == 3u && !units.count(z)) {
+              units.insert(z);
+              derived.push_back(z);
+            }
+          }
+        }
+      }
+    }
+    i = j + 1;
+  }
+
+  for (int z : derived) {
+    S.add(z);
+    S.add(0);
+  }
+  if (log_msg && !derived.empty()) {
+    printf("c prop-d: derived %zu root units from binary L==R / L!=R XOR closure\n", derived.size());
+  }
+  return derived.size();
+}
 
 // Strictly verified (f <-> g) global involution SR symmetry breaker for UNSIGNED CNFs ONLY.
 // Checks EVERY clause in the CNF: if even 1 clause breaks omega(f <-> g), skips with 0 risk!
@@ -1678,7 +1797,7 @@ static int run_inprocess_cube_bench(
 
 static int run_inprocess_cnf_bench(
     const std::string &cnfs_path, bool plain, bool ae_relation, bool elim_e2, bool comp7,
-    bool ew_adder, bool w_elim, bool dual_e2, bool unsigned_fg_sym,
+    bool ew_adder, bool w_elim, bool dual_e2, bool unsigned_fg_sym, bool prop_d,
     const PropOptions &po, const CaDiCaL::AutoModV25Config &v25_cfg,
     bool diff_phase, bool need_collision,
     const std::vector<std::pair<std::string, int>> &sets) {
@@ -1767,6 +1886,7 @@ static int run_inprocess_cnf_bench(
     SwitchTracerHandle *sw_tr = (have_model && po.sw.mode != SW_NONE) ? create_switch_tracer(&S) : nullptr;
     S.resize(cnf.nvars);
     for (int l : cnf.lits) S.add(l);
+    if (prop_d) emit_propositional_d_closure(cnf, S, false);
     if (have_model && unsigned_fg_sym) try_emit_unsigned_fg_sym(cnf, model, S, false);
     if (have_model && diff_phase) {
       for (size_t i = 1; i < model.pb.size(); ++i)
@@ -1915,6 +2035,7 @@ static void usage() {
          "  --no-ae            leave out the derived relation A[i+4] + A[i] - E[i+4] - Sigma0 - Maj = 0 per step\n"
          "                     (on by default; --ae is accepted)\n"
          "  --decide=M         propagator decides first: 1 characteristic (A/E/W differences), 2 all differences\n"
+         "  --dx-first[=all]   alias for --decide=1 (state/msg D vars first) or --decide=2 (=all D vars first)\n"
          "  --decide-order=O   0 Mendel (W last step down, then A, E), 1 steps ascending, 2 steps descending\n"
          "  --decide-no-saving always use the initial decision phase (default: last value)\n"
          "  --decide-phases=F  initial decision phases (literals); default: no difference\n"
@@ -1993,6 +2114,7 @@ static void usage() {
          "  --nnue-streak=S    consecutive bad evals required in adaptive mode (default 2)\n"
          "  --nnue-no-ctx      disable 1,024 pair-context features (base 15,360 ablation)\n"
          "  --unsigned-fg-sym  strictly verified (f<->g) SR symmetry breaker (auto-skipped on signed CNFs!)\n"
+         "  --prop-d / --no-prop-d  auto-derive 2-step propositional root units from binary L==R/L!=R + XOR gates (default on)\n"
          "  --diff-phase       force static initial S->phase(-pb.d) on all difference vars (M1/M2-safe)\n"
          "  --bench-cubes=F    in-process cube suite runner (--bench-mode=isolated|daemon)\n"
          "  --bench-cnfs=F     in-process CNF suite runner (pure thread CPU time)\n"
@@ -2026,6 +2148,7 @@ static void usage() {
          "                     (off by default; its reasons have not been audited)\n"
          "  --no-minimize      do not minimise reason clauses\n"
          "  --permanent-reasons CaDiCaL keeps every reason clause (default: it may delete them; --forgettable is accepted)\n"
+         "  --keep-short-reasons=K  with --forgettable: retain minimized reasons of length <= K permanently (capped at 65536; 0=off)\n"
          "  --no-verify-model  skip the check that the CNF implies the SHA model\n"
          "  --seed=N           CaDiCaL seed\n"
          "  --time=S           wall clock limit in seconds\n"
@@ -2045,8 +2168,9 @@ static void usage() {
          "  --implied=FILE     test every clause of FILE on its own, in one process: does a literal of it\n"
          "                     hold at the root, or does the search under its negation end UNSAT within\n"
          "                     --conflicts=N conflicts? What a test learns stays. No final solve call\n"
-         "  --implied-out=F    with --implied: one line per clause, 'r' (a literal holds at the root), 'i'\n"
-         "                     (implied), 'n' (a model falsifies it) or 'u' (undecided), and its conflicts\n"
+         "  --implied-out=F    with --implied: writes header 'shaman implied 1', then one line per clause:\n"
+         "                     'r' (root), 'i' (implied), 'n' (falsified by a model) or 'u' (undecided) + conflicts,\n"
+         "                     ending with footer 'end N' (parsers should strip first and last line)\n"
          "  --model            print the model (v lines)\n"
          "  --expect=E         what a SAT answer must be: collision (default: equal final states,\n"
          "                     one chaining value, different messages) or replay (the model only\n"
@@ -2067,7 +2191,7 @@ int main(int argc, char **argv) {
   // ratio of 0.80 (bench/results.tsv, seeds 5-9).
   po.forgettable = true;
   bool plain = false, verify = true, print_model = false, quiet = false, ae_relation = true;
-  bool elim_e2 = false, dual_e2 = false, comp7 = false, ew_adder = false, w_elim = false, unsigned_fg_sym = false, diff_phase = false;
+  bool elim_e2 = false, dual_e2 = false, comp7 = false, ew_adder = false, w_elim = false, unsigned_fg_sym = false, diff_phase = false, prop_d = true;
   bool ww_explicit = false;
   bool pincer_bits_explicit = false, polar_phase_explicit = false;
   bool need_collision = true;
@@ -2086,6 +2210,8 @@ int main(int argc, char **argv) {
     else if (a == "--ae") ae_relation = true;
     else if (a == "--no-ae") ae_relation = false;
     else if (a.rfind("--decide=", 0) == 0) po.decide = atoi(a.c_str() + 9);
+    else if (a == "--dx-first") po.decide = 1;
+    else if (a == "--dx-first=all") po.decide = 2;
     else if (a.rfind("--decide-order=", 0) == 0) po.decide_order = atoi(a.c_str() + 15);
     else if (a == "--decide-no-saving") po.decide_saving = false;
     else if (a.rfind("--decide-phases=", 0) == 0) decide_phases_path = a.substr(16);
@@ -2214,6 +2340,8 @@ int main(int argc, char **argv) {
     else if (a.rfind("--nnue-streak=", 0) == 0) { po.nnue = true; po.nnue_streak = atoi(a.c_str() + 14); }
     else if (a == "--nnue-no-ctx") { po.nnue = true; po.nnue_ctx = false; }
     else if (a == "--unsigned-fg-sym") unsigned_fg_sym = true;
+    else if (a == "--prop-d") prop_d = true;
+    else if (a == "--no-prop-d") prop_d = false;
     else if (a == "--diff-phase") diff_phase = true;
     else if (a.rfind("--bench-cubes=", 0) == 0) bench_cubes_path = a.substr(14);
     else if (a.rfind("--bench-mode=", 0) == 0) bench_mode = a.substr(13);
@@ -2239,6 +2367,7 @@ int main(int argc, char **argv) {
     else if (a == "--no-minimize") po.minimize = false;
     else if (a == "--forgettable") po.forgettable = true;
     else if (a == "--permanent-reasons") po.forgettable = false;
+    else if (a.rfind("--keep-short-reasons=", 0) == 0) po.keep_short_reasons = atoi(a.c_str() + 21);
     else if (a == "--no-verify-model") verify = false;
     else if (a == "--model") print_model = true;
     else if (a.rfind("--assume=", 0) == 0) assume_path = a.substr(9);
@@ -2329,7 +2458,7 @@ int main(int argc, char **argv) {
 #endif
   if (!bench_cnfs_path.empty()) {
     return run_inprocess_cnf_bench(bench_cnfs_path, plain, ae_relation, elim_e2, comp7,
-                                   ew_adder, w_elim, dual_e2, unsigned_fg_sym, po, v25_cfg, diff_phase,
+                                   ew_adder, w_elim, dual_e2, unsigned_fg_sym, prop_d, po, v25_cfg, diff_phase,
                                    need_collision, sets);
   }
 
@@ -2510,6 +2639,7 @@ int main(int argc, char **argv) {
     }
     S->resize(cnf.nvars);
     for (int l : cnf.lits) S->add(l);
+    if (prop_d) emit_propositional_d_closure(cnf, *S, id == 0);
     for (int l : lemmas) S->add(l);
     if (have_model && unsigned_fg_sym) {
       try_emit_unsigned_fg_sym(cnf, model, *S, id == 0);
@@ -2749,6 +2879,9 @@ int main(int argc, char **argv) {
       printf("c ew-adder: evals %llu implied %llu conflicts %llu\n",
              (unsigned long long) st.ew_evals, (unsigned long long) st.props_ew,
              (unsigned long long) st.confl_ew);
+    if (po.keep_short_reasons > 0)
+      printf("c short-reasons-kept: %llu (<= %d lits)\n",
+             (unsigned long long) st.short_reasons_kept, po.keep_short_reasons);
     if (v25_cfg.any_active()) {
       const auto v25s = v25_read_stats(S);
       printf("c automod-v25(g3m1=%d,phase=%d): restarts=%llu partial=%llu forced=%llu suppressed=%llu phase_ov=%llu\n",

@@ -89,6 +89,29 @@ build/shaman --seed=0 third_party/sha256-data/sfs/encodings/21-sfs.cnf
 python3 tests/test_pairspec.py
 ```
 
+### Bring Your Own SHA-256 CNF (`c q_*` Tags + Recommended Presets)
+
+If you already have your own SHA-256 differential CNF encoder (e.g. T1-eliminated or custom-pruned CNFs), you can attach `shaman`'s exact 4-bit pair-domain propagator directly via `c quotient_model 1` header comments (`tools/quotient_cnf.py` shows the full schema):
+- `c q_word <NAME> <L0..L31> <R0..R31> <D0..D31>` — registers a 32-bit paired word (`0` for omitted/zero `D` vars; `shaman` also auto-derives root `D = 0` / `D = 1` units from binary `L == R` / `L != R` + XOR-gate clauses via `--prop-d`, on by default).
+- `c q_map A|E|W <STEP> <NAME>` — maps registered words to SHA-256 steps (`A[t]`/`E[t]`/`W[t]`).
+- `c q_S0`/`q_S1`/`q_s0`/`q_s1`/`q_ch`/`q_maj`, `c q_ae <STEP> ...`, `c q_ew <STEP> ...`, `c q_delta ...` — wires exact bit-slice, 6-operand virtual EW adder, and modular delta propagation.
+
+**Recommended flag presets on custom SHA-256 CNFs:**
+```bash
+# Multi-hour SAT hunt (forgettable reasons + bounded short-lemma retention, zero RSS bloat):
+build/shaman --model --no-verify-model --threads=4 --share=8 \
+  --w-elim --elim-e2 --dual-e2 --comp7 --ew-adder --carry-knife=5 \
+  --keep-short-reasons=12 --diff-phase --set stabilizeonly=1 --set rephase=0 instance.cnf
+
+# Fast backward-cavity / differential-first screening (--dx-first or --ww-decide=4):
+build/shaman --model --no-verify-model --dx-first --diff-phase \
+  --w-elim --elim-e2 --dual-e2 --comp7 --ew-adder --carry-knife=5 instance.cnf
+
+# Audit propagator reason clauses independently against the raw CNF:
+build/shaman --no-verify-model --ew-adder --carry-knife=5 --audit=/tmp/reasons.txt --time=5 instance.cnf
+build/audit instance.cnf /tmp/reasons.txt 200 2000
+```
+
 Key `shaman` CLI options (`build/shaman --help` for the full list):
 - `--seed=N`, `--time=S`, `--cpu-time=S`, `--conflicts=N`
 - `--threads=N`, `--cores=0,1,...`, `--share=MAX_LEN` (multi-threaded portfolio with clause sharing)

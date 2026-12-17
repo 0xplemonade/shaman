@@ -15,8 +15,10 @@
 #include "wavefront_mcao.hpp"
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace shaman {
@@ -71,6 +73,7 @@ struct PropOptions {
   bool selfcheck = false; // compare the incremental state with a recomputation
   bool minimize = true;  // minimise reason clauses
   bool forgettable = false; // may CaDiCaL delete reason clauses again?
+  int keep_short_reasons = 0; // when forgettable && >0, retain minimized reasons with len <= K permanently (capped)
   int chain_window = 31; // widest window a chain reason may use (31 = all)
   // Decisions made by the propagator before CaDiCaL's own heuristic:
   //   0 none, 1 XOR differences of the state and message words (the
@@ -264,6 +267,7 @@ struct PropStats {
   uint64_t joint_evals = 0, joint_checks = 0, props_joint = 0, confl_joint = 0;
   uint64_t s2_runs = 0, s2_implied = 0, s2_confl = 0;
   uint64_t imported = 0, import_skipped = 0; // clauses taken from `import`, and those left out
+  uint64_t short_reasons_kept = 0; // short reason clauses promoted to permanent external clauses
   // shaman v2.1 telemetry
   uint64_t wc_evals = 0, wc_decisions = 0, ticks_wc = 0;
   uint64_t dir_decisions = 0;
@@ -732,6 +736,9 @@ private:
   struct CharState { int fixed = 0, below = 0, xor_fixed = 0, words = 0, words_xor = 0, wrong = 0, good = 0; };
   std::vector<int> ext_clause; // the imported clause being handed out
   size_t ext_pos = 0;
+  std::deque<std::vector<int>> short_reason_queue;
+  std::unordered_set<uint64_t> short_reason_seen;
+  static constexpr size_t MAX_SHORT_REASONS = 65536;
   CharProfile prof;
   std::vector<CharBit> char_bits;      // the open bits
   std::vector<int> char_need;          // per open word: its open bits, and those with an open difference

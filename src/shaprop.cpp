@@ -3708,6 +3708,16 @@ done:
 // Imported clauses (see `import` in shaprop.hpp)
 // ---------------------------------------------------------------------------
 bool ShaProp::cb_has_external_clause(bool &is_forgettable) {
+  // Promote bounded short minimized reason clauses (--keep-short-reasons=K) as
+  // permanent external clauses at decision level 0 (after restarts).
+  if (!short_reason_queue.empty() && lim.empty()) {
+    ext_clause = std::move(short_reason_queue.front());
+    short_reason_queue.pop_front();
+    ext_pos = 0;
+    is_forgettable = false;
+    stats.short_reasons_kept++;
+    return true;
+  }
   is_forgettable = import_forgettable;
   // levels are tracked only by a propagator that propagates, decides or profiles
   if (!import || !lim.empty() || (!opt.propagate && !opt.decide && !opt.ww && !opt.char_profile)) return false;
@@ -5039,6 +5049,26 @@ void ShaProp::build_reason(int lit) {
   if (__builtin_expect(need_ck, 0)) ck_on_reason(d, rbuf);
   stats.reasons++;
   stats.reason_lits += rbuf.size();
+  if (__builtin_expect(opt.forgettable && opt.keep_short_reasons > 0 &&
+                       rbuf.size() >= 2 && (int) rbuf.size() <= opt.keep_short_reasons &&
+                       short_reason_seen.size() < MAX_SHORT_REASONS, 0)) {
+    bool all_obs = true;
+    for (int rl : rbuf) {
+      const size_t v = (size_t) (rl < 0 ? -(long) rl : (long) rl);
+      if (!v || v >= M.var_pb.size() || M.var_pb[v] < 0) { all_obs = false; break; }
+    }
+    if (all_obs) {
+      std::vector<int> key = rbuf;
+      std::sort(key.begin(), key.end());
+      uint64_t h = 14695981039346656037ULL;
+      for (int rl : key) {
+        h ^= (uint64_t) (uint32_t) rl;
+        h *= 1099511628211ULL;
+      }
+      if (short_reason_seen.insert(h).second)
+        short_reason_queue.push_back(rbuf);
+    }
+  }
   if (audit) {
     audit->insert(audit->end(), rbuf.begin(), rbuf.end());
     audit->push_back(0);
