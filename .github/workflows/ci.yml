@@ -49,6 +49,7 @@ jobs:
           PY
           python3 tools/crosscheck.py /tmp/tiny_unsat.cnf --solvers shaman,shaman-plain,cadical --timeout 15
           python3 tests/test_wrappers.py
+          python3 -O -B tests/test_defensive_regressions.py -v
 
   rust-trail-and-shamagic-rs:
     name: Rust (trail-rs + shamagic-rs)

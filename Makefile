@@ -69,13 +69,16 @@ build/audit: tools/audit.cpp src/model.cpp src/pairtab.cpp src/model.hpp src/pai
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) -I$(CADICAL)/src -o $@ tools/audit.cpp src/model.cpp src/pairtab.cpp $(CADICAL)/build/libcadical.a -lpthread
 
-test: build/test_pairtab build/test_ew_adder build/test_ww_v2 build/test_neural_heuristics test-wordwise test-ww-prop
+test-tools:
+	python3 -O -B tests/test_defensive_regressions.py -v
+
+test: build/test_pairtab build/test_ew_adder build/test_ww_v2 build/test_neural_heuristics test-wordwise test-ww-prop test-tools
 	build/test_pairtab
 	build/test_ew_adder
 	build/test_ww_v2
 	build/test_neural_heuristics
 
-.PHONY: all test test-wordwise test-ww-prop clean
+.PHONY: all test test-wordwise test-ww-prop test-tools clean
 
 clean:
 	rm -f build/*.o build/shaman build/test_pairtab build/test_ew_adder build/test_ww_v2 build/test_neural_heuristics build/test_wordwise build/test_ww_prop build/audit

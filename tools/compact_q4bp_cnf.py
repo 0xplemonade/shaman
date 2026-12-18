@@ -71,37 +71,79 @@ def add_sinz_at_most_k(c, lits: Sequence[int], k: int) -> None:
     c.clauses.append([-lits[n - 1], -s[n - 2][k - 1]])
 
 
+def _strict_int(tok: str, path: Path) -> int:
+    if "_" in tok or not tok:
+        raise ValueError(f"Invalid integer token {tok!r} in {path}")
+    return int(tok, 10)
+
+
+def _is_hex32(tok: str) -> bool:
+    if len(tok) != 8 or "_" in tok:
+        return False
+    try:
+        int(tok, 16)
+        return True
+    except ValueError:
+        return False
+
+
 def parse_cnf(path: Path):
     comments: List[str] = []
     n_vars: Optional[int] = None
+    n_clauses_decl: Optional[int] = None
     clauses: List[Tuple[int, ...]] = []
     qwords: Dict[str, List[int]] = {}
+    qconsts: Dict[str, Tuple[str, str]] = {}
     cur: List[int] = []
     for raw in path.read_text().splitlines():
         s = raw.strip()
         if not s:
             continue
-        if s.startswith("c"):
+        toks = s.split()
+        head = toks[0]
+        if head == "c":
             comments.append(raw)
-            if s.startswith("c q_word "):
-                t = s.split()
-                if len(t) < 4:
+            if len(toks) >= 2 and toks[1] == "q_word":
+                if len(toks) < 4:
                     raise ValueError(f"Malformed c q_word line in {path}: {raw}")
-                qwords[t[2]] = [int(x) for x in t[3:] if x != "|"]
-        elif s.startswith("p cnf"):
+                nm = toks[2]
+                parts = " ".join(toks[3:]).split("|")
+                if len(parts) != 3:
+                    raise ValueError(f"Malformed c q_word '{nm}' in {path}: expected 3 '|'-separated lanes")
+                lanes = [[_strict_int(x, path) for x in part.split()] for part in parts]
+                if any(len(lane) != 32 for lane in lanes):
+                    raise ValueError(f"c q_word '{nm}' must have 32 entries per L/R/D lane in {path}")
+                flat = lanes[0] + lanes[1] + lanes[2]
+                if nm in qwords and qwords[nm] != flat:
+                    raise ValueError(f"Conflicting duplicate c q_word '{nm}' in {path}")
+                qwords[nm] = flat
+            elif len(toks) >= 2 and toks[1] == "q_const":
+                if len(toks) != 5 or not (_is_hex32(toks[3]) and _is_hex32(toks[4])):
+                    raise ValueError(f"Malformed c q_const directive in {path}: {raw}")
+                nm, pair = toks[2], (toks[3].lower(), toks[4].lower())
+                if nm in qconsts and qconsts[nm] != pair:
+                    raise ValueError(f"Conflicting duplicate c q_const '{nm}' in {path}")
+                qconsts[nm] = pair
+        elif head == "p":
             if cur:
                 raise ValueError(f"Unterminated clause before header in {path}")
-            toks = s.split()
-            if len(toks) < 4:
+            if n_vars is not None:
+                raise ValueError(f"Duplicate 'p cnf' header in {path}: {raw}")
+            if len(toks) != 4 or toks[1] != "cnf":
                 raise ValueError(f"Malformed DIMACS header in {path}: {raw}")
-            n_vars = int(toks[2])
-        elif s.startswith("%"):
+            n_vars = _strict_int(toks[2], path)
+            n_clauses_decl = _strict_int(toks[3], path)
+            if n_vars < 0 or n_clauses_decl < 0:
+                raise ValueError(f"Negative DIMACS header counts in {path}: {raw}")
+        elif s == "%":
             break
+        elif s.startswith("%"):
+            raise ValueError(f"Malformed '%' trailer line in {path}: {raw}")
         else:
             if n_vars is None:
                 raise ValueError(f"Clause data before 'p cnf' header in {path}")
-            for tok in s.split():
-                lit = int(tok)
+            for tok in toks:
+                lit = _strict_int(tok, path)
                 if lit == 0:
                     clauses.append(tuple(cur))
                     cur = []
@@ -109,10 +151,16 @@ def parse_cnf(path: Path):
                     if abs(lit) > n_vars:
                         raise ValueError(f"Literal {lit} exceeds declared n_vars={n_vars} in {path}")
                     cur.append(lit)
-    if n_vars is None:
+    if n_vars is None or n_clauses_decl is None:
         raise ValueError(f"Missing 'p cnf' header in {path}")
     if cur:
         raise ValueError(f"Unterminated clause at EOF in {path}: {cur[:8]}")
+    if len(clauses) != n_clauses_decl:
+        raise ValueError(f"Clause count mismatch in {path}: declared {n_clauses_decl}, parsed {len(clauses)}")
+    for nm, vals in qwords.items():
+        for v in vals:
+            if v > n_vars or v < -4:
+                raise ValueError(f"c q_word '{nm}' symbol {v} out of valid range [-4..{n_vars}] in {path}")
     return comments, n_vars, clauses, qwords
 
 

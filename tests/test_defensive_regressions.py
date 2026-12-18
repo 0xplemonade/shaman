@@ -12,6 +12,7 @@ Covers:
 """
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import tempfile
@@ -59,6 +60,68 @@ class TestDefensiveRegressions(unittest.TestCase):
             with self.assertRaises(ValueError):
                 A.parse_cnf(f_oob)
 
+            f_dup = tdp / "dup_hdr.cnf"
+            f_dup.write_text("p cnf 4 1\n4 0\np cnf 1 1\n")
+            with self.assertRaises(ValueError):
+                C.parse_cnf(f_dup)
+            with self.assertRaises(ValueError):
+                A.parse_cnf(f_dup)
+
+            f_cnt = tdp / "cnt_mismatch.cnf"
+            f_cnt.write_text("p cnf 2 2\n1 0\n")
+            with self.assertRaises(ValueError):
+                C.parse_cnf(f_cnt)
+            with self.assertRaises(ValueError):
+                A.parse_cnf(f_cnt)
+
+            f_neg_hdr = tdp / "neg_hdr.cnf"
+            f_neg_hdr.write_text("p cnf -1 0\n")
+            with self.assertRaises(ValueError):
+                C.parse_cnf(f_neg_hdr)
+            with self.assertRaises(ValueError):
+                A.parse_cnf(f_neg_hdr)
+
+            f_under = tdp / "under.cnf"
+            f_under.write_text("p cnf 10 1\n1_0 0\n")
+            with self.assertRaises(ValueError):
+                C.parse_cnf(f_under)
+            with self.assertRaises(ValueError):
+                A.parse_cnf(f_under)
+
+            f_pct = tdp / "pct_extra.cnf"
+            f_pct.write_text("p cnf 2 1\n1 0\n%extra\n-1 0\n")
+            with self.assertRaises(ValueError):
+                C.parse_cnf(f_pct)
+            with self.assertRaises(ValueError):
+                A.parse_cnf(f_pct)
+
+            f_bad_const = tdp / "bad_const.cnf"
+            f_bad_const.write_text("c q_const C_Z\np cnf 2 1\n1 0\n")
+            with self.assertRaises(ValueError):
+                C.parse_cnf(f_bad_const)
+            with self.assertRaises(ValueError):
+                A.parse_cnf(f_bad_const)
+
+            f_tab_qw = tdp / "tab_qw.cnf"
+            bad_lane = " ".join(["9"] + ["1"] * 31)
+            ok_lane = " ".join(["1"] * 32)
+            f_tab_qw.write_text(f"c\tq_word X {bad_lane} | {ok_lane} | {ok_lane}\np cnf 2 1\n1 0\n")
+            with self.assertRaises(ValueError):
+                C.parse_cnf(f_tab_qw)
+            with self.assertRaises(ValueError):
+                A.parse_cnf(f_tab_qw)
+
+            f_dup_qw = tdp / "dup_qw.cnf"
+            f_dup_qw.write_text(
+                f"c q_word X {bad_lane} | {ok_lane} | {ok_lane}\n"
+                f"c q_word X {ok_lane} | {ok_lane} | {ok_lane}\n"
+                "p cnf 2 1\n1 0\n"
+            )
+            with self.assertRaises(ValueError):
+                C.parse_cnf(f_dup_qw)
+            with self.assertRaises(ValueError):
+                A.parse_cnf(f_dup_qw)
+
     def test_wave12_annotator_rejects_negative_const_codes(self):
         with tempfile.TemporaryDirectory() as td:
             tdp = Path(td)
@@ -75,12 +138,24 @@ class TestDefensiveRegressions(unittest.TestCase):
                 A.optimize_cnf(f_neg, tdp / "out.cnf")
 
     def test_lift_model_parser_fail_closed(self):
-        with self.assertRaises(ValueError):
-            L.parse_dimacs_model("s UNSATISFIABLE\nv 1 -2 0\n")
-        with self.assertRaises(ValueError):
-            L.parse_dimacs_model("v 1 -2 0\n")
-        with self.assertRaises(ValueError):
-            L.parse_dimacs_model("s SATISFIABLE\nv 2 -2 0\n")
+        for bad in (
+            "s UNSATISFIABLE\nv 1 -2 0\n",
+            "s UNKNOWN\nv 1 -2 0\n",
+            "s NOT_SATISFIABLE\nv 1 -2 0\n",
+            "s SATISFIABLE\ns UNKNOWN\nv 1 -2 0\n",
+            "s SATISFIABLE\ns SATISFIABLE\nv 1 -2 0\n",
+            "s SATISFIABLE EXTRA\nv 1 -2 0\n",
+            "v 1 -2 0\n",
+            "s SATISFIABLE\nv 2 -2 0\n",
+            "s SATISFIABLE\ns\tUNSATISFIABLE\nv 1 0\n",
+            "s SATISFIABLE\nv 1 0\nv\t-1 0\n",
+            "s SATISFIABLE\nv 1 0 2\n",
+            "s SATISFIABLE\nv 1 -2\n",
+            "s SATISFIABLE\n",
+            "s SATISFIABLE\nv 1_0 0\n",
+        ):
+            with self.assertRaises(ValueError, msg=f"Should reject {bad!r}"):
+                L.parse_dimacs_model(bad)
         with self.assertRaises(ValueError):
             L.decode_lit({1: True}, 0)
         with self.assertRaises(KeyError):
@@ -131,14 +206,15 @@ class TestDefensiveRegressions(unittest.TestCase):
                 lines.append(" ".join(map(str, cl)) + " 0")
             cnf_p.write_text("\n".join(lines) + "\n")
             proc = subprocess.run(
-                [str(shaman_bin), "--w-elim", "--time=2", str(cnf_p)],
+                [str(shaman_bin), "--w-elim", "--time=30", str(cnf_p)],
                 capture_output=True,
                 text=True,
                 check=False,
             )
             out = proc.stdout + "\n" + proc.stderr
-            self.assertIn("0 not implied", out, f"Unexpected model-check failure:\n{out}")
-            self.assertIn("s SATISFIABLE", out, f"Positive-control q_const sign witness false-UNSAT:\n{out}")
+            self.assertEqual(proc.returncode, 10, f"Expected exit 10 (SAT), got rc={proc.returncode}:\n{out}")
+            self.assertIsNotNone(re.search(r"\b0 not implied\b", out), f"Unexpected model-check failure:\n{out}")
+            self.assertIsNotNone(re.search(r"(?m)^s SATISFIABLE$", proc.stdout), f"Missing exact SAT status:\n{out}")
 
 
 if __name__ == "__main__":

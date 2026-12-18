@@ -81,29 +81,50 @@ def _require(cond, msg):
 
 def parse_dimacs_model(text):
     vals = {}
-    saw_sat = False
-    saw_unsat = False
+    statuses = []
+    terminated = False
     for line in text.splitlines():
         st = line.strip()
-        if st.startswith("s ") or st.startswith("S "):
-            if "UNSATISFIABLE" in st.upper():
-                saw_unsat = True
-            elif "SATISFIABLE" in st.upper():
-                saw_sat = True
-        elif st.startswith("v ") or st.startswith("V "):
-            for tok in st.split()[1:]:
-                lit = int(tok)
+        if not st:
+            continue
+        toks = st.split()
+        tag = toks[0].lower()
+        if tag == "s":
+            if len(toks) != 2:
+                raise ValueError(f"Malformed DIMACS status line: {st!r}")
+            status = toks[1].upper()
+            if status not in ("SATISFIABLE", "UNSATISFIABLE", "UNKNOWN"):
+                raise ValueError(f"Unrecognized DIMACS status: {st!r}")
+            statuses.append(status)
+        elif tag == "v":
+            if terminated:
+                raise ValueError("Unexpected 'v' model line after terminating 0")
+            if len(toks) < 2:
+                raise ValueError(f"Empty 'v' model line: {st!r}")
+            for idx, tok in enumerate(toks[1:]):
+                if "_" in tok:
+                    raise ValueError(f"Invalid integer token {tok!r} in model line")
+                lit = int(tok, 10)
                 if lit == 0:
+                    if idx != len(toks) - 2:
+                        raise ValueError(f"Trailing tokens after 0 terminator in model line: {st!r}")
+                    terminated = True
                     break
                 var = abs(lit)
                 val = (lit > 0)
                 if var in vals and vals[var] != val:
                     raise ValueError(f"Contradictory DIMACS model assignment for variable {var}")
                 vals[var] = val
-    if saw_unsat:
-        raise ValueError("Solver output reports UNSATISFIABLE; refusing to parse model")
-    if not saw_sat:
+    if not statuses:
         raise ValueError("Solver output missing 's SATISFIABLE' status line")
+    if len(statuses) != 1:
+        raise ValueError(f"Multiple/ambiguous DIMACS status lines: {statuses}")
+    if statuses[0] != "SATISFIABLE":
+        raise ValueError(f"Solver output reports {statuses[0]}; refusing to parse model")
+    if not terminated:
+        raise ValueError("DIMACS model missing terminating 0 literal")
+    if not vals:
+        raise ValueError("DIMACS model contains no variable assignments")
     return vals
 
 def decode_lit(vals, lit):
@@ -331,17 +352,17 @@ def main():
         S_base = (EL[10] - AL[6] - S1(EL[9]) - ch(EL[9], EL[8], EL[7]) - K40[10]) & M32
         if b_top == 29:
             e6_var = meta.get("e6_b29_var")
-            want_e6_b29 = (1 if vals.get(int(e6_var), False) else 0) if e6_var is not None else 0
+            want_e6_b29 = (1 if decode_lit(vals, int(e6_var)) else 0) if e6_var is not None else 0
             WL[10] = w10_anti_borrow_b29(S_base, want_e6_b29, dw9=DW[9])
             WR[10] = (WL[10] ^ (1 << 29)) & M32
         elif b_top == 30:
             e6_var = meta.get("e6_b30_var")
-            want_e6_b30 = (1 if vals.get(int(e6_var), False) else 0) if e6_var is not None else 0
+            want_e6_b30 = (1 if decode_lit(vals, int(e6_var)) else 0) if e6_var is not None else 0
             WL[10] = w10_anti_borrow_b30(S_base, want_e6_b30, dw9=DW[9])
             WR[10] = (WL[10] ^ (1 << 30)) & M32
         else:
             c31_var = meta.get("c31_var")
-            c31_val = (1 if vals.get(int(c31_var), False) else 0) if c31_var is not None else 0
+            c31_val = (1 if decode_lit(vals, int(c31_var)) else 0) if c31_var is not None else 0
             want_e6_msb = ((EL[7] >> 31) & 1) ^ c31_val
             WL[10] = w10_anti_borrow(S_base, want_e6_msb, dw9=DW[9])
             WR[10] = (WL[10] ^ 0x80000000) & M32
