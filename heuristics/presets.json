@@ -66,5 +66,17 @@
   "wc-v2-nnue": {
     "description": "Combined WeightCraft v2 neural opening prior + SHA-NNUE-CF adaptive soft restarts + full algebraic delta propagation",
     "flags": ["--wc-v2", "--nnue", "--nnue-mode=adaptive", "--w-elim", "--elim-e2", "--dual-e2", "--comp7", "--ew-adder", "--gauss-stride2", "--ww-decide=2"]
+  },
+  "wave12-ram-keep8": {
+    "description": "Wave-12 QS 1-thread RAM-Keep champion (~35 MB RSS): full algebraic + native GF(2) Gauss + congruence + carry-knife + diff-phase + --keep=8",
+    "flags": ["--w-elim", "--elim-e2", "--dual-e2", "--comp7", "--ew-adder", "--carry-knife=5", "--set", "stabilizeonly=1", "--set", "rephase=0", "--set", "congruence=1", "--diff-phase", "--gauss", "--keep=8"]
+  },
+  "wave12-shared-ram10": {
+    "description": "Wave-12 QS multi-thread Shared-RAM pool champion: full algebraic + native GF(2) Gauss + congruence + carry-knife + diff-phase + --share=10",
+    "flags": ["--w-elim", "--elim-e2", "--dual-e2", "--comp7", "--ew-adder", "--carry-knife=5", "--set", "stabilizeonly=1", "--set", "rephase=0", "--set", "congruence=1", "--diff-phase", "--gauss", "--share=10"]
+  },
+  "wave12-scp-keep8": {
+    "description": "Wave-12 QS complementary SHA-carry-phase 1-thread RAM-Keep arm (--sha-carry-phase --set phase=0 --keep=8)",
+    "flags": ["--w-elim", "--elim-e2", "--dual-e2", "--comp7", "--ew-adder", "--carry-knife=5", "--set", "stabilizeonly=1", "--set", "rephase=0", "--set", "congruence=1", "--sha-carry-phase", "--set", "phase=0", "--keep=8"]
   }
 }

@@ -26,7 +26,7 @@ RESEARCH_BINS := \
 	research/mps_fwi_blackwell \
 	research/r41_r42_tail_probe
 
-all: verify_cpu_ref gpu_trail_prop sha256_schedule_blaster
+all: verify_cpu_ref test_s21_hflip_cpu gpu_trail_prop gpu_pure12k_vram_dpll_s21 sha256_schedule_blaster
 
 research: $(RESEARCH_BINS)
 
@@ -36,19 +36,26 @@ research/%: research/%.cu
 verify_cpu_ref: verify_cpu_ref.cpp sha256_4bp.cuh
 	$(CXX) -O3 -std=c++17 -Wall -Wextra verify_cpu_ref.cpp -o verify_cpu_ref
 
+test_s21_hflip_cpu: test_s21_hflip_cpu.cpp gpu_pure12k_vram_dpll_s21.cu sha256_4bp.cuh
+	$(CXX) -O3 -std=c++17 -Wall -Wextra -DS21_CPU_UNIT_TEST test_s21_hflip_cpu.cpp -o test_s21_hflip_cpu
+
 gpu_trail_prop: gpu_trail_prop.cu sha256_4bp.cuh
 	$(NVCC) $(NVCC_FLAGS) $(GENCODE) gpu_trail_prop.cu -o gpu_trail_prop
+
+gpu_pure12k_vram_dpll_s21: gpu_pure12k_vram_dpll_s21.cu sha256_4bp.cuh
+	$(NVCC) $(NVCC_FLAGS) $(GENCODE) gpu_pure12k_vram_dpll_s21.cu -o gpu_pure12k_vram_dpll_s21
 
 sha256_schedule_blaster: sha256_schedule_blaster.cu
 	$(NVCC) $(NVCC_FLAGS) $(GENCODE) sha256_schedule_blaster.cu -o sha256_schedule_blaster
 
-test-cpu: verify_cpu_ref
+test-cpu: verify_cpu_ref test_s21_hflip_cpu
 	./verify_cpu_ref
+	./test_s21_hflip_cpu
 
 test-gpu: gpu_trail_prop
 	./gpu_trail_prop
 
 clean:
-	rm -f verify_cpu_ref gpu_trail_prop sha256_schedule_blaster $(RESEARCH_BINS)
+	rm -f verify_cpu_ref test_s21_hflip_cpu gpu_trail_prop gpu_pure12k_vram_dpll_s21 sha256_schedule_blaster $(RESEARCH_BINS)
 
 .PHONY: all research test-cpu test-gpu clean

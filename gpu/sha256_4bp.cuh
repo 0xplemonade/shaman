@@ -211,6 +211,10 @@ HD uint32_t rotl32(uint32_t x, uint32_t r) {
 HD int popc32(uint32_t x) {
 #ifdef __CUDA_ARCH__
     return __popc(x);
+#elif defined(_MSC_VER)
+    x = x - ((x >> 1) & 0x55555555u);
+    x = (x & 0x33333333u) + ((x >> 2) & 0x33333333u);
+    return (int)((((x + (x >> 4)) & 0x0F0F0F0Fu) * 0x01010101u) >> 24);
 #else
     return __builtin_popcount(x);
 #endif
