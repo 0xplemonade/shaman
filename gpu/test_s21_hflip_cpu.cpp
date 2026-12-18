@@ -51,9 +51,9 @@ static HFlipWitness make_hflip_witness(std::mt19937 &rng, int a16_br, int e20_br
     uint32_t a16_x = (1u << 31);
     w.A16L = (rng() | a16_u) & (~a16_n);
     w.A16R = w.A16L ^ (a16_u | a16_n | a16_x);
-    assert((uint32_t)(w.A16L - w.A16R) == 0x86020000u);
-    assert((uint32_t)(w.A16R - w.A16L) == 0x79fe0000u);
-    assert((w.A16L ^ w.A16R) == (a16_br == 0 ? 0x86020000u : 0x8a020000u));
+    CHECK((uint32_t)(w.A16L - w.A16R) == 0x86020000u, "make_hflip_witness A16L-A16R mismatch");
+    CHECK((uint32_t)(w.A16R - w.A16L) == 0x79fe0000u, "make_hflip_witness A16R-A16L mismatch");
+    CHECK((w.A16L ^ w.A16R) == (a16_br == 0 ? 0x86020000u : 0x8a020000u), "make_hflip_witness A16 XOR mismatch");
 
     // A17: free bit 31 (explicitly set to a17_msb to test both == and != A16L[31]!), bit 26 = 0
     w.A17 = (rng() & ~(1u << 26) & ~(1u << 31)) | ((uint32_t)(a17_msb & 1) << 31);
@@ -67,7 +67,7 @@ static HFlipWitness make_hflip_witness(std::mt19937 &rng, int a16_br, int e20_br
     uint32_t e20_n = (e20_br == 0) ? 0u : (1u<<25);
     w.E20L = (rng() | e20_u) & (~e20_n);
     w.E20R = w.E20L ^ (e20_u | e20_n);
-    assert((uint32_t)(w.E20L - w.E20R) == 0x06020000u);
+    CHECK((uint32_t)(w.E20L - w.E20R) == 0x06020000u, "make_hflip_witness E20L-E20R mismatch");
 
     // S0d18: flips at {9, 18, 29}
     uint32_t s0_mask = (1u<<9)|(1u<<18)|(1u<<29);
@@ -157,16 +157,24 @@ static void verify_hflip_witness(const HFlipWitness &w, bool split_e19, bool set
 
 static bool run_spec_check(const std::string &path, int s21_mode, int gf2_weq, bool split_e19,
                            int &oa, int &oe, int &da, int &de, Core11C *out_st = nullptr) {
+    oa = oe = da = de = 0;
     Core11C root{};
-    CHECK(load_spec_file(path, root, true), "Failed to open spec: %s", path.c_str());
-    if (gf2_weq && build_host_wgrp_tables()) return true;
+    if (out_st) *out_st = root;
+    if (!load_spec_file(path, root, true)) {
+        CHECK(false, "Failed to load valid spec: %s", path.c_str());
+        return true;
+    }
+    if (gf2_weq && build_host_wgrp_tables()) {
+        if (out_st) *out_st = root;
+        return true;
+    }
     std::vector<uint32_t> h16_lh, h16_hl, h12_lh, h12_hl;
     bool has16 = build_half_proj_tables(8, h16_lh, h16_hl);
     bool has12 = build_half_proj_tables(4, h12_lh, h12_hl);
     WProjTables wt{has16?h16_lh.data():nullptr, has16?h16_hl.data():nullptr,
                    has12?h12_lh.data():nullptr, has12?h12_hl.data():nullptr, has16?1:0, has12?1:0};
     bool bad = prop_c11_full(root, wt, 24, s21_mode, gf2_weq, split_e19);
-    count_open_and_dom(root, oa, oe, da, de);
+    if (!bad) count_open_and_dom(root, oa, oe, da, de);
     if (out_st) *out_st = root;
     return bad;
 }
@@ -241,23 +249,24 @@ int main(int argc, char **argv) {
     }
     for (const auto &sp : specs) {
         if (base.empty()) break;
-        int oa0, oe0, da0, de0, oa1, oe1, da1, de1, oa2, oe2, da2, de2;
-        Core11C st0, st1, st2;
+        int oa0=0, oe0=0, da0=0, de0=0, oa1=0, oe1=0, da1=0, de1=0, oa2=0, oe2=0, da2=0, de2=0;
+        Core11C st0{}, st1{}, st2{};
         bool b0 = run_spec_check(base + sp, S21_OFF,       0, false, oa0, oe0, da0, de0, &st0);
         bool b1 = run_spec_check(base + sp, S21_B31_HFLIP, 1, false, oa1, oe1, da1, de1, &st1);
         bool b2 = run_spec_check(base + sp, S21_B31_HFLIP, 1, true,  oa2, oe2, da2, de2, &st2);
         std::printf("  %-40s\n", sp.c_str());
-        std::printf("    OFF       : %s | rootOpen=%3d (A=%3d,E=%3d) dom=%4d\n", b0?"CONTRA":"OK    ", oa0+oe0, oa0, oe0, da0+de0);
-        std::printf("    --s21-hf  : %s | rootOpen=%3d (A=%3d,E=%3d) dom=%4d  [dOpen=%+d, dDom=%+d]\n",
-                    b1?"CONTRA":"OK    ", oa1+oe1, oa1, oe1, da1+de1, (oa1+oe1)-(oa0+oe0), (da1+de1)-(da0+de0));
-        std::printf("    +split19  : %s | rootOpen=%3d (A=%3d,E=%3d) dom=%4d  [dOpen=%+d, dDom=%+d]\n",
-                    b2?"CONTRA":"OK    ", oa2+oe2, oa2, oe2, da2+de2, (oa2+oe2)-(oa0+oe0), (da2+de2)-(da0+de0));
-        std::printf("      A16: %s\n", word_to_str(st1.A[12]).c_str());
-        std::printf("      E16: %s\n", word_to_str(st1.E[12]).c_str());
-        std::printf("      E17: %s\n", word_to_str(st1.E[13]).c_str());
         CHECK(!b0, "Baseline failed on %s", sp.c_str());
         CHECK(!b1, "--s21-hflip false contradiction on %s!", sp.c_str());
         CHECK(!b2, "--s21-hflip +split19 false contradiction on %s!", sp.c_str());
+        if (b0 || b1 || b2) continue;
+        std::printf("    OFF       : OK     | rootOpen=%3d (A=%3d,E=%3d) dom=%4d\n", oa0+oe0, oa0, oe0, da0+de0);
+        std::printf("    --s21-hf  : OK     | rootOpen=%3d (A=%3d,E=%3d) dom=%4d  [dOpen=%+d, dDom=%+d]\n",
+                    oa1+oe1, oa1, oe1, da1+de1, (oa1+oe1)-(oa0+oe0), (da1+de1)-(da0+de0));
+        std::printf("    +split19  : OK     | rootOpen=%3d (A=%3d,E=%3d) dom=%4d  [dOpen=%+d, dDom=%+d]\n",
+                    oa2+oe2, oa2, oe2, da2+de2, (oa2+oe2)-(oa0+oe0), (da2+de2)-(da0+de0));
+        std::printf("      A16: %s\n", word_to_str(st1.A[12]).c_str());
+        std::printf("      E16: %s\n", word_to_str(st1.E[12]).c_str());
+        std::printf("      E17: %s\n", word_to_str(st1.E[13]).c_str());
         CHECK((oa1+oe1) < (oa0+oe0) || (da1+de1) < (da0+de0), "--s21-hflip did not tighten %s!", sp.c_str());
         // Verify bit 31 of E16 is NOT wrongly forced to '-'!
         CHECK(word_to_str(st1.E[12])[0] != '-', "E16[31] wrongly locked to '-' on H-Flip %s!", sp.c_str());
@@ -267,18 +276,23 @@ int main(int argc, char **argv) {
         CHECK(word_to_str(st1.A[13])[0] == '-', "A17[31] must stay '-' on H-Flip %s!", sp.c_str());
     }
 
-    // 4. Test real SAT H-Flip witnesses dumped from shaman_v25 (read from hflip_sat_witnesses.txt if present)
+    // 4. Test real SAT H-Flip witnesses dumped from shaman (read from hflip_sat_witnesses.txt if present)
     std::ifstream wf(base.empty() ? std::string("") : (base + "hflip_sat_witnesses.txt"));
     if (wf.is_open()) {
         int n_real = 0, bf = g_failures;
         std::string line;
+        int lno = 0;
         while (std::getline(wf, line)) {
+            ++lno;
             if (line.empty() || line[0] == '#') continue;
             std::istringstream iss(line);
-            std::string lbl;
+            std::string lbl, trailing;
             uint32_t a14L,a14R,a15L,a15R,a16L,a16R,a17,e14L,e14R,e15L,e15R,e16L,e16R,e17L,e17R;
             if (!(iss >> lbl >> std::hex >> a14L >> a14R >> a15L >> a15R >> a16L >> a16R >> a17
-                      >> e14L >> e14R >> e15L >> e15R >> e16L >> e16R >> e17L >> e17R)) continue;
+                      >> e14L >> e14R >> e15L >> e15R >> e16L >> e16R >> e17L >> e17R) || (iss >> trailing)) {
+                CHECK(false, "Malformed witness row at line %d", lno);
+                continue;
+            }
             reset_host_constraints();
             Core11C st{};
             for (int i = 0; i < 15; ++i) { st.A[i] = Word4BP::any(); st.E[i] = Word4BP::any(); }
@@ -308,8 +322,13 @@ int main(int argc, char **argv) {
             CHECK(st.E[13].contains_pair(e17L, e17R), "E17 pruned on real witness %s", lbl.c_str());
             ++n_real;
         }
-        std::printf("\n[TEST 4] Real shaman_v25 SAT H-Flip witnesses (Step 18 + S21_B31_HFLIP): %d witnesses -> %s\n",
+        CHECK(n_real > 0, "Witness fixture file opened with 0 valid rows!");
+        std::printf("\n[TEST 4] Real shaman SAT H-Flip witnesses (Step 18 + S21_B31_HFLIP): %d witnesses -> %s\n",
                     n_real, (g_failures == bf && n_real > 0) ? "PASS (0 false rejections!)" : "FAIL!");
+    } else if (base.empty()) {
+        std::printf("\n[TEST 3-4] Fixture-dir tests SKIPPED (pass spec directory as argv[1] to enable).\n");
+    } else {
+        std::printf("\n[TEST 4] Optional witness file %shflip_sat_witnesses.txt not present (SKIPPED).\n", base.c_str());
     }
 
     std::printf("\n===========================================================================\n");

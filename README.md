@@ -158,7 +158,7 @@ See [gpu/README.md](gpu/README.md) for details on Mapping A (warp Kogge–Stone 
 
 ## 4. Premade Heuristics & Writing New Ones (`heuristics/`, `docs/HEURISTICS.md`)
 
-`shaman` ships with **20 ready-to-use heuristic presets** in [`heuristics/presets.json`](heuristics/presets.json) (`default`, `ww-classic`, `ww-fixed`, `ww-pruned`, `ww-msb`, `mendel-msb`, `step-desc`, `portfolio-4t`, `ww-v2`, `hybrid-middleout`, `carry-knife`, `wavefront-energy`, `seismic-etas`, `pincer-combo`, `wc-v2`, `nnue-adaptive`, `wc-v2-nnue`, **`wave12-ram-keep8`**, **`wave12-shared-ram10`**, **`wave12-scp-keep8`**) usable via `tools/shamagic.py run ... --preset <NAME>`, plus a template zero-C++ phase-bias generator ([`heuristics/example_phase_gen.py`](heuristics/example_phase_gen.py)).
+`shaman` ships with **20 heuristic presets** in [`heuristics/presets.json`](heuristics/presets.json) (**19** ready-to-use in the default build: `default`, `ww-classic`, `ww-fixed`, `ww-pruned`, `ww-msb`, `mendel-msb`, `step-desc`, `portfolio-4t`, `ww-v2`, `hybrid-middleout`, `carry-knife`, `wavefront-energy`, `seismic-etas`, `pincer-combo`, `wc-v2`, `nnue-adaptive`, `wc-v2-nnue`, **`wave12-ram-keep8`**, **`wave12-shared-ram10`**; plus **`wave12-scp-keep8`**, which requires building with `make SHAMAN_CADICAL_V25=1`) usable via `tools/shamagic.py run ... --preset <NAME>`, plus a template zero-C++ phase-bias generator ([`heuristics/example_phase_gen.py`](heuristics/example_phase_gen.py)).
 
 See **[`docs/HEURISTICS.md`](docs/HEURISTICS.md)** for a complete guide to:
 - selecting and tuning the premade presets,

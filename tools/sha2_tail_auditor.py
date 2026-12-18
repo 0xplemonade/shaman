@@ -179,6 +179,10 @@ def _check(cond, msg="verification check failed"):
 
 def verify_21r_witness(st1_17, st2_17, W1_10_25, W2_10_25):
     """Deterministically verify a 21-round (Steps 18..38) full-schedule SHA-256 tail collision."""
+    _check(len(W1_10_25) == 16 and len(W2_10_25) == 16,
+           "W1_10_25 and W2_10_25 must each contain exactly 16 uint32 words")
+    _check(all(0 <= w <= M32 for w in W1_10_25) and all(0 <= w <= M32 for w in W2_10_25),
+           "Message schedule words must be 32-bit unsigned integers")
     W1, W2 = list(W1_10_25), list(W2_10_25)
     for i in range(16, 29):
         W1.append((s1(W1[i-2]) + W1[i-7] + s0(W1[i-15]) + W1[i-16]) & M32)
@@ -191,6 +195,14 @@ def verify_21r_witness(st1_17, st2_17, W1_10_25, W2_10_25):
         sb = sha256_step(*sb, K256[18 + idx], W2[8 + idx])
     _check(sa == sb, "Step-38 states did not collide!")
     return sa
+
+
+def _fmt_rate_log2(hits, trials):
+    if trials <= 0:
+        return "untested"
+    if hits <= 0:
+        return "0 (no hits)"
+    return f"2^{math.log2(hits / trials):.3f}"
 
 def causal_verify_core(core, seed=139011, n18=1<<21, n25=1<<18, check_t10_17=False,
                        solver=None, drat_out=None, drat_trim=None, tlim=30):
@@ -236,12 +248,16 @@ def causal_verify_core(core, seed=139011, n18=1<<21, n25=1<<18, check_t10_17=Fal
                     if ((a20 >> 31) & 1) == want_msb:
                         hz += 1
                         if win is None: win = (x, y, cz)
-    p19 = hy / max(ty, 1); p20 = hz / max(tz, 1)
-    print(f"  [CAUSAL R18..20] R18(xi=0)={len(xs0)}/{n18} (2^{math.log2(p18):.3f}) | "
-          f"R19={hy}/{ty} (2^{math.log2(p19):.3f}) | R20={hz}/{tz} (2^{math.log2(p20):.3f}) "
-          f"-> joint 2^{math.log2(p18*p19*p20):.3f}")
+    joint_str = (
+        f"2^{math.log2((len(xs0) / n18) * (hy / ty) * (hz / tz)):.3f}"
+        if (len(xs0) > 0 and ty > 0 and hy > 0 and tz > 0 and hz > 0)
+        else "n/a (0 hits in >=1 stage)"
+    )
+    print(f"  [CAUSAL R18..20] R18(xi=0)={len(xs0)}/{n18} ({_fmt_rate_log2(len(xs0), n18)}) | "
+          f"R19={hy}/{ty} ({_fmt_rate_log2(hy, ty)}) | R20={hz}/{tz} ({_fmt_rate_log2(hz, tz)}) "
+          f"-> joint {joint_str}")
     if win is None:
-        print("  [NOTE] No R18..20 hit sampled with this seed/budget; increase --n18 or try another --seed.")
+        print("  [NOTE] No R18..20 hit sampled with this seed/budget; try another --seed or increase n18 in code.")
         return
     x, y, z = win
     E14 = 0
@@ -263,20 +279,27 @@ def causal_verify_core(core, seed=139011, n18=1<<21, n25=1<<18, check_t10_17=Fal
         if sa[:7] == sb[:7] and (sa[7] ^ sb[7]) == H:
             h25 += 1
             if hit_w is None: hit_w = (w21, w22, w23, w25)
-    print(f"  [CAUSAL Steps 21..25] {h25}/{n25} (exact pred {n25/16384:.1f}, ratio={h25/(n25/16384):.3f})")
+    pred25 = n25 / 16384 if n25 > 0 else 0.0
+    ratio25 = f"{h25 / pred25:.3f}" if pred25 > 0 else "n/a"
+    print(f"  [CAUSAL Steps 21..25] {h25}/{n25} (exact pred {pred25:.1f}, ratio={ratio25})")
     if hit_w is None:
-        print("  [NOTE] No Steps 21..25 hit sampled with this seed/budget; increase --n25 or try another --seed.")
+        print("  [NOTE] No Steps 21..25 hit sampled with this seed/budget; try another --seed or increase n25 in code.")
         return
     W21, W22, W23, W25 = hit_w
     T_good, mask11 = 0x40018341, 0x14044aa8
-    while True:
+    W12 = W12p = W11 = W11p = None
+    for _ in range(1 << 20):
         c12 = rng.getrandbits(32) | 0x00205000; c12p = (c12 - 0x00205000) & M32
         dw11 = (s0(c12) - s0(c12p)) & M32
         w11 = (rng.getrandbits(32) & (~mask11 & M32)) | ((~s0(c12)) & mask11)
         if ((s0((w11 + dw11) & M32) - s0(w11)) & M32) == ((-T_good) & M32):
             W12, W12p, W11, W11p = c12, c12p, w11, (w11 + dw11) & M32; break
+    if W12 is None:
+        print("  [NOTE] W11/W12 schedule witness search hit iteration cap (2^20).")
+        return
     W16, W16p, W17, W17p = 0x27e0cad5, 0x36e0ead5, 0x6994ef90, 0xe994ef90
-    while True:
+    witness_found = False
+    for _ in range(1 << 20):
         w24 = rng.getrandbits(32); w24p = (w24 + Z0) & M32
         w10 = rng.getrandbits(32); w10p = w10 ^ H
         w26 = (s1(w24) + W19 + s0(W11) + w10) & M32
@@ -284,12 +307,13 @@ def causal_verify_core(core, seed=139011, n18=1<<21, n25=1<<18, check_t10_17=Fal
         if (w26 ^ w26p) != H or ((s1(w26p) - s1(w26)) & M32) != ((W12 - W12p) & M32): continue
         W1 = [w10, W11, W12, 0, 0, 0, W16, W17, W18, W19, W20, W21, W22, W23, w24, W25]
         W2 = [w10p, W11p, W12p, 0, 0, 0, W16p, W17p, W18, W19, W20, W21, W22, W23, w24p, W25]
-        try:
-            final = verify_21r_witness(st1_17, st2_17, W1, W2)
-            print(f"  [21-ROUND WITNESS VERIFIED] Step-38 collision = {[f'{v:#010x}' for v in final[:4]]}...")
-            break
-        except (AssertionError, RuntimeError):
-            continue
+        final = verify_21r_witness(st1_17, st2_17, W1, W2)
+        print(f"  [21-ROUND WITNESS VERIFIED] Step-38 collision = {[f'{v:#010x}' for v in final[:4]]}...")
+        witness_found = True
+        break
+    if not witness_found:
+        print("  [NOTE] W24/W26 schedule witness search hit iteration cap (2^20).")
+        return
     if check_t10_17:
         if CNF is None:
             raise RuntimeError("--check-t10-17 requires optional external module `_sat_core` (not bundled)")

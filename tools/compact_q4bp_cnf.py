@@ -72,19 +72,47 @@ def add_sinz_at_most_k(c, lits: Sequence[int], k: int) -> None:
 
 
 def parse_cnf(path: Path):
-    comments, n_vars, clauses, qwords = [], 0, [], {}
-    for line in path.read_text().splitlines():
-        if line.startswith("c"):
-            comments.append(line)
-            if line.startswith("c q_word "):
-                t = line.split()
+    comments: List[str] = []
+    n_vars: Optional[int] = None
+    clauses: List[Tuple[int, ...]] = []
+    qwords: Dict[str, List[int]] = {}
+    cur: List[int] = []
+    for raw in path.read_text().splitlines():
+        s = raw.strip()
+        if not s:
+            continue
+        if s.startswith("c"):
+            comments.append(raw)
+            if s.startswith("c q_word "):
+                t = s.split()
+                if len(t) < 4:
+                    raise ValueError(f"Malformed c q_word line in {path}: {raw}")
                 qwords[t[2]] = [int(x) for x in t[3:] if x != "|"]
-        elif line.startswith("p cnf"):
-            n_vars = int(line.split()[2])
-        elif line.strip():
-            lits = [int(x) for x in line.split()[:-1]]
-            if lits:
-                clauses.append(tuple(lits))
+        elif s.startswith("p cnf"):
+            if cur:
+                raise ValueError(f"Unterminated clause before header in {path}")
+            toks = s.split()
+            if len(toks) < 4:
+                raise ValueError(f"Malformed DIMACS header in {path}: {raw}")
+            n_vars = int(toks[2])
+        elif s.startswith("%"):
+            break
+        else:
+            if n_vars is None:
+                raise ValueError(f"Clause data before 'p cnf' header in {path}")
+            for tok in s.split():
+                lit = int(tok)
+                if lit == 0:
+                    clauses.append(tuple(cur))
+                    cur = []
+                else:
+                    if abs(lit) > n_vars:
+                        raise ValueError(f"Literal {lit} exceeds declared n_vars={n_vars} in {path}")
+                    cur.append(lit)
+    if n_vars is None:
+        raise ValueError(f"Missing 'p cnf' header in {path}")
+    if cur:
+        raise ValueError(f"Unterminated clause at EOF in {path}: {cur[:8]}")
     return comments, n_vars, clauses, qwords
 
 
@@ -132,26 +160,47 @@ def write_cnf(path: Path, comments, n_vars, clauses):
             f.write(cm + "\n")
         f.write(f"p cnf {n_vars} {len(clauses)}\n")
         for cl in clauses:
-            f.write(" ".join(map(str, cl)) + " 0\n")
+            if cl:
+                f.write(" ".join(map(str, cl)) + " 0\n")
+            else:
+                f.write("0\n")
 
 
 def inject_wave12_qs(cnf_path: Path) -> Tuple[int, int]:
     """Append Wave-12 native message-schedule GF(2) XOR systems (c q_s0/c q_s1) + w-elim q_deltas."""
     comments, n_vars, clauses, _ = parse_cnf(cnf_path)
     qw: Dict[str, Tuple[List[int], List[int], List[int]]] = {}
+    qconsts: set[str] = set()
     for ln in comments:
         if ln.startswith("c q_word "):
             toks = ln.split()
             nm = toks[2]
             parts = " ".join(toks[3:]).split("|")
-            if len(parts) == 3:
-                qw[nm] = (
-                    [int(x) for x in parts[0].split()],
-                    [int(x) for x in parts[1].split()],
-                    [int(x) for x in parts[2].split()],
-                )
+            if len(parts) != 3:
+                raise ValueError(f"Malformed c q_word '{nm}' in {cnf_path}")
+            lanes = (
+                [int(x) for x in parts[0].split()],
+                [int(x) for x in parts[1].split()],
+                [int(x) for x in parts[2].split()],
+            )
+            if any(len(lane) != 32 for lane in lanes):
+                raise ValueError(f"c q_word '{nm}' must have 32 entries per L/R/D lane")
+            if nm in qw and qw[nm] != lanes:
+                raise ValueError(f"Conflicting duplicate c q_word '{nm}' in {cnf_path}")
+            qw[nm] = lanes
+        elif ln.startswith("c q_const "):
+            toks = ln.split()
+            if len(toks) >= 3:
+                qconsts.add(toks[2])
     if not all(k in qw for k in ("W12", "W16", "W17")):
         return n_vars, len(clauses)
+    for req in ("W12", "W16", "W17"):
+        L_req, R_req, _ = qw[req]
+        if any(v < 1 or v > n_vars for v in L_req) or any(v < 1 or v > n_vars for v in R_req):
+            raise ValueError(
+                f"c q_word '{req}' contains non-positive or out-of-range variable IDs "
+                f"(constant lane codes -1..-4 are unsupported here)"
+            )
     extra_cls: List[Tuple[int, ...]] = []
     nv = n_vars
 
@@ -175,6 +224,7 @@ def inject_wave12_qs(cnf_path: Path) -> Tuple[int, int]:
         return z
 
     extra_cmts: List[str] = []
+    existing_cmts = set(comments)
     for kind, out_nm, in_nm in (
         ("q_s0", "s0_W12", "W12"),
         ("q_s0", "s0_W16", "W16"),
@@ -182,6 +232,8 @@ def inject_wave12_qs(cnf_path: Path) -> Tuple[int, int]:
         ("q_s0", "s0_W17", "W17"),
         ("q_s1", "s1_W17", "W17"),
     ):
+        if out_nm in qw:
+            continue
         L, R, _ = qw[in_nm]
         oL, oR, oD = [], [], []
         for j in range(32):
@@ -195,17 +247,22 @@ def inject_wave12_qs(cnf_path: Path) -> Tuple[int, int]:
                 vr = xor3(*r_in) if len(r_in) == 3 else xor2(*r_in)
                 vd = 0 if vl == vr else xor2(vl, vr)
             oL.append(vl); oR.append(vr); oD.append(vd)
+        qw[out_nm] = (oL, oR, oD)
         extra_cmts.append(f"c q_word {out_nm} " + " ".join(map(str, oL)) + " | " + " ".join(map(str, oR)) + " | " + " ".join(map(str, oD)))
         extra_cmts.append(f"c {kind} {out_nm} {in_nm}")
 
-    extra_cmts.extend([
-        "c q_delta w 27 +s0_W12 +dW11_free",
-        "c q_delta w 31 +s0_W16 -C_Z",
-        "c q_delta w 18 +s1_W16 +dW11_free",
-        "c q_delta w 18 +s1_W16 -s0_W12",
-        "c q_delta w 32 +s0_W17 +dW9_free",
-        "c q_delta w 19 +s1_W17 +W12",
-    ])
+    known_syms = set(qw.keys()) | qconsts
+    cand_qdeltas = [
+        ("c q_delta w 27 +s0_W12 +dW11_free", ("s0_W12", "dW11_free")),
+        ("c q_delta w 31 +s0_W16 -C_Z", ("s0_W16", "C_Z")),
+        ("c q_delta w 18 +s1_W16 +dW11_free", ("s1_W16", "dW11_free")),
+        ("c q_delta w 18 +s1_W16 -s0_W12", ("s1_W16", "s0_W12")),
+        ("c q_delta w 32 +s0_W17 +dW9_free", ("s0_W17", "dW9_free")),
+        ("c q_delta w 19 +s1_W17 +W12", ("s1_W17", "W12")),
+    ]
+    for qd, req_syms in cand_qdeltas:
+        if all(sym in known_syms for sym in req_syms) and qd not in existing_cmts:
+            extra_cmts.append(qd)
     all_cls = list(clauses) + extra_cls
     write_cnf(cnf_path, comments + extra_cmts, nv, all_cls)
     return nv, len(all_cls)

@@ -904,22 +904,75 @@ HD uint32_t get_m4(const Word4BP &w, int b) {
     return (((w.m00>>b)&1u)<<0)|(((w.m01>>b)&1u)<<1)|(((w.m10>>b)&1u)<<2)|(((w.m11>>b)&1u)<<3);
 }
 
-static Word4BP parse_gc_word(const std::string &s) {
-    Word4BP w{}; w.m00=w.m01=w.m10=w.m11=0u;
+static bool parse_gc_word_strict(const std::string &s, Word4BP &w) {
+    if (s.size() != 32) return false;
+    w.m00=w.m01=w.m10=w.m11=0u;
     for (int i=0;i<32;++i) {
-        char c=s[i]; int b=31-i; uint32_t m=0xFu;
+        char c=s[i]; int b=31-i; uint32_t m=0u;
         switch(c) {
             case '-': case '=': m=0x9u; break; case '0': m=0x1u; break; case '1': m=0x8u; break;
             case 'u': m=0x4u; break; case 'n': m=0x2u; break; case 'x': m=0x6u; break;
             case '?': m=0xFu; break; case '3': m=0x3u; break; case '5': m=0x5u; break;
             case '7': m=0x7u; break; case 'A': case 'a': m=0xAu; break; case 'B': case 'b': m=0xBu; break;
             case 'C': case 'c': m=0xCu; break; case 'D': case 'd': m=0xDu; break; case 'E': case 'e': m=0xEu; break;
-            default: m=0xFu; break;
+            default: return false;
         }
         w.m00|=((m>>0)&1u)<<b; w.m01|=((m>>1)&1u)<<b; w.m10|=((m>>2)&1u)<<b; w.m11|=((m>>3)&1u)<<b;
     }
+    return true;
+}
+
+#ifdef S21_CPU_UNIT_TEST
+static Word4BP parse_gc_word(const std::string &s) {
+    Word4BP w{};
+    if (!parse_gc_word_strict(s, w)) {
+        std::fprintf(stderr, "ERROR: invalid 4BP pattern '%s'\n", s.c_str());
+        std::exit(2);
+    }
     return w;
 }
+#endif
+
+static bool parse_hex32_strict(const std::string &s, uint32_t &out) {
+    if (s.empty()) return false;
+    size_t pos = 0;
+    try {
+        unsigned long long v = std::stoull(s, &pos, 16);
+        if (pos != s.size() || v > 0xFFFFFFFFULL) return false;
+        out = (uint32_t)v;
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+static bool parse_int_strict(const std::string &s, int &out) {
+    if (s.empty()) return false;
+    size_t pos = 0;
+    try {
+        long long v = std::stoll(s, &pos, 10);
+        if (pos != s.size() || v < -2147483648LL || v > 2147483647LL) return false;
+        out = (int)v;
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+#ifndef S21_CPU_UNIT_TEST
+static bool parse_u32_strict(const std::string &s, uint32_t &out) {
+    if (s.empty() || s[0] == '-') return false;
+    size_t pos = 0;
+    try {
+        unsigned long long v = std::stoull(s, &pos, 10);
+        if (pos != s.size() || v > 0xFFFFFFFFULL) return false;
+        out = (uint32_t)v;
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+#endif
 
 static std::string word_to_str(const Word4BP &w) {
     static const char T2[16]={'#','0','n','3','u','5','x','7','1','-','A','B','C','D','E','?'};
@@ -933,11 +986,14 @@ static std::string word_to_str(const Word4BP &w) {
 }
 
 #ifndef S21_CPU_UNIT_TEST
-static void dump_c11(const Core11C &st, const std::string &path) {
+static bool dump_c11(const Core11C &st, const std::string &path) {
     std::ofstream ofs(path);
+    if (!ofs.is_open()) return false;
     for (int r=4;r<=18;++r) ofs<<"A "<<(r<10?" ":"")<<r<<": "<<word_to_str(st.A[r-4])<<"\n";
     for (int r=4;r<=18;++r) ofs<<"E "<<(r<10?" ":"")<<r<<": "<<word_to_str(st.E[r-4])<<"\n";
     for (int r=8;r<=18;++r) ofs<<"W "<<(r<10?" ":"")<<r<<": "<<word_to_str(st.W[r-8])<<"\n";
+    ofs.flush();
+    return ofs.good();
 }
 #endif
 
@@ -1003,77 +1059,147 @@ static inline int parse_s21_tag(const std::string &tag) {
 static bool load_spec_file(const std::string &spec_path, Core11C &root, bool init_any = true) {
     if (init_any) {
         reset_host_constraints();
+        H_SPEC_S21_TAG.clear();
         for (int i=0;i<15;++i){root.A[i]=Word4BP::any(); root.E[i]=Word4BP::any();}
         for (int i=0;i<11;++i) root.W[i]=Word4BP::any();
     }
     std::ifstream ifs(spec_path);
     if (!ifs.is_open()) return false;
+    bool seen_word[3][15] = {};
     std::string line;
+    int line_no = 0;
     while (std::getline(ifs, line)) {
+        ++line_no;
         auto hash = line.find('#');
         if (hash != std::string::npos) line = line.substr(0, hash);
-        if (line.empty()) continue;
         for (char &c:line) if (c==':') c=' ';
         std::istringstream iss(line); std::string reg; if (!(iss>>reg)) continue;
         if (reg=="LO"||reg=="HI"||reg=="EXP") continue;
-        if (reg=="S21") { std::string tag; if (iss>>tag) H_SPEC_S21_TAG = tag; continue; }
-        if (reg=="MAXHW" || reg=="MINHW") {
-            std::string rn; int stp=0, hw=0;
-            if (iss>>rn>>stp>>hw && (rn=="A"||rn=="E"||rn=="W")) {
-                uint8_t rc=(rn=="A")?0:((rn=="E")?1:2);
-                int idx=(rc==2)?(stp-8):(stp-4);
-                int lim=(rc==2)?11:15;
-                if (idx>=0 && idx<lim && hw>=0 && hw<=32) {
-                    if (reg=="MAXHW" && H_NUM_MAXHW<MAX_HW_CONSTR) {
-                        H_MAXHW_REG[H_NUM_MAXHW]=rc; H_MAXHW_IDX[H_NUM_MAXHW]=(uint8_t)idx;
-                        H_MAXHW_CAP[H_NUM_MAXHW]=(uint8_t)hw; H_NUM_MAXHW++;
-                    } else if (reg=="MINHW" && H_NUM_MINHW<MAX_HW_CONSTR) {
-                        H_MINHW_REG[H_NUM_MINHW]=rc; H_MINHW_IDX[H_NUM_MINHW]=(uint8_t)idx;
-                        H_MINHW_FLR[H_NUM_MINHW]=(uint8_t)hw; H_NUM_MINHW++;
-                    } else {
-                        std::fprintf(stderr, "WARN: %s capacity exceeded; ignoring line\n", reg.c_str());
-                    }
-                } else {
-                    std::fprintf(stderr, "WARN: %s out-of-range (%s %d %d); ignoring\n", reg.c_str(), rn.c_str(), stp, hw);
-                }
-            } continue;
-        }
-        if (reg=="WEQ") {
-            int ws=0, rhs=0; std::string mh;
-            if (iss>>ws>>mh>>rhs && ws>=8 && ws<=18 && H_NUM_WEQS<MAX_WEQS) {
-                H_WEQ_WIDX[H_NUM_WEQS]=(uint8_t)(ws-8); H_WEQ_MASK[H_NUM_WEQS]=(uint32_t)std::stoul(mh,nullptr,16);
-                H_WEQ_RHS[H_NUM_WEQS]=(uint8_t)(rhs&1); H_NUM_WEQS++;
-            } else {
-                std::fprintf(stderr, "WARN: malformed or overflowing WEQ line ignored\n");
-            } continue;
-        }
-        if (reg=="MDIF") {
-            std::string rn, dh; int stp=0;
-            if (iss>>rn>>stp>>dh && (rn=="A"||rn=="E"||rn=="W") && H_NUM_MDIFS<MAX_MDIFS) {
-                uint8_t rc=(rn=="A")?0:((rn=="E")?1:2);
-                int idx=(rc==2)?(stp-8):(stp-4);
-                int lim=(rc==2)?11:15;
-                if (idx>=0 && idx<lim) {
-                    uint32_t dv=(uint32_t)std::stoul(dh,nullptr,16);
-                    H_MDIF_REG[H_NUM_MDIFS]=rc; H_MDIF_IDX[H_NUM_MDIFS]=(uint8_t)idx;
-                    H_MDIF_VAL[H_NUM_MDIFS]=dv; H_NUM_MDIFS++;
-                    H_HAS_MDIF[rc][idx] = 1; H_VAL_MDIF[rc][idx] = dv;
-                } else {
-                    std::fprintf(stderr, "WARN: MDIF index out of range (%s %d); ignoring\n", rn.c_str(), stp);
-                }
-            } else {
-                std::fprintf(stderr, "WARN: malformed or overflowing MDIF line ignored\n");
-            } continue;
-        }
-        int r=0; std::string pat;
-        if (!(iss>>r>>pat)||pat.size()!=32) {
-            std::fprintf(stderr, "WARN: malformed spec line ignored: %s\n", line.c_str());
+        if (reg=="S21") {
+            std::string tag, extra;
+            if (!(iss>>tag) || (iss>>extra) || parse_s21_tag(tag) < 0) {
+                std::fprintf(stderr, "ERROR [%s:%d]: invalid S21 directive\n", spec_path.c_str(), line_no);
+                return false;
+            }
+            if (!H_SPEC_S21_TAG.empty() && H_SPEC_S21_TAG != tag) {
+                std::fprintf(stderr, "ERROR [%s:%d]: conflicting duplicate S21 directive ('%s' vs '%s')\n",
+                             spec_path.c_str(), line_no, H_SPEC_S21_TAG.c_str(), tag.c_str());
+                return false;
+            }
+            H_SPEC_S21_TAG = tag;
             continue;
         }
-        Word4BP w=parse_gc_word(pat);
-        if (reg=="A"&&r>=4&&r<=18) root.A[r-4]=w;
-        else if (reg=="E"&&r>=4&&r<=18) root.E[r-4]=w;
-        else if (reg=="W"&&r>=8&&r<=18) root.W[r-8]=w;
+        if (reg=="MAXHW" || reg=="MINHW") {
+            std::string rn, stp_s, hw_s, extra;
+            int stp=0, hw=0;
+            if (!(iss>>rn>>stp_s>>hw_s) || (iss>>extra) || !(rn=="A"||rn=="E"||rn=="W")
+                || !parse_int_strict(stp_s, stp) || !parse_int_strict(hw_s, hw)) {
+                std::fprintf(stderr, "ERROR [%s:%d]: malformed %s line\n", spec_path.c_str(), line_no, reg.c_str());
+                return false;
+            }
+            uint8_t rc=(rn=="A")?0:((rn=="E")?1:2);
+            int lo_stp=(rc==2)?8:4, hi_stp=18;
+            if (stp<lo_stp || stp>hi_stp || hw<0 || hw>32) {
+                std::fprintf(stderr, "ERROR [%s:%d]: %s out-of-range (%s %d %d)\n",
+                             spec_path.c_str(), line_no, reg.c_str(), rn.c_str(), stp, hw);
+                return false;
+            }
+            int idx = stp - lo_stp;
+            if (reg=="MAXHW") {
+                if (H_NUM_MAXHW >= MAX_HW_CONSTR) {
+                    std::fprintf(stderr, "ERROR [%s:%d]: MAXHW capacity exceeded\n", spec_path.c_str(), line_no);
+                    return false;
+                }
+                H_MAXHW_REG[H_NUM_MAXHW]=rc; H_MAXHW_IDX[H_NUM_MAXHW]=(uint8_t)idx;
+                H_MAXHW_CAP[H_NUM_MAXHW]=(uint8_t)hw; H_NUM_MAXHW++;
+            } else {
+                if (H_NUM_MINHW >= MAX_HW_CONSTR) {
+                    std::fprintf(stderr, "ERROR [%s:%d]: MINHW capacity exceeded\n", spec_path.c_str(), line_no);
+                    return false;
+                }
+                H_MINHW_REG[H_NUM_MINHW]=rc; H_MINHW_IDX[H_NUM_MINHW]=(uint8_t)idx;
+                H_MINHW_FLR[H_NUM_MINHW]=(uint8_t)hw; H_NUM_MINHW++;
+            }
+            continue;
+        }
+        if (reg=="WEQ") {
+            std::string ws_s, mh, rhs_s, extra;
+            int ws=0, rhs=0; uint32_t mask=0;
+            if (!(iss>>ws_s>>mh>>rhs_s) || (iss>>extra) || !parse_int_strict(ws_s, ws)
+                || !parse_hex32_strict(mh, mask) || !parse_int_strict(rhs_s, rhs)
+                || ws<8 || ws>18 || (rhs!=0 && rhs!=1) || H_NUM_WEQS>=MAX_WEQS) {
+                std::fprintf(stderr, "ERROR [%s:%d]: malformed or overflowing WEQ line\n", spec_path.c_str(), line_no);
+                return false;
+            }
+            H_WEQ_WIDX[H_NUM_WEQS]=(uint8_t)(ws-8); H_WEQ_MASK[H_NUM_WEQS]=mask;
+            H_WEQ_RHS[H_NUM_WEQS]=(uint8_t)rhs; H_NUM_WEQS++;
+            continue;
+        }
+        if (reg=="MDIF") {
+            std::string rn, stp_s, dh, extra;
+            int stp=0; uint32_t dv=0;
+            if (!(iss>>rn>>stp_s>>dh) || (iss>>extra) || !(rn=="A"||rn=="E"||rn=="W")
+                || !parse_int_strict(stp_s, stp) || !parse_hex32_strict(dh, dv)) {
+                std::fprintf(stderr, "ERROR [%s:%d]: malformed MDIF line\n", spec_path.c_str(), line_no);
+                return false;
+            }
+            uint8_t rc=(rn=="A")?0:((rn=="E")?1:2);
+            int lo_stp=(rc==2)?8:4, hi_stp=18;
+            if (stp<lo_stp || stp>hi_stp) {
+                std::fprintf(stderr, "ERROR [%s:%d]: MDIF step out of range (%s %d)\n",
+                             spec_path.c_str(), line_no, rn.c_str(), stp);
+                return false;
+            }
+            int idx = stp - lo_stp;
+            if (H_HAS_MDIF[rc][idx]) {
+                if (H_VAL_MDIF[rc][idx] != dv) {
+                    std::fprintf(stderr, "ERROR [%s:%d]: conflicting duplicate MDIF for %s %d\n",
+                                 spec_path.c_str(), line_no, rn.c_str(), stp);
+                    return false;
+                }
+                continue;
+            }
+            if (H_NUM_MDIFS >= MAX_MDIFS) {
+                std::fprintf(stderr, "ERROR [%s:%d]: MDIF capacity exceeded\n", spec_path.c_str(), line_no);
+                return false;
+            }
+            H_MDIF_REG[H_NUM_MDIFS]=rc; H_MDIF_IDX[H_NUM_MDIFS]=(uint8_t)idx;
+            H_MDIF_VAL[H_NUM_MDIFS]=dv; H_NUM_MDIFS++;
+            H_HAS_MDIF[rc][idx] = 1; H_VAL_MDIF[rc][idx] = dv;
+            continue;
+        }
+        if (reg!="A" && reg!="E" && reg!="W") {
+            std::fprintf(stderr, "ERROR [%s:%d]: unknown spec directive '%s'\n",
+                         spec_path.c_str(), line_no, reg.c_str());
+            return false;
+        }
+        std::string r_s, pat, extra;
+        int r=0; Word4BP w{};
+        if (!(iss>>r_s>>pat) || (iss>>extra) || !parse_int_strict(r_s, r) || !parse_gc_word_strict(pat, w)) {
+            std::fprintf(stderr, "ERROR [%s:%d]: invalid word spec line\n", spec_path.c_str(), line_no);
+            return false;
+        }
+        uint8_t rc=(reg=="A")?0:((reg=="E")?1:2);
+        int lo_r=(rc==2)?8:4, hi_r=18;
+        if (r<lo_r || r>hi_r) {
+            std::fprintf(stderr, "ERROR [%s:%d]: word step out of range (%s %d)\n",
+                         spec_path.c_str(), line_no, reg.c_str(), r);
+            return false;
+        }
+        int idx = r - lo_r;
+        if (seen_word[rc][idx]) {
+            std::fprintf(stderr, "ERROR [%s:%d]: duplicate word specification for %s %d\n",
+                         spec_path.c_str(), line_no, reg.c_str(), r);
+            return false;
+        }
+        seen_word[rc][idx] = true;
+        if (rc==0) root.A[idx]=w;
+        else if (rc==1) root.E[idx]=w;
+        else root.W[idx]=w;
+    }
+    if (ifs.bad()) {
+        std::fprintf(stderr, "ERROR [%s]: I/O failure while reading spec\n", spec_path.c_str());
+        return false;
     }
     return true;
 }
@@ -1184,7 +1310,7 @@ __global__ void kernel_dpll_workers(
     uint32_t p_eq = 160u + ((uint32_t)tid % 81u);
 
     for (int step = 0; step < max_steps; ++step) {
-        if (*d_leaf_cnt >= max_leaves) break;
+        if (atomicAdd(d_leaf_cnt, 0u) >= max_leaves) break;
         int open = 0, hwa = 0, hwe = 0;
         int key = pick_mrv_rand(cur, rng, max_hw_a, max_hw_e, max_val01, open, hwa, hwe);
         if (open < (int)loc_min_open && key != -2) loc_min_open = (uint32_t)open;
@@ -1317,13 +1443,31 @@ int main(int argc, char **argv) {
             if (i+1>=argc) { std::fprintf(stderr, "Missing value for %s\n", a.c_str()); std::exit(2); }
             return argv[++i];
         };
+        auto parse_i = [&](const char *flag, int &dst, int lo, int hi) {
+            std::string v = nv();
+            if (!parse_int_strict(v, dst) || dst < lo || dst > hi) {
+                std::fprintf(stderr, "Invalid integer for %s: '%s' (expected [%d..%d])\n", flag, v.c_str(), lo, hi);
+                std::exit(2);
+            }
+        };
         if (a=="--spec") spec_path=nv(); else if (a=="--out") out_dir=nv();
-        else if (a=="--workers") n_workers=std::stoi(nv()); else if (a=="--max-leaves") max_leaves=std::stoi(nv());
-        else if (a=="--max-hw-a") max_hw_a=std::stoi(nv()); else if (a=="--max-hw-e") max_hw_e=std::stoi(nv());
-        else if (a=="--max-val01") max_val01=std::stoi(nv());
-        else if (a=="--sweeps") max_sweeps=std::stoi(nv()); else if (a=="--near-open") near_open=std::stoi(nv());
-        else if (a=="--restart-bt") restart_bt=std::stoi(nv()); else if (a=="--steps") max_steps=std::stoi(nv());
-        else if (a=="--rounds") rounds=std::stoi(nv()); else if (a=="--seed") seed=(uint32_t)std::stoul(nv());
+        else if (a=="--workers") parse_i("--workers", n_workers, 0, 131072);
+        else if (a=="--max-leaves") parse_i("--max-leaves", max_leaves, 1, 65536);
+        else if (a=="--max-hw-a") parse_i("--max-hw-a", max_hw_a, 0, 512);
+        else if (a=="--max-hw-e") parse_i("--max-hw-e", max_hw_e, 0, 512);
+        else if (a=="--max-val01") parse_i("--max-val01", max_val01, 0, 1024);
+        else if (a=="--sweeps") parse_i("--sweeps", max_sweeps, 1, 128);
+        else if (a=="--near-open") parse_i("--near-open", near_open, 0, 1024);
+        else if (a=="--restart-bt") parse_i("--restart-bt", restart_bt, 1, 1000000);
+        else if (a=="--steps") parse_i("--steps", max_steps, 1, 10000000);
+        else if (a=="--rounds") parse_i("--rounds", rounds, 1, 1000000);
+        else if (a=="--seed") {
+            std::string v = nv();
+            if (!parse_u32_strict(v, seed)) {
+                std::fprintf(stderr, "Invalid uint32 for --seed: '%s'\n", v.c_str());
+                return 2;
+            }
+        }
         else if (a=="--s21") { s21_mode=S21_B31_NEGZ; cli_s21_set=true; }
         else if (a=="--s21-posz") { s21_mode=S21_B31_POSZ; cli_s21_set=true; }
         else if (a=="--s21-k30") { s21_mode=S21_B30_NEGZ; cli_s21_set=true; }
@@ -1347,10 +1491,15 @@ int main(int argc, char **argv) {
     size_t vfree=0, vtot=0; CUDA_CHECK(cudaMemGetInfo(&vfree, &vtot));
     if (n_workers == 0) {
         size_t per_w = (size_t)MAX_DEPTH * (sizeof(Core11C) + sizeof(StackMeta));
-        n_workers = (int)((size_t)(vfree * 0.65) / per_w);
-        if (n_workers > 32768) n_workers = 32768;
-        n_workers = (n_workers / 128) * 128;
-        if (n_workers < 1024) n_workers = 1024;
+        size_t max_fit = (per_w > 0) ? ((size_t)(vfree * 0.65) / per_w) : 0;
+        if (max_fit < 64) {
+            std::fprintf(stderr, "ERROR: insufficient free GPU VRAM (%zu bytes) for worker stacks\n", vfree);
+            return 2;
+        }
+        size_t auto_w = std::min<size_t>(max_fit, 32768);
+        auto_w = (auto_w / 64) * 64;
+        if (auto_w < 64) auto_w = 64;
+        n_workers = (int)auto_w;
     }
 
     Core11C root{};
@@ -1477,8 +1626,14 @@ int main(int argc, char **argv) {
         std::vector<Core11C> leaves(nd);
         CUDA_CHECK(cudaMemcpy(leaves.data(), d_leaves, (size_t)nd * sizeof(Core11C), cudaMemcpyDeviceToHost));
         std::filesystem::create_directories(out_dir);
-        for (uint32_t i=0;i<nd;++i) dump_c11(leaves[i], out_dir + "/dpll_leaf_" + std::to_string(i+1) + ".txt");
-        std::printf("=== DUMPED %u DPLL LEAVES to %s ===\n", nd, out_dir.c_str());
+        for (uint32_t i=0;i<nd;++i) {
+            std::string lp = out_dir + "/dpll_leaf_" + std::to_string(i+1) + ".txt";
+            if (!dump_c11(leaves[i], lp)) {
+                std::fprintf(stderr, "ERROR: failed to write leaf file: %s\n", lp.c_str());
+                return 1;
+            }
+        }
+        std::printf("=== DUMPED %u DPLL LEAVES (reserved=%u) to %s ===\n", nd, hl, out_dir.c_str());
     }
     return 0;
 }

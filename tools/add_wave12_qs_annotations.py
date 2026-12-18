@@ -38,28 +38,65 @@ def s1_bit_taps(b: int) -> List[int]:
 
 def parse_cnf(path: Path):
     comments: List[str] = []
-    n_vars = 0
+    n_vars: int | None = None
     clauses: List[Tuple[int, ...]] = []
     qw: Dict[str, Tuple[List[int], List[int], List[int]]] = {}
-    for line in path.read_text().splitlines():
-        if line.startswith("c"):
-            comments.append(line)
-            if line.startswith("c q_word "):
-                toks = line.split()
+    qconsts: set[str] = set()
+    cur: List[int] = []
+    for raw in path.read_text().splitlines():
+        s = raw.strip()
+        if not s:
+            continue
+        if s.startswith("c"):
+            comments.append(raw)
+            if s.startswith("c q_word "):
+                toks = s.split()
+                if len(toks) < 4:
+                    raise ValueError(f"Malformed c q_word line in {path}: {raw}")
+                nm = toks[2]
                 parts = " ".join(toks[3:]).split("|")
-                if len(parts) == 3:
-                    qw[toks[2]] = (
-                        [int(x) for x in parts[0].split()],
-                        [int(x) for x in parts[1].split()],
-                        [int(x) for x in parts[2].split()],
-                    )
-        elif line.startswith("p cnf"):
-            n_vars = int(line.split()[2])
-        elif line.strip():
-            lits = [int(x) for x in line.split()[:-1]]
-            if lits:
-                clauses.append(tuple(lits))
-    return comments, n_vars, clauses, qw
+                if len(parts) != 3:
+                    raise ValueError(f"Malformed c q_word '{nm}' in {path}")
+                lanes = (
+                    [int(x) for x in parts[0].split()],
+                    [int(x) for x in parts[1].split()],
+                    [int(x) for x in parts[2].split()],
+                )
+                if any(len(lane) != 32 for lane in lanes):
+                    raise ValueError(f"c q_word '{nm}' must have 32 entries per L/R/D lane")
+                if nm in qw and qw[nm] != lanes:
+                    raise ValueError(f"Conflicting duplicate c q_word '{nm}' in {path}")
+                qw[nm] = lanes
+            elif s.startswith("c q_const "):
+                toks = s.split()
+                if len(toks) >= 3:
+                    qconsts.add(toks[2])
+        elif s.startswith("p cnf"):
+            if cur:
+                raise ValueError(f"Unterminated clause before header in {path}")
+            toks = s.split()
+            if len(toks) < 4:
+                raise ValueError(f"Malformed DIMACS header in {path}: {raw}")
+            n_vars = int(toks[2])
+        elif s.startswith("%"):
+            break
+        else:
+            if n_vars is None:
+                raise ValueError(f"Clause data before 'p cnf' header in {path}")
+            for tok in s.split():
+                lit = int(tok)
+                if lit == 0:
+                    clauses.append(tuple(cur))
+                    cur = []
+                else:
+                    if abs(lit) > n_vars:
+                        raise ValueError(f"Literal {lit} exceeds declared n_vars={n_vars} in {path}")
+                    cur.append(lit)
+    if n_vars is None:
+        raise ValueError(f"Missing 'p cnf' header in {path}")
+    if cur:
+        raise ValueError(f"Unterminated clause at EOF in {path}: {cur[:8]}")
+    return comments, n_vars, clauses, qw, qconsts
 
 
 def extract_propositional_xor_units(clauses: Sequence[Tuple[int, ...]]) -> List[int]:
@@ -102,10 +139,16 @@ def extract_propositional_xor_units(clauses: Sequence[Tuple[int, ...]]) -> List[
 
 
 def optimize_cnf(inp: Path, out: Path, prop_d_closure: bool = False, include_w11_word: bool = True) -> Tuple[int, int, int]:
-    comments, nv, clauses, qw = parse_cnf(inp)
+    comments, nv, clauses, qw, qconsts = parse_cnf(inp)
     for req in ("W12", "W16", "W17"):
         if req not in qw:
             raise ValueError(f"Input CNF missing required `c q_word {req}` directive")
+        L_req, R_req, _ = qw[req]
+        if any(v < 1 or v > nv for v in L_req) or any(v < 1 or v > nv for v in R_req):
+            raise ValueError(
+                f"Input `c q_word {req}` uses non-positive or out-of-range variable IDs "
+                f"(constant lane codes -1..-4 are unsupported)"
+            )
     extra_cls: List[Tuple[int, ...]] = []
     extra_cmts: List[str] = []
 
@@ -151,24 +194,26 @@ def optimize_cnf(inp: Path, out: Path, prop_d_closure: bool = False, include_w11
                 vr = xor3(*r_in) if len(r_in) == 3 else xor2(*r_in)
                 vd = 0 if vl == vr else xor2(vl, vr)
             oL.append(vl); oR.append(vr); oD.append(vd)
+        qw[out_nm] = (oL, oR, oD)
         extra_cmts.append(f"c q_word {out_nm} " + " ".join(map(str, oL)) + " | " + " ".join(map(str, oR)) + " | " + " ".join(map(str, oD)))
         extra_cmts.append(f"c {kind} {out_nm} {in_nm}")
 
+    known_syms = set(qw.keys()) | qconsts
     qdeltas = [
-        "c q_delta w 27 +s0_W12 +dW11_free",
-        "c q_delta w 31 +s0_W16 -C_Z",
-        "c q_delta w 18 +s1_W16 +dW11_free",
-        "c q_delta w 18 +s1_W16 -s0_W12",
-        "c q_delta w 32 +s0_W17 +dW9_free",
-        "c q_delta w 19 +s1_W17 +W12",
+        ("c q_delta w 27 +s0_W12 +dW11_free", ("s0_W12", "dW11_free")),
+        ("c q_delta w 31 +s0_W16 -C_Z", ("s0_W16", "C_Z")),
+        ("c q_delta w 18 +s1_W16 +dW11_free", ("s1_W16", "dW11_free")),
+        ("c q_delta w 18 +s1_W16 -s0_W12", ("s1_W16", "s0_W12")),
+        ("c q_delta w 32 +s0_W17 +dW9_free", ("s0_W17", "dW9_free")),
+        ("c q_delta w 19 +s1_W17 +W12", ("s1_W17", "W12")),
     ]
     if include_w11_word and "W11" in qw:
         qdeltas.extend([
-            "c q_delta w 27 +s0_W12 +W11",
-            "c q_delta w 18 +s1_W16 +W11",
+            ("c q_delta w 27 +s0_W12 +W11", ("s0_W12", "W11")),
+            ("c q_delta w 18 +s1_W16 +W11", ("s1_W16", "W11")),
         ])
-    for qd in qdeltas:
-        if qd not in existing_q:
+    for qd, req_syms in qdeltas:
+        if all(sym in known_syms for sym in req_syms) and qd not in existing_q:
             extra_cmts.append(qd)
 
     all_cls = list(clauses) + extra_cls
@@ -183,7 +228,10 @@ def optimize_cnf(inp: Path, out: Path, prop_d_closure: bool = False, include_w11
             f.write(cm + "\n")
         f.write(f"p cnf {nv} {len(all_cls)}\n")
         for cl in all_cls:
-            f.write(" ".join(map(str, cl)) + " 0\n")
+            if cl:
+                f.write(" ".join(map(str, cl)) + " 0\n")
+            else:
+                f.write("0\n")
     return nv, len(all_cls), n_units
 
 

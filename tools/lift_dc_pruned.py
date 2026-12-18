@@ -71,23 +71,50 @@ def build_da15_table(b_top):
         for m in range(4)
     ]
     tbl = {(d19 + ds0) & M32: (d19, ds0) for d19 in d19_vals for ds0 in ds0_vals}
-    assert len(tbl) == 32
+    _require(len(tbl) == 32, 'len(tbl) == 32')
     return tbl
+
+def _require(cond, msg):
+    if not cond:
+        raise RuntimeError(msg)
+
 
 def parse_dimacs_model(text):
     vals = {}
+    saw_sat = False
+    saw_unsat = False
     for line in text.splitlines():
-        if line.startswith("v ") or line.startswith("V "):
-            for tok in line.split()[1:]:
+        st = line.strip()
+        if st.startswith("s ") or st.startswith("S "):
+            if "UNSATISFIABLE" in st.upper():
+                saw_unsat = True
+            elif "SATISFIABLE" in st.upper():
+                saw_sat = True
+        elif st.startswith("v ") or st.startswith("V "):
+            for tok in st.split()[1:]:
                 lit = int(tok)
-                if lit == 0: continue
-                vals[abs(lit)] = (lit > 0)
+                if lit == 0:
+                    break
+                var = abs(lit)
+                val = (lit > 0)
+                if var in vals and vals[var] != val:
+                    raise ValueError(f"Contradictory DIMACS model assignment for variable {var}")
+                vals[var] = val
+    if saw_unsat:
+        raise ValueError("Solver output reports UNSATISFIABLE; refusing to parse model")
+    if not saw_sat:
+        raise ValueError("Solver output missing 's SATISFIABLE' status line")
     return vals
 
 def decode_lit(vals, lit):
     if lit == 10**9: return False
     if lit == -10**9: return True
-    return vals.get(lit, False) if lit > 0 else (not vals.get(-lit, False))
+    if lit == 0:
+        raise ValueError("Invalid literal 0 in variable map")
+    var = abs(lit)
+    if var not in vals:
+        raise KeyError(f"Variable {var} missing from solver model")
+    return vals[var] if lit > 0 else (not vals[var])
 
 def decode_word(vals, vlist):
     return sum((1 << b) for b in range(32) if decode_lit(vals, vlist[b]))
@@ -135,7 +162,7 @@ def w10_anti_borrow(S_base, want_e6_msb, dw9=0xef002000):
                 if ((s28 * (1 << 28) + s24 * (1 << 24) + s13 * (1 << 13)) & M32) == (dw9 & M32):
                     # Need ds0 == -dW9: if s_b == +1 -> need -2^b -> s0[b]==1; if s_b == -1 -> need +2^b -> s0[b]==0
                     want_s0 = {28: (1 if s28 == 1 else 0), 24: (1 if s24 == 1 else 0), 13: (1 if s13 == 1 else 0)}
-    assert want_s0, f"Invalid dW9=0x{dw9:08x}"
+    _require(want_s0, f"Invalid dW9=0x{dw9:08x}")
     # s0(w)[28] = w[3]^w[14]^w[31], s0(w)[24] = w[31]^w[10]^w[27], s0(w)[13] = w[20]^w[31]^w[16]
     # Bit 30 never enters s0[28,24,13]; setting w30 = s30^1 makes borrow into bit 31 constant across w31 in {0,1}!
     w30 = ((S_base >> 30) & 1) ^ 1
@@ -146,7 +173,7 @@ def w10_anti_borrow(S_base, want_e6_msb, dw9=0xef002000):
         if (w31 ^ want_s0[13]): w |= (1 << 16)
         e6 = (S_base - w) & M32
         if ((e6 >> 31) & 1) == want_e6_msb:
-            assert ((s0(w ^ 0x80000000) - s0(w)) & M32) == ((-dw9) & M32)
+            _require(((s0(w ^ 0x80000000) - s0(w)) & M32) == ((-dw9) & M32), '((s0(w ^ 0x80000000) - s0(w)) & M32) == ((-dw9) & M32)')
             return w & M32
     raise RuntimeError("w10_anti_borrow failed")
 
@@ -173,8 +200,8 @@ def solve_w8_w9_for_dw9(dw9, pos_z=False):
     if ((s0(w9) >> 27) & 1) != want27: w9 ^= (1 << 2)
     if ((s0(w9) >> 25) & 1) != want25: w9 ^= (1 << 0)
     if ((s0(w9) >> 17) & 1) != want17: w9 ^= (1 << 3)
-    assert (((w9 ^ 0x11002000) - w9) & M32) == (dw9 & M32)
-    assert ((s0((w9 + dw9) & M32) - s0(w9)) & M32) == target_dw24
+    _require((((w9 ^ 0x11002000) - w9) & M32) == (dw9 & M32), '(((w9 ^ 0x11002000) - w9) & M32) == (dw9 & M32)')
+    _require(((s0((w9 + dw9) & M32) - s0(w9)) & M32) == target_dw24, '((s0((w9 + dw9) & M32) - s0(w9)) & M32) == target_dw24')
     return w8, w9
 
 def w10_anti_borrow_b29(S_base, want_e6_b29, dw9=0xfbc00800):
@@ -185,14 +212,14 @@ def w10_anti_borrow_b29(S_base, want_e6_b29, dw9=0xfbc00800):
             for s11 in (-1, 1):
                 if ((s26 * (1 << 26) + s22 * (1 << 22) + s11 * (1 << 11)) & M32) == (dw9 & M32):
                     want_s0 = {26: (1 if s26 == 1 else 0), 22: (1 if s22 == 1 else 0), 11: (1 if s11 == 1 else 0)}
-    assert want_s0, f"Invalid b29 dW9=0x{dw9:08x}"
+    _require(want_s0, f"Invalid b29 dW9=0x{dw9:08x}")
     tap_mask = (1 << 1) | (1 << 8) | (1 << 12) | (1 << 14) | (1 << 18) | (1 << 25)
     free_mask_lo = 0x1FFFFFFF ^ tap_mask
     w_min = (1 << 29) | ((1 ^ want_s0[26]) << 1) | ((1 ^ want_s0[22]) << 8) | ((1 ^ want_s0[11]) << 14)
     w_hi = w_min ^ tap_mask
     for cand in (w_min, w_min | (1 << 28), w_min | free_mask_lo, w_hi | free_mask_lo):
         if (((S_base - cand) & M32) >> 29 & 1) == want_e6_b29:
-            assert ((s0(cand ^ (1 << 29)) - s0(cand)) & M32) == ((-dw9) & M32)
+            _require(((s0(cand ^ (1 << 29)) - s0(cand)) & M32) == ((-dw9) & M32), '((s0(cand ^ (1 << 29)) - s0(cand)) & M32) == ((-dw9) & M32)')
             return cand & M32
     raise RuntimeError("w10_anti_borrow_b29 failed")
 
@@ -205,16 +232,16 @@ def solve_w8_w9_for_dw9_b29(dw9, pos_z=True):
                 if ((s26 * (1 << 26) + s22 * (1 << 22) + s11 * (1 << 11)) & M32) == (dw9 & M32):
                     want_s0 = {26: (1 if s26 == 1 else 0), 22: (1 if s22 == 1 else 0), 11: (1 if s11 == 1 else 0)}
                     fval = ((1 if s26 == -1 else 0) << 26) | ((1 if s22 == -1 else 0) << 22) | ((1 if s11 == -1 else 0) << 11)
-    assert want_s0, f"Invalid b29 dW9=0x{dw9:08x}"
+    _require(want_s0, f"Invalid b29 dW9=0x{dw9:08x}")
     w8 = (want_s0[26] << 1) | (want_s0[22] << 8) | (want_s0[11] << 18)
-    assert ((s0((w8 + (1 << 29)) & M32) - s0(w8)) & M32) == ((-dw9) & M32)
+    _require(((s0((w8 + (1 << 29)) & M32) - s0(w8)) & M32) == ((-dw9) & M32), '((s0((w8 + (1 << 29)) & M32) - s0(w8)) & M32) == ((-dw9) & M32)')
     w9 = fval
     want25, want23, want15 = (0, 1, 0) if pos_z else (1, 0, 1)
     if ((s0(w9) >> 25) & 1) != want25: w9 ^= (1 << 0)
     if ((s0(w9) >> 23) & 1) != want23: w9 ^= (1 << 9)
     if ((s0(w9) >> 15) & 1) != want15: w9 ^= (1 << 1)
-    assert (((w9 ^ 0x04400800) - w9) & M32) == (dw9 & M32)
-    assert ((s0((w9 + dw9) & M32) - s0(w9)) & M32) == (0x01808000 if pos_z else ((-0x01808000) & M32))
+    _require((((w9 ^ 0x04400800) - w9) & M32) == (dw9 & M32), '(((w9 ^ 0x04400800) - w9) & M32) == (dw9 & M32)')
+    _require(((s0((w9 + dw9) & M32) - s0(w9)) & M32) == (0x01808000 if pos_z else ((-0x01808000) & M32)), '((s0((w9 + dw9) & M32) - s0(w9)) & M32) == (0x01808000 if pos_z else ((-0x01808000) & M32))')
     return w8, w9
 
 def w10_anti_borrow_b30(S_base, want_e6_b30, dw9):
@@ -225,14 +252,14 @@ def w10_anti_borrow_b30(S_base, want_e6_b30, dw9):
             for s12 in (-1, 1):
                 if ((s27 * (1 << 27) + s23 * (1 << 23) + s12 * (1 << 12)) & M32) == (dw9 & M32):
                     want_s0 = {27: (1 if s27 == 1 else 0), 23: (1 if s23 == 1 else 0), 12: (1 if s12 == 1 else 0)}
-    assert want_s0, f"Invalid b30 dW9=0x{dw9:08x}"
+    _require(want_s0, f"Invalid b30 dW9=0x{dw9:08x}")
     tap_mask = (1 << 2) | (1 << 13) | (1 << 9) | (1 << 26) | (1 << 19) | (1 << 15)
     free_lo = 0x3FFFFFFF ^ tap_mask
     w_min = (1 << 30) | ((1 ^ want_s0[27]) << 2) | ((1 ^ want_s0[23]) << 9) | ((1 ^ want_s0[12]) << 15)
     w_hi = w_min ^ tap_mask
     for cand in (w_min, w_min | (1 << 29), w_min | free_lo, w_hi | free_lo):
         if (((S_base - cand) & M32) >> 30 & 1) == want_e6_b30:
-            assert ((s0(cand ^ (1 << 30)) - s0(cand)) & M32) == ((-dw9) & M32)
+            _require(((s0(cand ^ (1 << 30)) - s0(cand)) & M32) == ((-dw9) & M32), '((s0(cand ^ (1 << 30)) - s0(cand)) & M32) == ((-dw9) & M32)')
             return cand & M32
     raise RuntimeError("w10_anti_borrow_b30 failed")
 
@@ -245,15 +272,15 @@ def solve_w8_w9_for_dw9_b30(dw9):
                 if ((s27 * (1 << 27) + s23 * (1 << 23) + s12 * (1 << 12)) & M32) == (dw9 & M32):
                     want_s0 = {27: (1 if s27 == 1 else 0), 23: (1 if s23 == 1 else 0), 12: (1 if s12 == 1 else 0)}
                     fval = ((1 if s27 == -1 else 0) << 27) | ((1 if s23 == -1 else 0) << 23) | ((1 if s12 == -1 else 0) << 12)
-    assert want_s0, f"Invalid b30 dW9=0x{dw9:08x}"
+    _require(want_s0, f"Invalid b30 dW9=0x{dw9:08x}")
     w8 = (want_s0[27] << 2) | (want_s0[23] << 9) | (want_s0[12] << 15)
-    assert ((s0((w8 + (1 << 30)) & M32) - s0(w8)) & M32) == ((-dw9) & M32)
+    _require(((s0((w8 + (1 << 30)) & M32) - s0(w8)) & M32) == ((-dw9) & M32), '((s0((w8 + (1 << 30)) & M32) - s0(w8)) & M32) == ((-dw9) & M32)')
     w9 = fval
     if ((s0(w9) >> 26) & 1) != 0: w9 ^= (1 << 1)
     if ((s0(w9) >> 24) & 1) != 1: w9 ^= (1 << 10)
     if ((s0(w9) >> 16) & 1) != 0: w9 ^= (1 << 2)
-    assert (((w9 ^ 0x08801000) - w9) & M32) == (dw9 & M32)
-    assert ((s0((w9 + dw9) & M32) - s0(w9)) & M32) == 0x03010000
+    _require((((w9 ^ 0x08801000) - w9) & M32) == (dw9 & M32), '(((w9 ^ 0x08801000) - w9) & M32) == (dw9 & M32)')
+    _require(((s0((w9 + dw9) & M32) - s0(w9)) & M32) == 0x03010000, '((s0((w9 + dw9) & M32) - s0(w9)) & M32) == 0x03010000')
     return w8, w9
 
 def main():
