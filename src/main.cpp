@@ -2057,6 +2057,7 @@ static void usage() {
          "  --comp7            Lean-4 7-word direct A signed-delta relation (eliminating T and K)\n"
          "  --w-elim           Lean-4 W-schedule 5-word, 2-step 8-word, stride-9 & 3-step delta eliminators\n"
          "  --joint-mc         Lean-4 joint (Maj+Sigma0 -> A/V) and (Ch+Sigma1 -> T) bit-column coupling\n"
+         "  --joint-delta      coupled 4-column (S1+Ch / S0+Maj) probing on signed-delta relations (fdeltas)\n"
          "  --gauss-stride2    Lean-4 O(1) GF(2) s1 stride-2 & cross-step s0 linear chain propagation\n"
          "  --wc-prior         WeightCraft-SHANet int8 AVX2 neural opening heuristic (top-K bridge cells + phase)\n"
          "  --wc-v2            use 4x TPU v6e-distilled 85.36 KB INT8 WeightCraft v2 (~1.4 us/eval, implies --wc-prior)\n"
@@ -2232,6 +2233,7 @@ int main(int argc, char **argv) {
     else if (a == "--comp7") comp7 = true;
     else if (a == "--w-elim") w_elim = true;
     else if (a == "--joint-mc") po.joint_mc = true;
+    else if (a == "--joint-delta") po.joint_delta = true;
     else if (a == "--gauss-stride2") po.gauss_stride2 = true;
     else if (a == "--wc-prior") po.wc_prior = true;
     else if (a == "--wc-v2") { po.wc_v2 = true; po.wc_prior = true; }
@@ -2541,6 +2543,7 @@ int main(int argc, char **argv) {
     if (po.wf.mode) ww += " wf-mcao=" + std::to_string(po.wf.mode);
     if (unsigned_fg_sym) ww += " unsigned-fg-sym";
     if (po.joint_mc) ww += " joint-mc";
+    if (po.joint_delta) ww += " joint-delta";
     if (po.gauss_stride2) ww += " gauss-stride2";
     if (po.wc_prior) ww += std::string(po.wc_v2 ? " wc-v2(k=" : " wc-prior(k=") + std::to_string(po.wc_topk) + ",c=" + std::to_string(po.wc_max_confl) + (po.wc_reeval_confl > 0 ? ",re=" + std::to_string(po.wc_reeval_confl) : "") + (po.wc_neural_phase ? ")" : ",no-phase)");
     if (po.dir != PincerDir::DEFAULT) ww += std::string(" dir=") + pincer_dir_name(po.dir);
@@ -2932,6 +2935,12 @@ int main(int argc, char **argv) {
       printf("c joint-mc: evals %llu checks %llu implied %llu conflicts %llu\n",
              (unsigned long long) st.joint_evals, (unsigned long long) st.joint_checks,
              (unsigned long long) st.props_joint, (unsigned long long) st.confl_joint);
+    if (po.joint_delta)
+      printf("c joint-delta: evals %llu implied %llu conflicts %llu time %.3f ms (checks %llu)\n",
+             (unsigned long long) st.joint_delta_evals,
+             (unsigned long long) st.props_joint_delta, (unsigned long long) st.confl_joint_delta,
+             1e3 * (double) st.ticks_joint_delta / tps,
+             (unsigned long long) st.joint_delta_checks);
     if (po.gauss_stride2)
       printf("c gauss-stride2: runs %llu implied %llu conflicts %llu\n",
              (unsigned long long) st.s2_runs, (unsigned long long) st.s2_implied,

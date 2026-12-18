@@ -216,6 +216,145 @@ class TestDefensiveRegressions(unittest.TestCase):
             self.assertIsNotNone(re.search(r"\b0 not implied\b", out), f"Unexpected model-check failure:\n{out}")
             self.assertIsNotNone(re.search(r"(?m)^s SATISFIABLE$", proc.stdout), f"Missing exact SAT status:\n{out}")
 
+    def test_zero_w_cross_sigma_19_identities_exact(self):
+        M32 = 0xFFFFFFFF
+        def rotr(x, n): return ((x >> n) | ((x << (32 - n)) & M32)) & M32
+        def s0(x): return rotr(x, 7) ^ rotr(x, 18) ^ (x >> 3)
+        def s1(x): return rotr(x, 17) ^ rotr(x, 19) ^ (x >> 10)
+        eqs = (
+            [([1 + t, 29 + t], [t, 23 + t, 30 + t]) for t in range(2)]
+            + [([2 + t, 17 + t, 21 + t], [18 + t, 22 + t]) for t in range(4)]
+            + [([t, 6 + t, 17 + t], [1 + t, 22 + t, 26 + t]) for t in range(6)]
+            + [([7 + t, 14 + t, 16 + t], [t, 4 + t, 15 + t]) for t in range(7)]
+        )
+        self.assertEqual(len(eqs), 19)
+        test_xs = [1 << b for b in range(32)] + [0, 0xFFFFFFFF, 0x12345678, 0xDEADBEEF, 0x5A5A5A5A]
+        for c0, c1 in eqs:
+            for x in test_xs:
+                y0, y1 = s0(x), s1(x)
+                p = 0
+                for b in c0:
+                    p ^= (y0 >> b) & 1
+                for b in c1:
+                    p ^= (y1 >> b) & 1
+                self.assertEqual(p, 0, f"Cross-sigma identity failed for s0={c0}, s1={c1}, x=0x{x:08x}")
+
+    def test_derive_cross4_bridges_sign_safe(self):
+        # Standard Track-1B / H-Flip sign convention (-dW11_free)
+        cmts_std = [
+            "c q_delta w 9 +E9 -dW9_free -S1_8d -Ch_8d",
+            "c q_delta 7 10 +E10 -S1_10 -Ch_10 -C_dW10",
+            "c q_delta 7 11 +E11 -S1_11 -Ch_11 -dW11_free",
+            "c q_delta 7 13 +E9 +S1_13 +Ch_13 +S0_13 +Maj_13 -A13",
+            "c q_delta 7 14 +E10 +S1_14 +Ch_14 +S0_14 +Maj_14 -A14",
+            "c q_delta 7 15 +E11 +S1_15 +Ch_15 +S0_15 +Maj_15 -A15",
+        ]
+        syms_std = {
+            "A13", "A14", "A15", "E9", "E10", "E11", "dW9_free", "S1_8d", "Ch_8d",
+            "S1_10", "Ch_10", "C_dW10", "S1_11", "Ch_11", "dW11_free",
+            "S1_13", "Ch_13", "S0_13", "Maj_13", "S1_14", "Ch_14", "S0_14", "Maj_14",
+            "S1_15", "Ch_15", "S0_15", "Maj_15",
+        }
+        br_std = A.derive_cross4_bridges(cmts_std, syms_std)
+        self.assertEqual(
+            br_std,
+            [
+                "c q_delta 7 13 +A13 -dW9_free -S1_8d -Ch_8d -S1_13 -Ch_13 -S0_13 -Maj_13",
+                "c q_delta 7 14 +A14 -S1_10 -Ch_10 -C_dW10 -S1_14 -Ch_14 -S0_14 -Maj_14",
+                "c q_delta 7 15 +A15 -S1_11 -Ch_11 -dW11_free -S1_15 -Ch_15 -S0_15 -Maj_15",
+            ],
+        )
+        # CH18-V5 sign convention (+s1_W16 instead of -dW11_free)
+        cmts_ch18 = [
+            "c q_delta 7 11 +E11 -S1_11 -Ch_11 +s1_W16",
+            "c q_delta 7 15 +E11 +S1_15 +Ch_15 +S0_15 +Maj_15 -A15",
+        ]
+        syms_ch18 = {"A15", "E11", "S1_11", "Ch_11", "s1_W16", "S1_15", "Ch_15", "S0_15", "Maj_15"}
+        self.assertEqual(
+            A.derive_cross4_bridges(cmts_ch18, syms_ch18),
+            ["c q_delta 7 15 +A15 -S1_11 -Ch_11 +s1_W16 -S1_15 -Ch_15 -S0_15 -Maj_15"],
+        )
+
+    def test_quotient_joint_delta_and_stride2_with_shaman(self):
+        shaman_bin = ROOT / "build" / "shaman"
+        if not shaman_bin.exists():
+            self.skipTest("build/shaman not compiled in this environment")
+        M32 = 0xFFFFFFFF
+        def rotr(x, n): return ((x >> n) | ((x << (32 - n)) & M32)) & M32
+        def s0(x): return rotr(x, 7) ^ rotr(x, 18) ^ (x >> 3)
+        def s1(x): return rotr(x, 17) ^ rotr(x, 19) ^ (x >> 10)
+        with tempfile.TemporaryDirectory() as td:
+            cnf_p = Path(td) / "pos_qs_s2.cnf"
+            wL = 0x13579BDF
+            wR = 0x2468ACE0
+            y0L, y0R = s0(wL), s0(wR)
+            y1L, y1R = s1(wL), s1(wR)
+            nv = 0
+            clauses = []
+            def alloc_word():
+                nonlocal nv
+                L_ = list(range(nv + 1, nv + 33)); nv += 32
+                R_ = list(range(nv + 1, nv + 33)); nv += 32
+                D_ = list(range(nv + 1, nv + 33)); nv += 32
+                for j in range(32):
+                    a, b, z = L_[j], R_[j], D_[j]
+                    clauses.extend([(-a, -b, -z), (a, b, -z), (a, -b, z), (-a, b, z)])
+                return L_, R_, D_
+            def encode_xor_sys(inL, inR, outL, outR, tap_fn):
+                for j in range(32):
+                    taps = tap_fn(j)
+                    for src, dst in ((inL, outL[j]), (inR, outR[j])):
+                        vs = [src[t] for t in taps]
+                        if len(vs) == 2:
+                            a, b = vs
+                            clauses.extend([(-a, -b, -dst), (a, b, -dst), (a, -b, dst), (-a, b, dst)])
+                        else:
+                            a, b, c_ = vs
+                            for sa in (-1, 1):
+                                for sb in (-1, 1):
+                                    for sc in (-1, 1):
+                                        sz = -1 if ((sa > 0) ^ (sb > 0) ^ (sc > 0)) else 1
+                                        clauses.append((sa * a, sb * b, sc * c_, sz * dst))
+            WL, WR, WD = alloc_word()
+            S0L, S0R, S0D = alloc_word()
+            S1L, S1R, S1D = alloc_word()
+            encode_xor_sys(WL, WR, S0L, S0R, A.s0_bit_taps)
+            encode_xor_sys(WL, WR, S1L, S1R, A.s1_bit_taps)
+            # Pin s0_W16 and s1_W16 to exact outputs, leave W16 completely free!
+            for j in range(32):
+                clauses.append((S0L[j] if ((y0L >> j) & 1) else -S0L[j],))
+                clauses.append((S0R[j] if ((y0R >> j) & 1) else -S0R[j],))
+                clauses.append((S1L[j] if ((y1L >> j) & 1) else -S1L[j],))
+                clauses.append((S1R[j] if ((y1R >> j) & 1) else -S1R[j],))
+            def fmt_w(nm, L_, R_, D_):
+                return f"c q_word {nm} " + " ".join(map(str, L_)) + " | " + " ".join(map(str, R_)) + " | " + " ".join(map(str, D_))
+            lines = [
+                "c quotient_model 1",
+                "c order 39",
+                "c state_steps 22",
+                "c full_collision 0",
+                fmt_w("W16", WL, WR, WD),
+                fmt_w("s0_W16", S0L, S0R, S0D),
+                fmt_w("s1_W16", S1L, S1R, S1D),
+                "c q_s0 s0_W16 W16",
+                "c q_s1 s1_W16 W16",
+                f"p cnf {nv} {len(clauses)}",
+            ]
+            for cl in clauses:
+                lines.append(" ".join(map(str, cl)) + " 0")
+            cnf_p.write_text("\n".join(lines) + "\n")
+            proc = subprocess.run(
+                [str(shaman_bin), "--joint-delta", "--gauss-stride2", "--time=30", str(cnf_p)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            out = proc.stdout + "\n" + proc.stderr
+            self.assertEqual(proc.returncode, 10, f"Expected exit 10 (SAT), got rc={proc.returncode}:\n{out}")
+            self.assertIsNotNone(re.search(r"\b0 not implied\b", out), f"Unexpected model-check failure:\n{out}")
+            self.assertIsNotNone(re.search(r"c gauss-stride2: runs [1-9]\d*", out), f"stride2 did not fire on Quotient CNF:\n{out}")
+            self.assertIsNotNone(re.search(r"c joint-delta:", out), f"joint-delta banner missing:\n{out}")
+
 
 if __name__ == "__main__":
     unittest.main()

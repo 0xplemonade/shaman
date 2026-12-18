@@ -7,10 +7,12 @@
 #include "sha_nnue_cf_weights.hpp"
 #include "wordwise.hpp"
 #include <algorithm>
+#include <array>
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <set>
 #if defined(__x86_64__) || defined(_M_X64)
 #include <x86intrin.h>
 #endif
@@ -274,6 +276,7 @@ ShaProp::ShaProp(CaDiCaL::Solver *s, const Model &m, const PropOptions &o)
     }
   }
   if (opt.joint_mc) joint_init();
+  if (opt.joint_delta) joint_delta_init();
   if (opt.gauss_stride2) stride2_init();
 
   // Exact O(1) 6-operand derived virtual EW adders (--ew-adder)
@@ -421,6 +424,17 @@ inline void ShaProp::joint_touch(int pb) {
   }
 }
 
+inline void ShaProp::joint_delta_touch(int pb) {
+  const uint32_t b = pb_jd_begin[(size_t) pb], e = pb_jd_begin[(size_t) pb + 1];
+  for (uint32_t i = b; i < e; i++) {
+    const uint32_t g = pb_jd[i];
+    if (!jd_inq[g]) {
+      jd_inq[g] = 1;
+      jdq_buf[jdq_sz++] = g;
+    }
+  }
+}
+
 inline void ShaProp::stride2_touch(int pb) {
   const uint32_t b = pb_s2_begin[(size_t) pb], e = pb_s2_begin[(size_t) pb + 1];
   for (uint32_t i = b; i < e; i++) {
@@ -436,6 +450,7 @@ inline void ShaProp::touch(int pb) {
   if (__builtin_expect(opt.gauss, 0)) sys_touch(pb);
   if (__builtin_expect(opt.gauss_stride2, 0)) stride2_touch(pb);
   if (__builtin_expect(opt.joint_mc, 0)) joint_touch(pb);
+  if (__builtin_expect(opt.joint_delta, 0)) joint_delta_touch(pb);
   if (__builtin_expect(!M.deltas.empty(), 0)) delta_touch(pb, true);
   if (__builtin_expect(!M.ews.empty(), 0)) ew_touch(pb, true);
   const PbUseSpan s0 = pb_use[pb], s1 = pb_use[pb + 1];
@@ -476,6 +491,10 @@ void ShaProp::clear_queues() {
     for (uint32_t i = 0; i < jointq_sz; i++) joint_inq[jointq_buf[i]] = 0;
     jointq_sz = 0;
   }
+  if (__builtin_expect(opt.joint_delta, 0)) {
+    for (uint32_t i = 0; i < jdq_sz; i++) jd_inq[jdq_buf[i]] = 0;
+    jdq_sz = 0;
+  }
   if (__builtin_expect(opt.gauss_stride2, 0)) {
     for (uint32_t i = 0; i < s2q_sz; i++) s2_inq[s2q_buf[i]] = 0;
     s2q_sz = 0;
@@ -502,6 +521,9 @@ void ShaProp::clear_queues() {
     } else if (pending[i].d.type == RD_JOINT && !joint_inq[pending[i].d.id]) {
       joint_inq[pending[i].d.id] = 1;
       jointq_buf[jointq_sz++] = pending[i].d.id;
+    } else if (pending[i].d.type == RD_JOINT_DELTA && !jd_inq[pending[i].d.id]) {
+      jd_inq[pending[i].d.id] = 1;
+      jdq_buf[jdq_sz++] = pending[i].d.id;
     } else if (pending[i].d.type == RD_STRIDE2 && !s2_inq[pending[i].d.id]) {
       s2_inq[pending[i].d.id] = 1;
       s2q_buf[s2q_sz++] = pending[i].d.id;
@@ -522,7 +544,7 @@ void ShaProp::notify_assignment(const std::vector<int> &lits) {
   const size_t nv = val.size();
   const int * __restrict__ var_pb = M.var_pb.data();
   if (__builtin_expect(opt.propagate && !opt.ww && !opt.char_profile && !opt.gauss
-                       && !opt.gauss_stride2 && !opt.joint_mc && M.deltas.empty()
+                       && !opt.gauss_stride2 && !opt.joint_mc && !opt.joint_delta && M.deltas.empty()
                        && M.ews.empty() && opt.dir != PincerDir::ENTROPY_PINCER
                        && !opt.nnue, 1)) {
     const bool save = opt.decide_saving;
@@ -640,7 +662,7 @@ void ShaProp::notify_backtrack(size_t new_level) {
   const uint32_t target = lim[new_level];
   const int * __restrict__ var_pb = M.var_pb.data();
   if (__builtin_expect(opt.propagate && !opt.ww && !opt.char_profile && !opt.gauss
-                       && !opt.gauss_stride2 && !opt.joint_mc && M.deltas.empty()
+                       && !opt.gauss_stride2 && !opt.joint_mc && !opt.joint_delta && M.deltas.empty()
                        && M.ews.empty() && opt.dir != PincerDir::ENTROPY_PINCER
                        && !opt.nnue, 1)) {
     const int * __restrict__ tdata = trail_buf.data();
@@ -1801,6 +1823,356 @@ bool ShaProp::run_joint_mc() {
   return false;
 }
 
+// ---------------------------------------------------------------------------
+// Coupled 4-Column (S1+Ch / S0+Maj) Probing on fdeltas (--joint-delta)
+// ---------------------------------------------------------------------------
+static inline uint32_t jd_rotl32(uint32_t x, unsigned r) {
+  return (x << r) | (x >> ((32u - r) & 31u));
+}
+
+void ShaProp::joint_delta_init() {
+  jdgroups.clear();
+  if (jmask.size() != M.pb.size()) jmask.assign(M.pb.size(), M_ALL);
+  if (jpb_idx.size() != M.pb.size()) jpb_idx.assign(M.pb.size(), -1);
+  if (fdeltas.empty() || M.cols.empty()) {
+    pb_jd_begin.assign(M.pb.size() + 1, 0);
+    pb_jd.clear();
+    jd_inq.clear();
+    jdq_buf.clear();
+    jdq_sz = 0;
+    return;
+  }
+  std::vector<std::vector<uint32_t>> out_cols(M.pb.size());
+  for (size_t ci = 0; ci < M.cols.size(); ci++) {
+    const int opb = M.cols[ci].out;
+    if (opb > 0 && (size_t) opb < M.pb.size()) out_cols[(size_t) opb].push_back((uint32_t) ci);
+  }
+  std::vector<std::vector<uint32_t>> ju(M.pb.size());
+
+  for (uint32_t did = 0; did < (uint32_t) fdeltas.size(); did++) {
+    const FastDelta &fd = fdeltas[did];
+    const int n = fd.n;
+    for (int op_nl = 0; op_nl < n; op_nl++) {
+      for (int op_sg = 0; op_sg < n; op_sg++) {
+        if (op_sg == op_nl) continue;
+        for (int is_ch = 0; is_ch <= 1; is_ch++) {
+          const uint8_t want_fn = is_ch ? FN_CH : FN_MAJ;
+          const int r[3] = {is_ch ? 6 : 2, is_ch ? 11 : 13, is_ch ? 25 : 22};
+          JointDeltaGroup jg;
+          jg.delta_id = did;
+          jg.op_sg = (uint8_t) op_sg;
+          jg.op_nl = (uint8_t) op_nl;
+          jg.is_ch = (uint8_t) is_ch;
+          jg.r1 = (uint8_t) r[0];
+          jg.r2 = (uint8_t) r[1];
+          jg.r3 = (uint8_t) r[2];
+          bool ok = true;
+          int non_const_bits = 0;
+          for (int j = 0; j < 32 && ok; j++) {
+            const uint32_t nl_out = fd.col[j].op[op_nl];
+            if (!nl_out || nl_out >= M.pb.size()) { ok = false; break; }
+            bool found_j = false;
+            for (uint32_t ci_nl : out_cols[nl_out]) {
+              const Fn3Col &cnl = M.cols[ci_nl];
+              if (cnl.fn != want_fn) continue;
+              const uint32_t x = (uint32_t) cnl.in[0];
+              if (!x || x >= M.pb.size()) continue;
+              uint32_t ci_sg[3] = {0, 0, 0};
+              uint8_t sl_sg[3] = {0, 0, 0};
+              int kcol[3];
+              bool all_sg = true;
+              for (int s = 0; s < 3; s++) {
+                const int kc = (j - r[s]) & 31;
+                kcol[s] = kc;
+                const uint32_t sg_out = fd.col[kc].op[op_sg];
+                if (!sg_out || sg_out >= M.pb.size()) { all_sg = false; break; }
+                bool hit = false;
+                for (uint32_t cs : out_cols[sg_out]) {
+                  const Fn3Col &csg = M.cols[cs];
+                  if (csg.fn != FN_XOR3) continue;
+                  for (int sl = 0; sl < 3; sl++) {
+                    if ((uint32_t) csg.in[sl] == x) {
+                      ci_sg[s] = cs;
+                      sl_sg[s] = (uint8_t) sl;
+                      hit = true;
+                      break;
+                    }
+                  }
+                  if (hit) break;
+                }
+                if (!hit) { all_sg = false; break; }
+              }
+              if (all_sg) {
+                jg.pb[j] = x;
+                jg.col_nl[j] = ci_nl;
+                jg.col_sg[j][0] = ci_sg[0];
+                jg.col_sg[j][1] = ci_sg[1];
+                jg.col_sg[j][2] = ci_sg[2];
+                jg.sg_slot[j][0] = sl_sg[0];
+                jg.sg_slot[j][1] = sl_sg[1];
+                jg.sg_slot[j][2] = sl_sg[2];
+                jg.delta_col[j][0] = (uint8_t) j;
+                jg.delta_col[j][1] = (uint8_t) kcol[0];
+                jg.delta_col[j][2] = (uint8_t) kcol[1];
+                jg.delta_col[j][3] = (uint8_t) kcol[2];
+                if (M.base[x] & (M.base[x] - 1)) non_const_bits++;
+                found_j = true;
+                break;
+              }
+            }
+            if (!found_j) ok = false;
+          }
+          if (!ok || non_const_bits == 0) continue;
+          const uint32_t gid = (uint32_t) jdgroups.size();
+          for (int j = 0; j < 32; j++) {
+            const uint32_t cs[4] = {jg.col_nl[j], jg.col_sg[j][0], jg.col_sg[j][1], jg.col_sg[j][2]};
+            for (uint32_t ci : cs) {
+              const Fn3Col &fc = M.cols[ci];
+              for (int s = 0; s < 3; s++) if (fc.in[s]) ju[(size_t) fc.in[s]].push_back(gid);
+              if (fc.out) ju[(size_t) fc.out].push_back(gid);
+            }
+            for (int k = 0; k < n; k++)
+              if (fd.col[j].op[k]) ju[(size_t) fd.col[j].op[k]].push_back(gid);
+          }
+          jdgroups.push_back(jg);
+        }
+      }
+    }
+  }
+  pb_jd_begin.assign(M.pb.size() + 1, 0);
+  for (size_t i = 0; i < M.pb.size(); i++) {
+    std::sort(ju[i].begin(), ju[i].end());
+    ju[i].erase(std::unique(ju[i].begin(), ju[i].end()), ju[i].end());
+    pb_jd_begin[i + 1] = pb_jd_begin[i] + (uint32_t) ju[i].size();
+    pb_jd.insert(pb_jd.end(), ju[i].begin(), ju[i].end());
+  }
+  jd_inq.assign(jdgroups.size(), 0);
+  jdq_buf.assign(jdgroups.size(), 0);
+  jdq_sz = 0;
+  if (M.is_quotient) {
+    for (uint32_t gid = 0; gid < (uint32_t) jdgroups.size(); gid++) {
+      jd_inq[gid] = 1;
+      jdq_buf[jdq_sz++] = gid;
+    }
+  }
+}
+
+bool ShaProp::run_joint_delta() {
+  if (!opt.chain || jdgroups.empty()) {
+    for (uint32_t i = 0; i < jdq_sz; i++) jd_inq[jdq_buf[i]] = 0;
+    jdq_sz = 0;
+    return false;
+  }
+  if (trail_sz == 0) return false;
+  const uint64_t t0 = ticks();
+  const Mask * __restrict__ msk = mask.data();
+  const FastFn3Col * __restrict__ fc = fcols.data();
+  bool emitted_or_confl = false;
+
+  while (jdq_sz) {
+    const uint32_t gid = jdq_buf[--jdq_sz];
+    jd_inq[gid] = 0;
+    const JointDeltaGroup &jg = jdgroups[gid];
+    const uint32_t did = jg.delta_id;
+    // Guarantee dstate[did] (F, A, S) is 100% up-to-date before probing.
+    if (ddirty[did].dirty || ddirty[did].fdirty || ddirty[did].bneed) {
+      const int ur = update_delta(did);
+      if (ur) {
+        if (ur == 1 && !jd_inq[gid]) {
+          jd_inq[gid] = 1;
+          jdq_buf[jdq_sz++] = gid;
+        }
+        emitted_or_confl = true;
+        break;
+      }
+    }
+    stats.joint_delta_evals++;
+    const FastDelta &fd = fdeltas[did];
+    const DeltaState &ds = dstate[did];
+    // Ultra-fast O(1) carry-tightness checkpoint (4 POPCNT ops, 1 hot cache line, 0 mask[] loads):
+    // Skip wide-open deltas before touching any operand masks.
+    if (__builtin_popcountll(ds.A[4]) > 4 && __builtin_popcountll(ds.A[12]) > 4 &&
+        __builtin_popcountll(ds.A[20]) > 4 && __builtin_popcountll(ds.A[28]) > 4)
+      continue;
+
+    uint32_t pb_open = 0;
+    for (int c = 0; c < 32; c++) {
+      const Mask mp = msk[jg.pb[c]];
+      if (mp & (mp - 1)) pb_open |= 1u << c;
+    }
+    if (!pb_open || __builtin_popcount(pb_open) > 18) continue;
+
+    const int n = fd.n;
+    const uint16_t neg = fd.neg;
+    const bool sg_neg = ((neg >> jg.op_sg) & 1u) != 0;
+    const bool nl_neg = ((neg >> jg.op_nl) & 1u) != 0;
+    const uint8_t * __restrict__ dm_sg_tab = sg_neg ? DMASK_NEG : DMASK_POS;
+    const uint8_t * __restrict__ dm_nl_tab = nl_neg ? DMASK_NEG : DMASK_POS;
+
+    uint32_t sg_open = 0, nl_open = 0;
+    uint8_t sg_dm_arr[32], nl_dm_arr[32];
+    for (int c = 0; c < 32; c++) {
+      const uint8_t dms = dm_sg_tab[msk[fd.col[c].op[jg.op_sg]]];
+      const uint8_t dmn = dm_nl_tab[msk[fd.col[c].op[jg.op_nl]]];
+      sg_dm_arr[c] = dms;
+      nl_dm_arr[c] = dmn;
+      if (dms & (dms - 1)) sg_open |= 1u << c;
+      if (dmn & (dmn - 1)) nl_open |= 1u << c;
+    }
+    const uint32_t s1 = jd_rotl32(sg_open, jg.r1);
+    const uint32_t s2 = jd_rotl32(sg_open, jg.r2);
+    const uint32_t s3 = jd_rotl32(sg_open, jg.r3);
+    const uint32_t pair_mask = (nl_open & (s1 | s2 | s3)) | (s1 & (s2 | s3)) | (s2 & s3);
+    uint32_t cand = pb_open & pair_mask;
+    if (!cand) continue;
+
+    const int fn_nl = jg.is_ch ? FN_CH : FN_MAJ;
+
+    for (; cand; cand &= cand - 1) {
+      const int j = __builtin_ctz(cand);
+      const uint32_t pb = jg.pb[j];
+      const Mask mpb = msk[pb];
+      if ((mpb & (mpb - 1)) == 0) continue;
+
+      const FastFn3Col &cnl = fc[jg.col_nl[j]];
+      const Mask nl_b = msk[cnl.p[1]], nl_c = msk[cnl.p[2]], nl_o = msk[cnl.p[3]];
+      Mask sg_bc[3], sg_o[3];
+      int sg_narrow_possible = 0;
+      for (int s = 0; s < 3; s++) {
+        const FastFn3Col &csg = fc[jg.col_sg[j][s]];
+        const int sl = jg.sg_slot[j][s];
+        const Mask o1 = msk[csg.p[(sl + 1) % 3]], o2 = msk[csg.p[(sl + 2) % 3]];
+        sg_bc[s] = TAB.xor2[((unsigned) o1 << 4) | o2];
+        sg_o[s] = msk[csg.p[3]];
+        const uint8_t dms = sg_dm_arr[jg.delta_col[j][s + 1]];
+        if (sg_bc[s] != 0xFu && (dms & (dms - 1))) sg_narrow_possible++;
+      }
+      if (!sg_narrow_possible) continue;
+
+      const uint8_t cols4[4] = {jg.delta_col[j][0], jg.delta_col[j][1], jg.delta_col[j][2], jg.delta_col[j][3]};
+      const uint8_t slots4[4] = {jg.op_nl, jg.op_sg, jg.op_sg, jg.op_sg};
+      const uint8_t orig_dm[4] = {nl_dm_arr[cols4[0]], sg_dm_arr[cols4[1]], sg_dm_arr[cols4[2]], sg_dm_arr[cols4[3]]};
+
+      Mask mo_tbl[4][4];
+      uint8_t dm_tbl[4][4];
+      uint8_t col_touched = 0;
+      bool any_coupled = false;
+      for (int v = 0; v < 4; v++) {
+        if (!((mpb >> v) & 1u)) continue;
+        const Mask sv = (Mask) (1u << v);
+        const unsigned rnl = fn3_eval_fast(fn_nl, sv, nl_b, nl_c, nl_o);
+        const Mask m0 = (rnl & 0xFu) ? (Mask) (rnl >> 12) : 0;
+        mo_tbl[v][0] = m0;
+        dm_tbl[v][0] = dm_nl_tab[m0];
+        int narrowed = (dm_tbl[v][0] != orig_dm[0]);
+        if (dm_tbl[v][0] != orig_dm[0]) col_touched |= 1u;
+        for (int s = 0; s < 3; s++) {
+          const Mask ms = (Mask) (sg_o[s] & TAB.xor2[((unsigned) sv << 4) | sg_bc[s]]);
+          mo_tbl[v][s + 1] = ms;
+          dm_tbl[v][s + 1] = dm_sg_tab[ms];
+          if (dm_tbl[v][s + 1] != orig_dm[s + 1]) {
+            narrowed++;
+            col_touched |= (uint8_t) (1u << (s + 1));
+          }
+        }
+        if (narrowed >= 2 || m0 == 0 || mo_tbl[v][1] == 0 || mo_tbl[v][2] == 0 || mo_tbl[v][3] == 0)
+          any_coupled = true;
+      }
+      if (!any_coupled) continue;
+
+      // Exact carry-tightness gate on the touched column span [min_c..max_c]:
+      int min_c = 32, max_c = -1;
+      for (int m = 0; m < 4; m++) {
+        if (!((col_touched >> m) & 1u)) continue;
+        const int col = cols4[m];
+        if (col < min_c) min_c = col;
+        if (col > max_c) max_c = col;
+      }
+      if (min_c > max_c) continue;
+      const int f_cnt = __builtin_popcountll(ds.F[min_c]);
+      const int a_cnt = __builtin_popcountll(ds.A[max_c + 1]);
+      if (f_cnt + a_cnt > 6) continue;
+
+      uint64_t S_wo[4] = {0, 0, 0, 0};
+      for (int m = 0; m < 4; m++) {
+        if (!((col_touched >> m) & 1u)) continue;
+        const int col = cols4[m];
+        const int rep_k = slots4[m];
+        const FastDelta::Col &dc = fd.col[col];
+        uint64_t S = 1ULL << 10;
+        for (int k = 0; k < n; k++) {
+          if (k == rep_k) continue;
+          const Mask mm = msk[dc.op[k]];
+          S = dm_add(S, ((neg >> k) & 1u) ? DMASK_NEG[mm] : DMASK_POS[mm]);
+        }
+        S_wo[m] = S;
+      }
+
+      stats.joint_delta_checks++;
+      Mask surv = 0;
+      for (int v = 0; v < 4; v++) {
+        if (!((mpb >> v) & 1u)) continue;
+        int mc[4], mi[4], nm = 0;
+        bool dead_v = false;
+        for (int m = 0; m < 4; m++) {
+          if (mo_tbl[v][m] == 0) { dead_v = true; break; }
+          if (dm_tbl[v][m] != orig_dm[m]) {
+            mc[nm] = cols4[m];
+            mi[nm] = m;
+            nm++;
+          }
+        }
+        if (dead_v) continue;
+        if (nm == 0) { surv |= (Mask) (1u << v); continue; }
+        for (int a = 1; a < nm; a++) {
+          int tc = mc[a], ti = mi[a], b = a - 1;
+          while (b >= 0 && mc[b] > tc) { mc[b + 1] = mc[b]; mi[b + 1] = mi[b]; b--; }
+          mc[b + 1] = tc; mi[b + 1] = ti;
+        }
+        const int last_col = mc[nm - 1];
+        uint64_t F = ds.F[mc[0]];
+        int ptr = 0;
+        for (int col = mc[0]; col <= last_col && F; col++) {
+          uint64_t Scol;
+          if (col == mc[ptr]) {
+            const int m = mi[ptr++];
+            Scol = dm_add(S_wo[m], dm_tbl[v][m]);
+          } else {
+            Scol = ds.S[col];
+          }
+          F = delta_step_fwd(F, Scol);
+          if (col < last_col && F == ds.F[col + 1]) {
+            col = mc[ptr] - 1;
+            F = ds.F[mc[ptr]];
+          }
+        }
+        if (F & ds.A[last_col + 1]) surv |= (Mask) (1u << v);
+      }
+
+      if (surv == mpb) continue;
+      if (!surv) {
+        stats.confl_joint_delta++;
+        conflict_joint_delta(gid, j);
+        emitted_or_confl = true;
+        break;
+      }
+      const size_t before = pending.size();
+      Desc d;
+      d.type = RD_JOINT_DELTA; d.id = gid; d.col = (uint8_t) j;
+      emit((int) pb, surv, d);
+      stats.props_joint_delta += pending.size() - before;
+      if (!pending.empty()) {
+        if (!jd_inq[gid]) { jd_inq[gid] = 1; jdq_buf[jdq_sz++] = gid; }
+        emitted_or_confl = true;
+        break;
+      }
+    }
+    if (emitted_or_confl) break;
+  }
+  stats.ticks_joint_delta += ticks() - t0;
+  return emitted_or_confl;
+}
+
 static const struct RoleKnownTab {
   uint8_t known[16]; // bit r set if mask fixes role r
   uint8_t one[16];   // bit r set if mask fixes role r to 1
@@ -1818,32 +2190,35 @@ static const struct RoleKnownTab {
 } ROLE_KNOWN_TAB;
 
 // ---------------------------------------------------------------------------
-// Lean-4-certified O(1) GF(2) s1 Stride-2 & Cross-Step s0 Cancellation Eqs
+// Lean-4-certified O(1) GF(2) s1 Stride-2 & Cross-Sigma Cancellation Eqs
 // ---------------------------------------------------------------------------
 // Every Stride2Eq is built directly by taking the symmetric difference (GF(2)
-// XOR sum) of 2 or 3 verified FN_XOR3 columns in M.cols, eliminating 2-3
-// intermediate unknown bits simultaneously:
-//   - Within s1[i]:      s1[t] ^ s1[t+2] ^ s1[25+t]  (t=0..6, weight 5, eliminates 3 bits)
-//   - Cross s1[i]+s0[i+13]:
-//       s1[22+t] ^ s1[24+t] ^ s0[4+t]  (t=0..7, weight 4! Directly forces y[22+t]!)
-//       s1[22+t] ^ s0[6+t]  ^ s0[21+t] (t=0..7, weight 5, eliminates 3 bits!)
-//   - Within s0[i]:      s0[k] ^ s0[29+r] pairs (12 weight-5 eqs eliminating y[4..6]/y[15..17])
+// XOR sum) of 2..6 verified FN_XOR3 columns in M.cols, eliminating intermediate
+// unknown input bits simultaneously (works on BOTH Nejati and Quotient CNFs
+// by discovering s0/s1 systems directly from M.xsys):
+//   - Within s1(W):      top-10 stride-2 subchains + 7 weight-5 triples
+//   - Within s0(W):      12 weight-5 pairs canceling top-3 shared input bits
+//   - Cross s1(W)+s0(W) (same input word W, e.g. s1[i]+s0[i+13] or Quotient W16/W17):
+//       8 weight-4 + 8 weight-5 input-coupled identities, PLUS
+//       19 exhaustive weight-5/6 ZERO-W cross-sigma parity identities (6 wt-5 + 13 wt-6)
+//       eliminating ALL 32 input bits of W simultaneously!
 void ShaProp::stride2_init() {
   s2eqs.clear();
   std::vector<std::vector<uint32_t>> su(M.pb.size());
+  std::set<std::array<int, 8>> seen;
   auto add_from_cols = [&](std::initializer_list<int> col_ids) {
-    int pbs[16];
+    int pbs[32];
     int np = 0;
     auto toggle = [&](int pb) {
       if (!pb) return;
       for (int i = 0; i < np; i++) {
         if (pbs[i] == pb) { pbs[i] = pbs[--np]; return; }
       }
-      if (np >= 16) die("stride2_init: overflow");
+      if (np >= 32) die("stride2_init: overflow");
       pbs[np++] = pb;
     };
     for (int ci : col_ids) {
-      if (ci < 0 || (size_t) ci >= M.cols.size()) return; // missing step_meta on quotient/partial models
+      if (ci < 0 || (size_t) ci >= M.cols.size()) return;
       const Fn3Col &fc = M.cols[(size_t) ci];
       if (fc.fn != FN_XOR3) return;
       for (int k = 0; k < 3; k++) toggle(fc.in[k]);
@@ -1851,6 +2226,10 @@ void ShaProp::stride2_init() {
     }
     if (np < 2 || np > 7) return; // constant-folded or trivial cancellation
     std::sort(pbs, pbs + np);
+    std::array<int, 8> key{};
+    key[0] = np;
+    for (int k = 0; k < np; k++) key[k + 1] = pbs[k];
+    if (!seen.insert(key).second) return;
     Stride2Eq eq{};
     eq.n = (uint8_t) np;
     const uint32_t eid = (uint32_t) s2eqs.size();
@@ -1861,15 +2240,78 @@ void ShaProp::stride2_init() {
     s2eqs.push_back(eq);
   };
 
-  for (int i = 16; i < (int) M.W.size(); i++) {
-    const StepMeta &sm = M.step_meta[(size_t) i];
+  struct SigmaSys {
+    WordPB in_w{};
+    int col[32]{};
+  };
+  std::vector<SigmaSys> s0_list, s1_list;
+  for (const XorSys &xs : M.xsys) {
+    bool valid_cols = true;
+    for (int j = 0; j < 32; j++) {
+      const int ci = xs.col[j];
+      if (ci < 0 || (size_t) ci >= M.cols.size() || M.cols[(size_t) ci].fn != FN_XOR3) {
+        valid_cols = false;
+        break;
+      }
+    }
+    if (!valid_cols) continue;
+
+    // Check s0(W): out[j] = W[(j+7)%32] ^ W[(j+18)%32] ^ (j < 29 ? W[j+3] : 0)
+    WordPB w0{};
+    bool nz0 = false, is_s0 = true;
+    for (int j = 0; j < 32; j++) {
+      const int pb = M.cols[(size_t) xs.col[j]].in[0];
+      w0[(j + 7) % 32] = pb;
+      if (pb) nz0 = true;
+    }
+    if (nz0) {
+      for (int j = 0; j < 32 && is_s0; j++) {
+        const Fn3Col &fc = M.cols[(size_t) xs.col[j]];
+        if (fc.in[0] != w0[(j + 7) % 32] || fc.in[1] != w0[(j + 18) % 32] ||
+            fc.in[2] != (j < 29 ? w0[j + 3] : 0))
+          is_s0 = false;
+      }
+      if (is_s0) {
+        SigmaSys ss{};
+        ss.in_w = w0;
+        for (int j = 0; j < 32; j++) ss.col[j] = xs.col[j];
+        s0_list.push_back(ss);
+        continue;
+      }
+    }
+
+    // Check s1(W): out[j] = W[(j+17)%32] ^ W[(j+19)%32] ^ (j < 22 ? W[j+10] : 0)
+    WordPB w1{};
+    bool nz1 = false, is_s1 = true;
+    for (int j = 0; j < 32; j++) {
+      const int pb = M.cols[(size_t) xs.col[j]].in[0];
+      w1[(j + 17) % 32] = pb;
+      if (pb) nz1 = true;
+    }
+    if (nz1) {
+      for (int j = 0; j < 32 && is_s1; j++) {
+        const Fn3Col &fc = M.cols[(size_t) xs.col[j]];
+        if (fc.in[0] != w1[(j + 17) % 32] || fc.in[1] != w1[(j + 19) % 32] ||
+            fc.in[2] != (j < 22 ? w1[j + 10] : 0))
+          is_s1 = false;
+      }
+      if (is_s1) {
+        SigmaSys ss{};
+        ss.in_w = w1;
+        for (int j = 0; j < 32; j++) ss.col[j] = xs.col[j];
+        s1_list.push_back(ss);
+      }
+    }
+  }
+
+  for (const SigmaSys &s1 : s1_list) {
     // 0. Exact Lean-4 s1 top-10-bit stride-2 cancellation chains (even: 22,24,26,28,30; odd: 23,25,27,29,31):
     //    All contiguous subchains of length 2..5 (weights 4..7), eliminating 1..4 unknown interior bits!
     for (int par = 0; par < 2; par++) {
       for (int a = 0; a < 5; a++) {
         for (int len = 2; a + len <= 5; len++) {
           int cols[5];
-          for (int k = 0; k < len; k++) cols[k] = sm.s1_col[22 + par + 2 * (a + k)];
+          for (int k = 0; k < len; k++) cols[k] = s1.col[22 + par + 2 * (a + k)];
           if (len == 2) add_from_cols({cols[0], cols[1]});
           else if (len == 3) add_from_cols({cols[0], cols[1], cols[2]});
           else if (len == 4) add_from_cols({cols[0], cols[1], cols[2], cols[3]});
@@ -1877,25 +2319,42 @@ void ShaProp::stride2_init() {
         }
       }
     }
-    // 1. Within s1[i]: 7 weight-5 triples canceling y[19+t], y[10+t], y[12+t]
+    // 1. Within s1(W): 7 weight-5 triples canceling W[19+t], W[10+t], W[12+t]
     for (int t = 0; t < 7; t++)
-      add_from_cols({sm.s1_col[t], sm.s1_col[t + 2], sm.s1_col[25 + t]});
-    // 2. Within s0[i]: 12 weight-5 pairs canceling top-3 shared input bits
+      add_from_cols({s1.col[t], s1.col[t + 2], s1.col[25 + t]});
+  }
+
+  for (const SigmaSys &s0 : s0_list) {
+    // 2. Within s0(W): 12 weight-5 pairs canceling top-3 shared input bits
     static const int S0_BASE[4] = {1, 8, 12, 18};
     for (int b : S0_BASE)
       for (int r = 0; r < 3; r++)
-        add_from_cols({sm.s0_col[b + r], sm.s0_col[29 + r]});
-    // 3. Cross-step s1[i] + s0[i+13] (both read the EXACT same W[i-2]!)
-    if (i + 13 < (int) M.W.size()) {
-      const StepMeta &sm0 = M.step_meta[(size_t) (i + 13)];
-      // 8 weight-4 identities: s1[22+t] ^ s1[24+t] ^ s0[4+t] == W[i-2][22+t]
+        add_from_cols({s0.col[b + r], s0.col[29 + r]});
+  }
+
+  // 3. Cross-sigma s1(W) + s0(W) on ANY pair sharing the exact same 32-bit input word W!
+  for (const SigmaSys &s1 : s1_list) {
+    for (const SigmaSys &s0 : s0_list) {
+      if (s1.in_w != s0.in_w) continue;
+      // 8 weight-4 identities: s1[22+t] ^ s1[24+t] ^ s0[4+t] == W[22+t]
       for (int t = 0; t < 8; t++)
-        add_from_cols({sm.s1_col[22 + t], sm.s1_col[24 + t], sm0.s0_col[4 + t]});
-      // 8 weight-5 identities: s1[22+t] ^ s0[6+t] ^ s0[21+t] == W[i-2][13+t] ^ W[i-2][(28+t)%32]
+        add_from_cols({s1.col[22 + t], s1.col[24 + t], s0.col[4 + t]});
+      // 8 weight-5 identities: s1[22+t] ^ s0[6+t] ^ s0[21+t] == W[13+t] ^ W[(28+t)%32]
       for (int t = 0; t < 8; t++)
-        add_from_cols({sm.s1_col[22 + t], sm0.s0_col[6 + t], sm0.s0_col[21 + t]});
+        add_from_cols({s1.col[22 + t], s0.col[6 + t], s0.col[21 + t]});
+      // 19 exhaustive weight-5/6 ZERO-W cross-sigma parity identities (6 wt-5 + 13 wt-6):
+      // Every W bit cancels identically across GF(2)^32, directly coupling s0(W) and s1(W)!
+      for (int t = 0; t < 2; t++)
+        add_from_cols({s0.col[1 + t], s0.col[29 + t], s1.col[t], s1.col[23 + t], s1.col[30 + t]});
+      for (int t = 0; t < 4; t++)
+        add_from_cols({s0.col[2 + t], s0.col[17 + t], s0.col[21 + t], s1.col[18 + t], s1.col[22 + t]});
+      for (int t = 0; t < 6; t++)
+        add_from_cols({s0.col[t], s0.col[6 + t], s0.col[17 + t], s1.col[1 + t], s1.col[22 + t], s1.col[26 + t]});
+      for (int t = 0; t < 7; t++)
+        add_from_cols({s0.col[7 + t], s0.col[14 + t], s0.col[16 + t], s1.col[t], s1.col[4 + t], s1.col[15 + t]});
     }
   }
+
   pb_s2_begin.assign(M.pb.size() + 1, 0);
   for (size_t i = 0; i < M.pb.size(); i++) {
     std::sort(su[i].begin(), su[i].end());
@@ -1906,6 +2365,12 @@ void ShaProp::stride2_init() {
   s2_inq.assign(s2eqs.size(), 0);
   s2q_buf.assign(s2eqs.size(), 0);
   s2q_sz = 0;
+  if (M.is_quotient) {
+    for (uint32_t eid = 0; eid < (uint32_t) s2eqs.size(); eid++) {
+      s2_inq[eid] = 1;
+      s2q_buf[s2q_sz++] = eid;
+    }
+  }
 }
 
 static inline bool eval_xoreq_masks(int n, const Mask *in, Mask *out) {
@@ -3695,6 +4160,7 @@ int ShaProp::cb_propagate() {
     if (!M.deltas.empty() && run_deltas()) continue;
     if (!M.ews.empty() && run_ews()) continue;
     if (opt.joint_mc && run_joint_mc()) continue;
+    if (opt.joint_delta && run_joint_delta()) continue;
     if (opt.gauss_stride2 && run_stride2()) continue;
     if (opt.gauss && run_gauss()) continue;
     break;
@@ -4943,6 +5409,203 @@ void ShaProp::explain_joint(uint32_t gid, int j, int target, std::vector<int> &t
   }
 }
 
+void ShaProp::conflict_joint_delta(uint32_t gid, int j) {
+  uint64_t t0 = ticks();
+  explain_tl.clear();
+  explain_joint_delta(gid, j, 0, explain_tl);
+  if (__builtin_expect(need_wf, 0)) wf_eng.on_conflict_lits(explain_tl, stats.wf);
+  if (__builtin_expect(opt.sw.mode != SW_NONE, 0)) sw_eng.on_conflict_lits(explain_tl);
+  if (__builtin_expect(opt.seismic.active(), 0)) seismic_eng.on_conflict_lits(explain_tl, true, stats.seismic);
+  finish_conflict(explain_tl);
+  stats.ticks_explain += ticks() - t0;
+}
+
+void ShaProp::explain_joint_delta(uint32_t gid, int j, int target, std::vector<int> &true_lits) {
+  const JointDeltaGroup &jg = jdgroups[gid];
+  const uint32_t did = jg.delta_id;
+  const FastDelta &fd = fdeltas[did];
+  const int n = fd.n;
+  const uint16_t neg = fd.neg;
+  const uint32_t tpb = jg.pb[j];
+  const int tv = target < 0 ? -target : target;
+  uint32_t bound = UINT32_MAX;
+  Mask forbidden = M_ALL;
+  if (target) {
+    bound = reason_bound(val[tv], target > 0 ? 1 : -1, stamp[tv]);
+    const int code = M.var_pb[tv];
+    if ((uint32_t) (code >> 2) != tpb) die("joint-delta reason: target mismatch");
+    forbidden = ROLE_MASK[code & 3][target > 0 ? 0 : 1];
+  }
+
+  struct JCell { int pb; int var[3]; uint32_t st[3]; Mask rmask[3]; uint8_t cnt; uint8_t keep; };
+  std::vector<JCell> cells;
+  cells.reserve(340);
+  auto add_pb = [&](uint32_t pb) {
+    if (!pb || jpb_idx[pb] >= 0) return;
+    jpb_idx[pb] = (int) cells.size();
+    JCell c{};
+    c.pb = (int) pb;
+    const PairBit &p = M.pb[pb];
+    const int vars[3] = {p.f, p.g, p.d};
+    Mask cur = M.base[pb];
+    for (int r = 0; r < 3; r++) {
+      const int v = vars[r];
+      if (!v || v == tv || !val[v] || stamp[v] >= bound) continue;
+      c.var[c.cnt] = v;
+      c.st[c.cnt] = stamp[v];
+      c.rmask[c.cnt] = ROLE_MASK[r][val[v] > 0];
+      cur &= c.rmask[c.cnt];
+      c.cnt++;
+    }
+    c.keep = (uint8_t) ((1u << c.cnt) - 1u);
+    jmask[pb] = cur;
+    cells.push_back(c);
+  };
+
+  jmask[0] = M_ZERO;
+  add_pb(tpb);
+  const uint32_t col_ids[4] = {jg.col_nl[j], jg.col_sg[j][0], jg.col_sg[j][1], jg.col_sg[j][2]};
+  for (uint32_t ci : col_ids) {
+    const FastFn3Col &fc = fcols[ci];
+    for (int s = 0; s < 4; s++) add_pb(fc.p[s]);
+  }
+  for (int col = 0; col < 32; col++) {
+    const FastDelta::Col &dc = fd.col[col];
+    for (int k = 0; k < n; k++) add_pb(dc.op[k]);
+  }
+
+  const int fn_nl = jg.is_ch ? FN_CH : FN_MAJ;
+  const uint8_t cols4[4] = {jg.delta_col[j][0], jg.delta_col[j][1], jg.delta_col[j][2], jg.delta_col[j][3]};
+  const uint8_t slots4[4] = {jg.op_nl, jg.op_sg, jg.op_sg, jg.op_sg};
+
+  auto holds = [&](int L, int H) -> bool {
+    stats.explain_filter_calls++;
+    const Mask tmask = jmask[tpb] & forbidden;
+    if (!tmask) return true;
+    const FastFn3Col &cnl = fcols[col_ids[0]];
+    const Mask nl_b = jmask[cnl.p[1]], nl_c = jmask[cnl.p[2]], nl_o = jmask[cnl.p[3]];
+    Mask sg_bc[3], sg_o[3];
+    for (int s = 0; s < 3; s++) {
+      const FastFn3Col &csg = fcols[col_ids[s + 1]];
+      const int sl = jg.sg_slot[j][s];
+      sg_bc[s] = TAB.xor2[((unsigned) jmask[csg.p[(sl + 1) % 3]] << 4) | jmask[csg.p[(sl + 2) % 3]]];
+      sg_o[s] = jmask[csg.p[3]];
+    }
+    const uint64_t F0 = (L == 0) ? (1ULL << 9) : 0x7FFFFULL;
+    for (int v = 0; v < 4; v++) {
+      if (!((tmask >> v) & 1u)) continue;
+      const Mask sv = (Mask) (1u << v);
+      const unsigned rnl = fn3_eval_fast(fn_nl, sv, nl_b, nl_c, nl_o);
+      if (!(rnl & 0xFu)) continue;
+      Mask mo[4];
+      mo[0] = (Mask) (rnl >> 12);
+      bool dead_v = false;
+      for (int s = 0; s < 3; s++) {
+        mo[s + 1] = (Mask) (sg_o[s] & TAB.xor2[((unsigned) sv << 4) | sg_bc[s]]);
+        if (!mo[s + 1]) { dead_v = true; break; }
+      }
+      if (dead_v) continue;
+      uint64_t F = F0;
+      for (int col = L; col <= H && F; col++) {
+        const FastDelta::Col &dc = fd.col[col];
+        int rep_m = -1;
+        for (int m = 0; m < 4; m++) if (cols4[m] == col) { rep_m = m; break; }
+        uint64_t S = 1ULL << 10;
+        for (int k = 0; k < n; k++) {
+          const Mask mm = (rep_m >= 0 && k == slots4[rep_m]) ? mo[rep_m] : jmask[dc.op[k]];
+          S = dm_add(S, ((neg >> k) & 1u) ? DMASK_NEG[mm] : DMASK_POS[mm]);
+        }
+        F = delta_step_fwd(F, S);
+      }
+      if (F) return false;
+    }
+    return true;
+  };
+
+  if (!holds(0, 31)) {
+    for (const JCell &c : cells) jpb_idx[(size_t) c.pb] = -1;
+    die("joint-delta reason does not reproduce");
+  }
+  int L = 0, H = 31;
+  if (opt.minimize) {
+    int x = 0, y = 31;
+    while (x < y) {
+      int mid = (x + y) / 2;
+      if (holds(0, mid)) y = mid; else x = mid + 1;
+    }
+    H = x;
+    x = 0; y = H;
+    while (x < y) {
+      int mid = (x + y + 1) / 2;
+      if (holds(mid, H)) x = mid; else y = mid - 1;
+    }
+    L = x;
+  }
+  stats.reason_window_cols += (uint64_t) (H - L + 1);
+
+  std::vector<uint8_t> readable(cells.size(), 0);
+  auto mark_r = [&](uint32_t pb) {
+    if (pb && jpb_idx[pb] >= 0) readable[(size_t) jpb_idx[pb]] = 1;
+  };
+  mark_r(tpb);
+  for (uint32_t ci : col_ids) {
+    const FastFn3Col &fc = fcols[ci];
+    for (int s = 0; s < 4; s++) mark_r(fc.p[s]);
+  }
+  for (int col = L; col <= H; col++) {
+    const FastDelta::Col &dc = fd.col[col];
+    for (int k = 0; k < n; k++) mark_r(dc.op[k]);
+  }
+
+  std::vector<uint64_t> order;
+  int kept_total = 0;
+  for (size_t u = 0; u < cells.size(); u++) {
+    if (!readable[u]) { cells[u].keep = 0; jmask[(size_t) cells[u].pb] = M.base[(size_t) cells[u].pb]; continue; }
+    kept_total += cells[u].cnt;
+    for (int i = 0; i < cells[u].cnt; i++)
+      order.push_back(((uint64_t) cells[u].st[i] << 16) | ((uint64_t) u << 2) | (uint64_t) i);
+  }
+  stats.reason_lits_before += order.size();
+  if (opt.minimize && !order.empty()) {
+    std::sort(order.begin(), order.end(), std::greater<uint64_t>());
+    for (uint64_t key : order) {
+      if (!target && kept_total <= 1) break;
+      const size_t u = (size_t) ((key >> 2) & 0x3FFFu);
+      const int i = (int) (key & 3u);
+      JCell &c = cells[u];
+      const uint8_t bit = (uint8_t) (1u << i);
+      const Mask old = jmask[(size_t) c.pb];
+      c.keep &= (uint8_t) ~bit;
+      Mask nm = M.base[(size_t) c.pb];
+      if (c.keep & 1) nm &= c.rmask[0];
+      if (c.keep & 2) nm &= c.rmask[1];
+      if (c.keep & 4) nm &= c.rmask[2];
+      if (nm == old) { kept_total--; continue; }
+      jmask[(size_t) c.pb] = nm;
+      if (!holds(L, H)) {
+        c.keep |= bit;
+        jmask[(size_t) c.pb] = old;
+      } else {
+        kept_total--;
+      }
+    }
+  }
+  for (const JCell &c : cells) {
+    uint8_t km = c.keep;
+    while (km) {
+      const int i = __builtin_ctz((unsigned) km);
+      km &= (uint8_t) (km - 1);
+      const int v = c.var[i];
+      true_lits.push_back(val[v] > 0 ? v : -v);
+    }
+    jpb_idx[(size_t) c.pb] = -1;
+  }
+  if (!target && true_lits.empty() && trail_sz > 0) {
+    const int v0 = trail_buf[0];
+    true_lits.push_back(val[v0] > 0 ? v0 : -v0);
+  }
+}
+
 void ShaProp::conflict_stride2(uint32_t eid) {
   const uint64_t t0 = ticks();
   explain_tl.clear();
@@ -5017,6 +5680,8 @@ void ShaProp::build_reason(int lit) {
       if (d.hi > d.lo) stats.reason_chain++;
     } else if (d.type == RD_JOINT) {
       explain_joint(d.id, (int) d.col, lit, explain_tl);
+    } else if (d.type == RD_JOINT_DELTA) {
+      explain_joint_delta(d.id, (int) d.col, lit, explain_tl);
     } else if (d.type == RD_STRIDE2) {
       explain_stride2(d.id, lit, explain_tl);
     } else if (d.type == RD_GAUSS) {
@@ -5029,7 +5694,7 @@ void ShaProp::build_reason(int lit) {
     }
     if (__builtin_expect(opt.sw.mode != SW_NONE, 0)) sw_eng.on_conflict_lits(explain_tl);
     if (__builtin_expect(opt.seismic.active(), 0)) {
-      const bool sw = (d.type == RD_ADD || d.type == RD_DELTA || d.type == RD_EW);
+      const bool sw = (d.type == RD_ADD || d.type == RD_DELTA || d.type == RD_EW || d.type == RD_JOINT_DELTA);
       if (clash || !opt.seismic.uses_cdack_dag()) {
         seismic_eng.on_conflict_lits(explain_tl, sw, stats.seismic);
       }

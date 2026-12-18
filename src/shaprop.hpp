@@ -102,6 +102,7 @@ struct PropOptions {
   // shaman v2 experimental Lean-4-certified upgrades (all default off = byte-identical baseline):
   bool ww_v2 = false;         // upgraded wordwise engine (lift cnt>10, bit-31 'x', nopen=1..5)
   bool joint_mc = false;      // joint (Maj+Sigma0 -> A/V) and (Ch+Sigma1 -> T) bit-column coupling
+  bool joint_delta = false;   // coupled 4-column (S1+Ch / S0+Maj) probing on fdeltas
   bool gauss_stride2 = false; // O(1) GF(2) s1 stride-2 & cross-step s0 chain propagation
   // shaman v2.1 unified breakthroughs (all default off = byte-identical shaman_v2):
   // 1. WeightCraft-SHANet int8 AVX2 neural opening heuristic (--wc-prior)
@@ -265,6 +266,8 @@ struct PropStats {
   uint64_t props_elim_e2 = 0, confl_elim_e2 = 0, props_comp7 = 0, confl_comp7 = 0;
   uint64_t props_dual_e2 = 0, confl_dual_e2 = 0, props_w_elim = 0, confl_w_elim = 0;
   uint64_t joint_evals = 0, joint_checks = 0, props_joint = 0, confl_joint = 0;
+  uint64_t joint_delta_evals = 0, joint_delta_checks = 0, props_joint_delta = 0, confl_joint_delta = 0;
+  uint64_t ticks_joint_delta = 0;
   uint64_t s2_runs = 0, s2_implied = 0, s2_confl = 0;
   uint64_t imported = 0, import_skipped = 0; // clauses taken from `import`, and those left out
   uint64_t short_reasons_kept = 0; // short reason clauses promoted to permanent external clauses
@@ -368,10 +371,11 @@ public:
 
 private:
   enum { RD_NONE = 0, RD_FN3 = 1, RD_ADD = 2, RD_STORED = 3, RD_GAUSS = 4,
-         RD_DELTA = 5, RD_JOINT = 6, RD_STRIDE2 = 7, RD_EW = 8 };
+         RD_DELTA = 5, RD_JOINT = 6, RD_STRIDE2 = 7, RD_EW = 8, RD_JOINT_DELTA = 9 };
   // RD_GAUSS: id = XOR system, col = role, aux = the equations summed
   // RD_DELTA: id = DeltaRel index, lo..hi = window, col = hint column
   // RD_JOINT: id = JointGroup index, col = bit j (0..31)
+  // RD_JOINT_DELTA: id = JointDeltaGroup index, col = bit j (0..31)
   // RD_STRIDE2: id = Stride2Chain index, col = role, aux = edge bitmask summed
   struct Desc { uint8_t type = RD_NONE, lo = 0, hi = 0, col = 0; uint32_t id = 0, aux = 0; };
   struct Pending { int lit; Desc d; };
@@ -544,6 +548,29 @@ private:
   bool run_joint_mc();
   void conflict_joint(uint32_t gid, int j);
   void explain_joint(uint32_t gid, int j, int target, std::vector<int> &true_lits);
+
+  // Coupled 4-column (S1+Ch / S0+Maj) probing on fdeltas (--joint-delta)
+  struct JointDeltaGroup {
+    uint32_t delta_id = 0;
+    uint8_t op_sg = 0, op_nl = 0; // operand slots in fdeltas[delta_id]
+    uint8_t is_ch = 0;            // 0 = Maj+Sigma0, 1 = Ch+Sigma1
+    uint8_t r1 = 0, r2 = 0, r3 = 0;
+    uint32_t pb[32];              // shared input bit E[t-1][j] or A[t-1][j]
+    uint32_t col_nl[32];          // Fn3Col index of Ch[j] or Maj[j]
+    uint32_t col_sg[32][3];       // Fn3Col indices of the 3 Sigma columns reading pb[j]
+    uint8_t sg_slot[32][3];       // input slot (0..2) in col_sg[j][s] matching pb[j]
+    uint8_t delta_col[32][4];     // [0]=j (nl), [1..3]=sg column indices in fdeltas[delta_id]
+  };
+  std::vector<JointDeltaGroup> jdgroups;
+  std::vector<uint32_t> pb_jd_begin, pb_jd; // pb -> JointDeltaGroup indices
+  std::vector<uint32_t> jdq_buf;
+  uint32_t jdq_sz = 0;
+  std::vector<uint8_t> jd_inq;
+  void joint_delta_init();
+  void joint_delta_touch(int pb);
+  bool run_joint_delta();
+  void conflict_joint_delta(uint32_t gid, int j);
+  void explain_joint_delta(uint32_t gid, int j, int target, std::vector<int> &true_lits);
 
   // Lean-4 O(1) GF(2) s1 stride-2 & cross-step s0 linear cancellation equations (--gauss-stride2):
   // Exact 4..7-var XOR parity equations derived by XOR-cancelling 2..5 Fn3Col equations

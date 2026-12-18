@@ -1218,6 +1218,13 @@ def build_compact_hflip_cnf(
                         ("+", f"S0_{t}"), ("+", f"Maj_{t}"),
                         ("-", f"S1_{t+4}"), ("-", f"Ch_{t+4}"), ("-", sym_W(t + 4))])
 
+    # Cross-4-round double-eliminated q_delta 7 bridges (eliminating BOTH A[t-4] & E[t-4]):
+    if start_step == 10:
+        c.q_lines.append("c q_delta 7 13 +A13 -dW9_free -S1_8d -Ch_8d -S1_13 -Ch_13 -S0_13 -Maj_13")
+        c.q_lines.append("c q_delta 7 14 +A14 -S1_10 -Ch_10 -C_dW10 -S1_14 -Ch_14 -S0_14 -Maj_14")
+    if start_step <= 11:
+        c.q_lines.append("c q_delta 7 15 +A15 -S1_11 -Ch_11 -dW11_free -S1_15 -Ch_15 -S0_15 -Maj_15")
+
     # --- 7. Compact Steps 19..21 back boundary ---
     E18s = c.word("E18_sel")
     c.reg_word("E18_sel", E18s, E18s)
@@ -1497,6 +1504,13 @@ def build_fixed_b29_h29_cnf(name: str, out_dir: Path, start_step: int = 10, lock
             add_qd("7", t, [("+", sym_E(t)), ("-", sym_A(t-4)), ("-", sym_E(t-4)), ("-", f"S1_{t}"), ("-", f"Ch_{t}"), ("-", sym_W(t))])
         add_qd("7", t, [("+", sym_A(t)), ("+", sym_A(t-4)), ("-", sym_E(t)), ("-", f"S0_{t}" if has_s0 else None), ("-", f"Maj_{t}")])
         add_qd("7", t, [("+", sym_E(t-4)), ("+", f"S1_{t}"), ("+", f"Ch_{t}"), ("+", sym_W(t)), ("+", f"S0_{t}" if has_s0 else None), ("+", f"Maj_{t}"), ("-", sym_A(t))])
+
+    # Cross-4-round double-eliminated q_delta 7 bridges (eliminating BOTH A[t-4] & E[t-4]):
+    if start_step == 10:
+        c.q_lines.append("c q_delta 7 13 +A13 -dW9_free -S1_8d -Ch_8d -S1_13 -Ch_13 -S0_13 -Maj_13")
+        c.q_lines.append("c q_delta 7 14 +A14 -S1_10 -Ch_10 -C_dW10 -S1_14 -Ch_14 -S0_14 -Maj_14")
+    if start_step <= 11:
+        c.q_lines.append("c q_delta 7 15 +A15 -S1_11 -Ch_11 -dW11_free -S1_15 -Ch_15 -S0_15 -Maj_15")
 
     E18s = c.word("E18_sel"); c.reg_word("E18_sel", E18s, E18s)
     E19L, E19R = make_compact_xor_flip_pair(c, "E19_s", (4, 18)); c.reg_word("E19_s", E19L, E19R)

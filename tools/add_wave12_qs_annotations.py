@@ -172,7 +172,106 @@ def extract_propositional_xor_units(clauses: Sequence[Tuple[int, ...]]) -> List[
     return sorted(u for u in new_units if -u not in new_units and -u not in units and u not in units)
 
 
-def optimize_cnf(inp: Path, out: Path, prop_d_closure: bool = False, include_w11_word: bool = True) -> Tuple[int, int, int]:
+def _parse_simple_qdelta(line: str) -> Tuple[str, int, List[Tuple[int, str]]] | None:
+    toks = line.split()
+    if len(toks) < 6 or toks[0] != "c" or toks[1] != "q_delta":
+        return None
+    kind = toks[2]
+    try:
+        step = int(toks[3], 10)
+    except ValueError:
+        return None
+    terms: List[Tuple[int, str]] = []
+    seen_syms: set[str] = set()
+    for t in toks[4:]:
+        if "<<1" in t or len(t) < 2 or t[0] not in ("+", "-"):
+            return None
+        sgn = 1 if t[0] == "+" else -1
+        sym = t[1:]
+        if sym in seen_syms:
+            return None
+        seen_syms.add(sym)
+        terms.append((sgn, sym))
+    return kind, step, terms
+
+
+def derive_cross4_bridges(
+    comments: Sequence[str],
+    known_syms: set[str],
+    pairs: Sequence[Tuple[int, int]] = ((9, 13), (10, 14), (11, 15)),
+) -> List[str]:
+    """Derive exact cross-4-round double-eliminated `c q_delta 7` bridges (eliminating A[t-4] & E[t-4])
+    by algebraic elimination of E[t-4] directly from verified `c q_delta` lines already present in the CNF.
+    """
+    parsed: List[Tuple[str, int, List[Tuple[int, str]]]] = []
+    for cm in comments:
+        p = _parse_simple_qdelta(cm)
+        if p is not None:
+            parsed.append(p)
+    existing = set(comments)
+    bridges: List[str] = []
+    for src, dst in pairs:
+        e_sym = f"E{src}"
+        a_src = f"A{src}"
+        a_dst = f"A{dst}"
+        e_dst = f"E{dst}"
+        eq_e: List[Tuple[int, str]] | None = None
+        eq_a: List[Tuple[int, str]] | None = None
+        for kind, step, terms in parsed:
+            syms = {s for _, s in terms}
+            if step == src and e_sym in syms and a_src not in syms and a_dst not in syms and e_dst not in syms:
+                if eq_e is None or len(terms) < len(eq_e):
+                    eq_e = terms
+            if kind == "7" and step == dst and a_dst in syms and e_sym in syms and a_src not in syms and e_dst not in syms:
+                if eq_a is None or len(terms) < len(eq_a):
+                    eq_a = terms
+        if eq_e is None or eq_a is None:
+            continue
+        ce_in_e = dict((s, c) for c, s in eq_e)[e_sym]
+        ce_in_a = dict((s, c) for c, s in eq_a)[e_sym]
+        ca_in_a = dict((s, c) for c, s in eq_a)[a_dst]
+        # Scale eq_a so A_dst has +1, then subtract (new_ce_in_a / ce_in_e) * eq_e to cancel E_src!
+        s_a = ca_in_a
+        s_e = -(s_a * ce_in_a) * ce_in_e
+        coeffs: Dict[str, int] = {}
+        order: List[str] = [a_dst]
+        for c, s in eq_e:
+            if s != e_sym and s not in order:
+                order.append(s)
+        for c, s in eq_a:
+            if s != e_sym and s not in order:
+                order.append(s)
+        for c, s in eq_a:
+            coeffs[s] = coeffs.get(s, 0) + s_a * c
+        for c, s in eq_e:
+            coeffs[s] = coeffs.get(s, 0) + s_e * c
+        if coeffs.get(e_sym, 0) != 0 or coeffs.get(a_dst, 0) != 1:
+            continue
+        out_terms: List[Tuple[int, str]] = []
+        ok = True
+        for s in order:
+            c = coeffs.get(s, 0)
+            if c == 0:
+                continue
+            if c not in (-1, 1) or s not in known_syms:
+                ok = False
+                break
+            out_terms.append((c, s))
+        if not ok or not (2 <= len(out_terms) <= 10):
+            continue
+        line = f"c q_delta 7 {dst} " + " ".join(f"{'+' if c > 0 else '-'}{s}" for c, s in out_terms)
+        if line not in existing and line not in bridges:
+            bridges.append(line)
+    return bridges
+
+
+def optimize_cnf(
+    inp: Path,
+    out: Path,
+    prop_d_closure: bool = False,
+    include_w11_word: bool = True,
+    include_bridges: bool = True,
+) -> Tuple[int, int, int]:
     comments, nv, clauses, qw, qconsts = parse_cnf(inp)
     for req in ("W12", "W16", "W17"):
         if req not in qw:
@@ -250,6 +349,11 @@ def optimize_cnf(inp: Path, out: Path, prop_d_closure: bool = False, include_w11
         if all(sym in known_syms for sym in req_syms) and qd not in existing_q:
             extra_cmts.append(qd)
 
+    if include_bridges:
+        for br in derive_cross4_bridges(comments + extra_cmts, known_syms):
+            if br not in existing_q and br not in extra_cmts:
+                extra_cmts.append(br)
+
     all_cls = list(clauses) + extra_cls
     n_units = 0
     if prop_d_closure:
@@ -275,8 +379,9 @@ def main() -> None:
     ap.add_argument("output_cnf", type=Path)
     ap.add_argument("--prop-d-closure", action="store_true", help="Also derive & append propositional D=0/D=1 XOR root units")
     ap.add_argument("--no-w11-word", action="store_true", help="Skip W11 word q_deltas (use dW11_free only)")
+    ap.add_argument("--no-bridges", action="store_true", help="Skip cross-4-round double-eliminated q_delta 7 bridges (9<->13, 10<->14, 11<->15)")
     args = ap.parse_args()
-    nv, nc, nu = optimize_cnf(args.input_cnf, args.output_cnf, args.prop_d_closure, not args.no_w11_word)
+    nv, nc, nu = optimize_cnf(args.input_cnf, args.output_cnf, args.prop_d_closure, not args.no_w11_word, not args.no_bridges)
     print(f"[OK] Wrote {args.output_cnf} (vars={nv}, clauses={nc}, prop_d_units=+{nu})")
 
 
