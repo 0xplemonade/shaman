@@ -1,7 +1,7 @@
 // test_s21_hflip_cpu.cpp — Exhaustive CPU-only unit verifier for S21_B31_HFLIP (--s21-hflip)
-// Compile & run strictly on core 15:
-//   taskset -c 15 nice -n 19 g++ -O3 -std=c++17 -Wall -Wextra -I. test_s21_hflip_cpu.cpp -o test_s21_hflip_cpu
-//   taskset -c 15 nice -n 19 ./test_s21_hflip_cpu
+// Compile & run:
+//   g++ -O3 -std=c++17 -Wall -Wextra -I. test_s21_hflip_cpu.cpp -o test_s21_hflip_cpu
+//   ./test_s21_hflip_cpu
 
 #ifndef S21_CPU_UNIT_TEST
 #define S21_CPU_UNIT_TEST

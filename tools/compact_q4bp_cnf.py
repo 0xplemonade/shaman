@@ -1054,16 +1054,16 @@ def build_compact_hflip_cnf(
 
     # --- 6. Constants & q_deltas ---
     if start_step <= 12:
-        c.q_lines.append("c q_const C_dW8 80000000 00000000")
+        c.q_lines.append("c q_const C_dW8 00000000 80000000")
     if start_step == 10:
-        c.q_lines.append("c q_const C_dW10 80000000 00000000")
+        c.q_lines.append("c q_const C_dW10 00000000 80000000")
         c.q_lines.append("c q_delta w 9 +E9 -dW9_free -S1_8d -Ch_8d")
         c.q_lines.append("c q_delta w 9 +A9 -E9 -S0_8d -Mj_8d")
         c.q_lines.append("c q_delta w 16 +W16 -dW9_free")
-    c.q_lines.append("c q_const C_dW17 80000000 00000000")
-    c.q_lines.append(f"c q_const C_dA18 {dA18:08x} 00000000")
-    c.q_lines.append(f"c q_const C_Z {Z_std:08x} 00000000")
-    c.q_lines.append(f"c q_const C_dA16 {dA16_val:08x} 00000000")
+    c.q_lines.append("c q_const C_dW17 00000000 80000000")
+    c.q_lines.append(f"c q_const C_dA18 00000000 {dA18:08x}")
+    c.q_lines.append(f"c q_const C_Z 00000000 {Z_std:08x}")
+    c.q_lines.append(f"c q_const C_dA16 00000000 {dA16_val:08x}")
     c.q_lines.append("c q_delta w 17 +W17 -C_dW17")
     if not fix_wormhole:
         c.q_lines.append("c q_delta 7 18 +E14 +S1_18 +Ch_18 -Maj_18 +C_dA18")
@@ -1349,17 +1349,17 @@ def build_fixed_b29_h29_cnf(name: str, out_dir: Path, start_step: int = 10, lock
     c.eq_sum([ER[14], S1_18R, Ch18R, Maj18R], [EL[14], S1_18L, Ch18L, Maj18L], rhs_const=dA18)
 
     if start_step <= 12:
-        c.q_lines.append(f"c q_const C_dW8 {H29:08x} 00000000")
-        c.q_lines.append(f"c q_const C_2dW8 {((2*H29)&M):08x} 00000000")
+        c.q_lines.append(f"c q_const C_dW8 00000000 {H29:08x}")
+        c.q_lines.append(f"c q_const C_2dW8 00000000 {((2*H29)&M):08x}")
     if start_step == 10:
-        c.q_lines.append(f"c q_const C_dW10 {((-H29)&M):08x} 00000000")
+        c.q_lines.append(f"c q_const C_dW10 00000000 {((-H29)&M):08x}")
         c.q_lines.append("c q_delta w 9 +E9 -dW9_free -S1_8d -Ch_8d")
         c.q_lines.append("c q_delta w 9 +A9 -E9 -S0_8d -Mj_8d")
         c.q_lines.append("c q_delta w 16 +W16 -dW9_free")
-    c.q_lines.append(f"c q_const C_dW17 {((-H29)&M):08x} 00000000")
-    c.q_lines.append(f"c q_const C_dA18 {dA18:08x} 00000000")
-    c.q_lines.append(f"c q_const C_Z {Z_std:08x} 00000000")
-    c.q_lines.append(f"c q_const C_dA16 {dA16_val:08x} 00000000")
+    c.q_lines.append(f"c q_const C_dW17 00000000 {((-H29)&M):08x}")
+    c.q_lines.append(f"c q_const C_dA18 00000000 {dA18:08x}")
+    c.q_lines.append(f"c q_const C_Z 00000000 {Z_std:08x}")
+    c.q_lines.append(f"c q_const C_dA16 00000000 {dA16_val:08x}")
     c.q_lines.append("c q_delta w 17 +W17 -C_dW17")
     c.q_lines.append("c q_delta w 16 +A16 -C_dA16")
 

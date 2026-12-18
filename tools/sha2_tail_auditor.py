@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """
 sha2_tail_auditor.py — General SHA256-r39 Online-Tail Spectrum Optimizer, Causal Real-SHA256
-                       Verifier, 21-Round Witness Synthesizer, & Steps 10..17 SAT Tester
+                       Verifier, & 21-Round Tail Witness Synthesizer (Steps 18..38)
 
-Packages the Wave 137-139 SHA256-r39 b=31 tail methodology into one clean, general tool:
+Packages the SHA256-r39 b=31 tail methodology into one clean, general tool:
   1. `--spectrum`: Enumerates all Row-20 reachable `D = F17 - E17` values disjoint from `Y`,
      ranks them by `log2(Row20_mult) - 2 * NAF(D)` (discovering `D = 0x00f7b7ff`, `hw = 5`,
      `Row20_mult = 112` = 2x higher than K_P / K_31 in < 1 second!).
   2. `--verify-preset {k31,k31star,k31-naf5,k31-max}`: Runs unbiased empirical verification on
-     unmodified FIPS 180-4 SHA-256 (Rows 18..20 and Steps 21..25), synthesizes a fresh concrete
-     21-round (Steps 18..38) full-schedule collision witness, and optionally tests concrete
-     Steps 10..17 reachability via SAT (`--check-t10-17`).
+     unmodified FIPS 180-4 SHA-256 (Rows 18..20 and Steps 21..25), and synthesizes a fresh concrete
+     21-round (Steps 18..38) full-schedule tail collision witness from a Step-17 state pair.
+     (Optional `--check-t10-17` hooks an external `_sat_core` helper if installed.)
 
 Key verified exact zero-MC tail records (Steps 18..38, Y_0 x Z_0):
   - `K_P` (36-carrier union, b=30):  best 2^-74.317351 | mean 2^-76.793901 (72/128 dead classes)
@@ -173,18 +173,23 @@ PRESETS = {
     },
 }
 
+def _check(cond, msg="verification check failed"):
+    if not cond:
+        raise RuntimeError(msg)
+
 def verify_21r_witness(st1_17, st2_17, W1_10_25, W2_10_25):
-    """Deterministically verify a 21-round (Steps 18..38) full-schedule SHA-256 collision."""
+    """Deterministically verify a 21-round (Steps 18..38) full-schedule SHA-256 tail collision."""
     W1, W2 = list(W1_10_25), list(W2_10_25)
     for i in range(16, 29):
         W1.append((s1(W1[i-2]) + W1[i-7] + s0(W1[i-15]) + W1[i-16]) & M32)
         W2.append((s1(W2[i-2]) + W2[i-7] + s0(W2[i-15]) + W2[i-16]) & M32)
-    assert ((W2[14] - W1[14]) & M32) == Z0 and (W1[16] ^ W2[16]) == H and W1[17:] == W2[17:]
+    _check(((W2[14] - W1[14]) & M32) == Z0 and (W1[16] ^ W2[16]) == H and W1[17:] == W2[17:],
+           "21-round message schedule difference mismatch")
     sa, sb = tuple(st1_17), tuple(st2_17)
     for idx in range(21):
         sa = sha256_step(*sa, K256[18 + idx], W1[8 + idx])
         sb = sha256_step(*sb, K256[18 + idx], W2[8 + idx])
-    assert sa == sb, "Step-38 states did not collide!"
+    _check(sa == sb, "Step-38 states did not collide!")
     return sa
 
 def causal_verify_core(core, seed=139011, n18=1<<21, n25=1<<18, check_t10_17=False,
@@ -235,6 +240,9 @@ def causal_verify_core(core, seed=139011, n18=1<<21, n25=1<<18, check_t10_17=Fal
     print(f"  [CAUSAL R18..20] R18(xi=0)={len(xs0)}/{n18} (2^{math.log2(p18):.3f}) | "
           f"R19={hy}/{ty} (2^{math.log2(p19):.3f}) | R20={hz}/{tz} (2^{math.log2(p20):.3f}) "
           f"-> joint 2^{math.log2(p18*p19*p20):.3f}")
+    if win is None:
+        print("  [NOTE] No R18..20 hit sampled with this seed/budget; increase --n18 or try another --seed.")
+        return
     x, y, z = win
     E14 = 0
     F14 = (E14 - (B14 - A14) - (S1(F17) - S1(E17)) - (ch(F17, F16, F15) - ch(E17, E16, E15))) & M32
@@ -256,6 +264,9 @@ def causal_verify_core(core, seed=139011, n18=1<<21, n25=1<<18, check_t10_17=Fal
             h25 += 1
             if hit_w is None: hit_w = (w21, w22, w23, w25)
     print(f"  [CAUSAL Steps 21..25] {h25}/{n25} (exact pred {n25/16384:.1f}, ratio={h25/(n25/16384):.3f})")
+    if hit_w is None:
+        print("  [NOTE] No Steps 21..25 hit sampled with this seed/budget; increase --n25 or try another --seed.")
+        return
     W21, W22, W23, W25 = hit_w
     T_good, mask11 = 0x40018341, 0x14044aa8
     while True:
@@ -277,10 +288,11 @@ def causal_verify_core(core, seed=139011, n18=1<<21, n25=1<<18, check_t10_17=Fal
             final = verify_21r_witness(st1_17, st2_17, W1, W2)
             print(f"  [21-ROUND WITNESS VERIFIED] Step-38 collision = {[f'{v:#010x}' for v in final[:4]]}...")
             break
-        except AssertionError:
+        except (AssertionError, RuntimeError):
             continue
     if check_t10_17:
-        assert CNF is not None, '--check-t10-17 requires _sat_core'
+        if CNF is None:
+            raise RuntimeError("--check-t10-17 requires optional external module `_sat_core` (not bundled)")
         cnf = CNF()
         Ax = {i: cnf.vec(32) for i in range(6, 18)}; Ay = {i: cnf.vec(32) for i in range(6, 18)}
         Ex = {i: cnf.vec(32) for i in range(6, 18)}; Ey = {i: cnf.vec(32) for i in range(6, 18)}
@@ -309,26 +321,26 @@ def self_test():
     for t in range(16, 64): W.append((s1(W[t-2]) + W[t-7] + s0(W[t-15]) + W[t-16]) & M32)
     for t in range(64): st = sha256_step(*st, K256[t], W[t])
     dig = "".join(f"{(IV256[i]+st[i])&M32:08x}" for i in range(8))
-    assert dig == hashlib.sha256(b"").hexdigest()
+    _check(dig == hashlib.sha256(b"").hexdigest(), "SHA-256 KAT mismatch")
     # 2. Row-20 spectrum optimum check (exact 15,360 reachable D's, tied optimal xor=0x01084801, mult=112, NAF=5!)
     n_reach, top = row20_spectrum(Y0, Z0, top_k=32)
-    assert n_reach == 15360 and top[0][1] == 112 and top[0][2] == 5 and (top[0][4] ^ top[0][5]) == 0x01084801
-    assert any(r[3] == 0x00f7b7ff and r[1] == 112 and r[2] == 5 for r in top)
-    # 3. Deterministic 21-round (Steps 18..38) verification of K_31-NAF5 & K_31-MAX witnesses!
+    _check(n_reach == 15360 and top[0][1] == 112 and top[0][2] == 5 and (top[0][4] ^ top[0][5]) == 0x01084801, "Row-20 spectrum check failed")
+    _check(any(r[3] == 0x00f7b7ff and r[1] == 112 and r[2] == 5 for r in top), "K_31-NAF5 optimum missing")
+    # 3. Deterministic 21-round (Steps 18..38) verification of K_31-NAF5 & K_31-MAX tail witnesses!
     naf5_final = verify_21r_witness(
         [0x9cf6a969,0x981fa997,0x4d3f1e9e,0x7a9e2ca7,0x00084801,0x00002000,0x20000000,0x00000000],
         [0x9cf6a969,0x921da997,0x6d331cde,0xfa962ce7,0x01000000,0x00000200,0x00044200,0x2003be69],
         [0x0c2acd33,0x557d8add,0x1e76524b,0,0,0,0x27e0cad5,0x6994ef90,0x2a890b96,0xad72126c,0x175f9622,0x24044fa7,0x2ba8d226,0xbb7c0023,0xf1582590,0x95743f8f],
         [0x8c2acd33,0x4179c075,0x1e56024b,0,0,0,0x36e0ead5,0xe994ef90,0x2a890b96,0xad72126c,0x175f9622,0x24044fa7,0x2ba8d226,0xbb7c0023,0xf75a2590,0x95743f8f],
     )
-    assert naf5_final[0] == 0x911fc60c and naf5_final[7] == 0x654e37a1
+    _check(naf5_final[0] == 0x911fc60c and naf5_final[7] == 0x654e37a1, "K_31-NAF5 witness mismatch")
     max_final = verify_21r_witness(
         [0x00000000,0x06020000,0x00000000,0x00000000,0x00084801,0x00002000,0x00000000,0x00000000],
         [0x00000000,0x00000000,0x1ff40240,0x80000000,0x01000000,0x00000200,0xdffc1c00,0x2103e4a9],
         [0x81e6dc95,0xca6c7be9,0xb33151ef,0,0,0,0x27e0cad5,0x6994ef90,0x603b41c1,0x785ebb58,0xd0bd0edf,0x4865ec36,0x910a252b,0xbdee00ff,0x31282ecf,0x980e3e8f],
         [0x01e6dc95,0xde683141,0xb31101ef,0,0,0,0x36e0ead5,0xe994ef90,0x603b41c1,0x785ebb58,0xd0bd0edf,0x4865ec36,0x910a252b,0xbdee00ff,0x372a2ecf,0x980e3e8f],
     )
-    assert max_final[0] == 0x34b6ffea and max_final[7] == 0x2127c4d5
+    _check(max_final[0] == 0x34b6ffea and max_final[7] == 0x2127c4d5, "K_31-MAX witness mismatch")
     print("[SELF-TEST PASS] SHA-256 KAT + 15,360-value Row-20 spectrum (top D=0x00f7b7ff, hw=5, mult=112) + K_31-NAF5 & K_31-MAX 21r witnesses verified!")
 
 def main():

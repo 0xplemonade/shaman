@@ -4,7 +4,7 @@
 //
 // Default behavior (without --s21* / --gf2-weq) is 100% identical to gpu_pure12k_vram_dpll.cu.
 //
-// Compile (CPU only, never launch on GPU 0 while active):
+// Compile:
 //   nvcc -O3 -arch=sm_61 -I. gpu_pure12k_vram_dpll_s21.cu -o gpu_pure12k_vram_dpll_s21
 //   nvcc -O3 -arch=sm_75 -I. gpu_pure12k_vram_dpll_s21.cu -o gpu_pure12k_vram_dpll_s21_sm75
 
@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -987,6 +988,18 @@ static bool build_half_proj_tables(int widx, std::vector<uint32_t> &lo2hi, std::
     return true;
 }
 
+static std::string H_SPEC_S21_TAG;
+static inline int parse_s21_tag(const std::string &tag) {
+    if (tag == "b31_negz" || tag == "b31") return S21_B31_NEGZ;
+    if (tag == "b31_posz") return S21_B31_POSZ;
+    if (tag == "b30_negz" || tag == "b30") return S21_B30_NEGZ;
+    if (tag == "b30_noc") return S21_B30_NOC;
+    if (tag == "b31_neg6") return S21_B31_NEG6;
+    if (tag == "b29_posz" || tag == "b29") return S21_B29_POSZ;
+    if (tag == "b31_hflip") return S21_B31_HFLIP;
+    return -1;
+}
+
 static bool load_spec_file(const std::string &spec_path, Core11C &root, bool init_any = true) {
     if (init_any) {
         reset_host_constraints();
@@ -1002,10 +1015,11 @@ static bool load_spec_file(const std::string &spec_path, Core11C &root, bool ini
         if (line.empty()) continue;
         for (char &c:line) if (c==':') c=' ';
         std::istringstream iss(line); std::string reg; if (!(iss>>reg)) continue;
-        if (reg=="LO"||reg=="HI"||reg=="EXP"||reg=="S21") continue;
+        if (reg=="LO"||reg=="HI"||reg=="EXP") continue;
+        if (reg=="S21") { std::string tag; if (iss>>tag) H_SPEC_S21_TAG = tag; continue; }
         if (reg=="MAXHW" || reg=="MINHW") {
             std::string rn; int stp=0, hw=0;
-            if (iss>>rn>>stp>>hw) {
+            if (iss>>rn>>stp>>hw && (rn=="A"||rn=="E"||rn=="W")) {
                 uint8_t rc=(rn=="A")?0:((rn=="E")?1:2);
                 int idx=(rc==2)?(stp-8):(stp-4);
                 int lim=(rc==2)?11:15;
@@ -1016,7 +1030,11 @@ static bool load_spec_file(const std::string &spec_path, Core11C &root, bool ini
                     } else if (reg=="MINHW" && H_NUM_MINHW<MAX_HW_CONSTR) {
                         H_MINHW_REG[H_NUM_MINHW]=rc; H_MINHW_IDX[H_NUM_MINHW]=(uint8_t)idx;
                         H_MINHW_FLR[H_NUM_MINHW]=(uint8_t)hw; H_NUM_MINHW++;
+                    } else {
+                        std::fprintf(stderr, "WARN: %s capacity exceeded; ignoring line\n", reg.c_str());
                     }
+                } else {
+                    std::fprintf(stderr, "WARN: %s out-of-range (%s %d %d); ignoring\n", reg.c_str(), rn.c_str(), stp, hw);
                 }
             } continue;
         }
@@ -1025,20 +1043,33 @@ static bool load_spec_file(const std::string &spec_path, Core11C &root, bool ini
             if (iss>>ws>>mh>>rhs && ws>=8 && ws<=18 && H_NUM_WEQS<MAX_WEQS) {
                 H_WEQ_WIDX[H_NUM_WEQS]=(uint8_t)(ws-8); H_WEQ_MASK[H_NUM_WEQS]=(uint32_t)std::stoul(mh,nullptr,16);
                 H_WEQ_RHS[H_NUM_WEQS]=(uint8_t)(rhs&1); H_NUM_WEQS++;
+            } else {
+                std::fprintf(stderr, "WARN: malformed or overflowing WEQ line ignored\n");
             } continue;
         }
         if (reg=="MDIF") {
             std::string rn, dh; int stp=0;
-            if (iss>>rn>>stp>>dh && H_NUM_MDIFS<MAX_MDIFS) {
+            if (iss>>rn>>stp>>dh && (rn=="A"||rn=="E"||rn=="W") && H_NUM_MDIFS<MAX_MDIFS) {
                 uint8_t rc=(rn=="A")?0:((rn=="E")?1:2);
-                uint8_t idx=(rc==2)?(uint8_t)(stp-8):(uint8_t)(stp-4);
-                uint32_t dv=(uint32_t)std::stoul(dh,nullptr,16);
-                H_MDIF_REG[H_NUM_MDIFS]=rc; H_MDIF_IDX[H_NUM_MDIFS]=idx;
-                H_MDIF_VAL[H_NUM_MDIFS]=dv; H_NUM_MDIFS++;
-                if (rc < 3 && idx < 15) { H_HAS_MDIF[rc][idx] = 1; H_VAL_MDIF[rc][idx] = dv; }
+                int idx=(rc==2)?(stp-8):(stp-4);
+                int lim=(rc==2)?11:15;
+                if (idx>=0 && idx<lim) {
+                    uint32_t dv=(uint32_t)std::stoul(dh,nullptr,16);
+                    H_MDIF_REG[H_NUM_MDIFS]=rc; H_MDIF_IDX[H_NUM_MDIFS]=(uint8_t)idx;
+                    H_MDIF_VAL[H_NUM_MDIFS]=dv; H_NUM_MDIFS++;
+                    H_HAS_MDIF[rc][idx] = 1; H_VAL_MDIF[rc][idx] = dv;
+                } else {
+                    std::fprintf(stderr, "WARN: MDIF index out of range (%s %d); ignoring\n", rn.c_str(), stp);
+                }
+            } else {
+                std::fprintf(stderr, "WARN: malformed or overflowing MDIF line ignored\n");
             } continue;
         }
-        int r=0; std::string pat; if (!(iss>>r>>pat)||pat.size()!=32) continue;
+        int r=0; std::string pat;
+        if (!(iss>>r>>pat)||pat.size()!=32) {
+            std::fprintf(stderr, "WARN: malformed spec line ignored: %s\n", line.c_str());
+            continue;
+        }
         Word4BP w=parse_gc_word(pat);
         if (reg=="A"&&r>=4&&r<=18) root.A[r-4]=w;
         else if (reg=="E"&&r>=4&&r<=18) root.E[r-4]=w;
@@ -1165,6 +1196,7 @@ __global__ void kernel_dpll_workers(
         }
 
         bool conflict = (key == -2) || (sp >= MAX_DEPTH - 1);
+        bool pushed_here = false;
         if (!conflict) {
             // Setup new stack frame at sp
             int reg = (key >> 10) & 1, idx = (key >> 5) & 31, bit = key & 31;
@@ -1190,6 +1222,7 @@ __global__ void kernel_dpll_workers(
                 sm[sp].order[1] = (n_ord > 1) ? ord[1] : 255;
                 sm[sp].order[2] = (n_ord > 2) ? ord[2] : 255;
                 sm[sp].next_i = 1;
+                pushed_here = true;
                 // Apply ord[0]
                 Word4BP &wm = (reg == 0) ? cur.A[idx] : cur.E[idx];
                 uint32_t want = (ord[0] == 0) ? 0x9u : ((ord[0] == 1) ? 0x4u : 0x2u);
@@ -1216,15 +1249,15 @@ __global__ void kernel_dpll_workers(
                 continue;
             }
             bool resumed = false;
-            while (sp >= 0) {
-                int f = (sp < MAX_DEPTH && sm[sp].next_i > 0 && sm[sp].next_i <= 3 && key != -2) ? sp : (sp - 1);
-                if (f < 0) break;
+            int f = pushed_here ? sp : (sp - 1);
+            while (f >= 0) {
                 sp = f;
                 while (sm[sp].next_i < 3 && sm[sp].order[sm[sp].next_i] != 255) {
                     uint8_t br = sm[sp].order[sm[sp].next_i++];
                     cur = stk[sp];
                     int fk = (int)sm[sp].key;
                     int reg = (fk >> 10) & 1, idx = (fk >> 5) & 31, bit = fk & 31;
+                    if (idx >= 15) continue;
                     Word4BP &wm = (reg == 0) ? cur.A[idx] : cur.E[idx];
                     uint32_t m = get_m4(wm, bit);
                     uint32_t want = (br == 0) ? 0x9u : ((br == 1) ? 0x4u : 0x2u);
@@ -1244,8 +1277,7 @@ __global__ void kernel_dpll_workers(
                 }
                 if (resumed) break;
                 sm[sp].next_i = 0;
-                key = -2; // force pop to sp-1 on next iteration
-                if (sp == 0) break;
+                f = sp - 1;
             }
             if (!resumed) {
                 cur = *d_root; sp = 0; bt_since_rst = 0; loc_rst++;
@@ -1278,8 +1310,13 @@ int main(int argc, char **argv) {
     int near_open = 0, restart_bt = 200, max_steps = 4000, rounds = 10;
     int s21_mode = S21_OFF, gf2_weq = -1, split_e19 = 0;
     uint32_t seed = 42;
+    bool cli_s21_set = false;
     for (int i=1;i<argc;++i) {
-        std::string a=argv[i]; auto nv=[&]()->std::string{return (i+1<argc)?argv[++i]:"";};
+        std::string a=argv[i];
+        auto nv=[&]()->std::string{
+            if (i+1>=argc) { std::fprintf(stderr, "Missing value for %s\n", a.c_str()); std::exit(2); }
+            return argv[++i];
+        };
         if (a=="--spec") spec_path=nv(); else if (a=="--out") out_dir=nv();
         else if (a=="--workers") n_workers=std::stoi(nv()); else if (a=="--max-leaves") max_leaves=std::stoi(nv());
         else if (a=="--max-hw-a") max_hw_a=std::stoi(nv()); else if (a=="--max-hw-e") max_hw_e=std::stoi(nv());
@@ -1287,22 +1324,25 @@ int main(int argc, char **argv) {
         else if (a=="--sweeps") max_sweeps=std::stoi(nv()); else if (a=="--near-open") near_open=std::stoi(nv());
         else if (a=="--restart-bt") restart_bt=std::stoi(nv()); else if (a=="--steps") max_steps=std::stoi(nv());
         else if (a=="--rounds") rounds=std::stoi(nv()); else if (a=="--seed") seed=(uint32_t)std::stoul(nv());
-        else if (a=="--s21") s21_mode=S21_B31_NEGZ;
-        else if (a=="--s21-posz") s21_mode=S21_B31_POSZ;
-        else if (a=="--s21-k30") s21_mode=S21_B30_NEGZ;
-        else if (a=="--s21-k30-noc") s21_mode=S21_B30_NOC;
-        else if (a=="--s21-neg6") s21_mode=S21_B31_NEG6;
-        else if (a=="--s21-b29") s21_mode=S21_B29_POSZ;
-        else if (a=="--s21-hflip") s21_mode=S21_B31_HFLIP;
+        else if (a=="--s21") { s21_mode=S21_B31_NEGZ; cli_s21_set=true; }
+        else if (a=="--s21-posz") { s21_mode=S21_B31_POSZ; cli_s21_set=true; }
+        else if (a=="--s21-k30") { s21_mode=S21_B30_NEGZ; cli_s21_set=true; }
+        else if (a=="--s21-k30-noc") { s21_mode=S21_B30_NOC; cli_s21_set=true; }
+        else if (a=="--s21-neg6") { s21_mode=S21_B31_NEG6; cli_s21_set=true; }
+        else if (a=="--s21-b29") { s21_mode=S21_B29_POSZ; cli_s21_set=true; }
+        else if (a=="--s21-hflip") { s21_mode=S21_B31_HFLIP; cli_s21_set=true; }
         else if (a=="--s21-split-e19") split_e19=1;
         else if (a=="--gf2-weq") gf2_weq=1;
         else if (a=="--no-gf2-weq") gf2_weq=0;
+        else {
+            std::fprintf(stderr, "Unknown option: %s\n", a.c_str());
+            return 2;
+        }
     }
     if (spec_path.empty()) {
         std::fprintf(stderr, "Usage: %s --spec <file.spec> [--s21|--s21-posz|--s21-k30|--s21-k30-noc|--s21-neg6|--s21-b29|--s21-hflip] [--s21-split-e19] [--gf2-weq|--no-gf2-weq] ...\n", argv[0]);
         return 2;
     }
-    if (gf2_weq < 0) gf2_weq = (s21_mode != S21_OFF) ? 1 : 0;
 
     size_t vfree=0, vtot=0; CUDA_CHECK(cudaMemGetInfo(&vfree, &vtot));
     if (n_workers == 0) {
@@ -1314,10 +1354,24 @@ int main(int argc, char **argv) {
     }
 
     Core11C root{};
+    H_SPEC_S21_TAG.clear();
     if (!load_spec_file(spec_path, root, true)) {
         std::fprintf(stderr, "Failed to open spec: %s\n", spec_path.c_str());
         return 2;
     }
+    if (!H_SPEC_S21_TAG.empty()) {
+        int spec_mode = parse_s21_tag(H_SPEC_S21_TAG);
+        if (spec_mode >= 0) {
+            if (!cli_s21_set) {
+                s21_mode = spec_mode;
+            } else if (s21_mode != spec_mode) {
+                std::fprintf(stderr, "ERROR: spec header 'S21 %s' conflicts with CLI mode '%s'\n",
+                             H_SPEC_S21_TAG.c_str(), s21_mode_name(s21_mode));
+                return 2;
+            }
+        }
+    }
+    if (gf2_weq < 0) gf2_weq = (s21_mode != S21_OFF) ? 1 : 0;
     if (gf2_weq && build_host_wgrp_tables()) {
         std::printf("ROOT CONTRADICTION (WEQ GF2)!\n");
         return 20;
@@ -1386,6 +1440,7 @@ int main(int argc, char **argv) {
     CUDA_CHECK(cudaMalloc(&d_root, sizeof(Core11C)));
     CUDA_CHECK(cudaMalloc(&d_stacks, (size_t)n_workers * MAX_DEPTH * sizeof(Core11C)));
     CUDA_CHECK(cudaMalloc(&d_meta,   (size_t)n_workers * MAX_DEPTH * sizeof(StackMeta)));
+    CUDA_CHECK(cudaMemset(d_meta, 0, (size_t)n_workers * MAX_DEPTH * sizeof(StackMeta)));
     CUDA_CHECK(cudaMalloc(&d_leaves, (size_t)max_leaves * sizeof(Core11C)));
     CUDA_CHECK(cudaMalloc(&d_leaf_cnt, 4)); CUDA_CHECK(cudaMalloc(&d_best_open, 4));
     CUDA_CHECK(cudaMalloc(&d_stats, 3 * sizeof(uint64_t)));
@@ -1421,12 +1476,7 @@ int main(int argc, char **argv) {
     if (nd > 0) {
         std::vector<Core11C> leaves(nd);
         CUDA_CHECK(cudaMemcpy(leaves.data(), d_leaves, (size_t)nd * sizeof(Core11C), cudaMemcpyDeviceToHost));
-#ifdef _WIN32
-        std::string mk = "mkdir \"" + out_dir + "\" 2>nul";
-#else
-        std::string mk = "mkdir -p " + out_dir;
-#endif
-        int _r = std::system(mk.c_str()); (void)_r;
+        std::filesystem::create_directories(out_dir);
         for (uint32_t i=0;i<nd;++i) dump_c11(leaves[i], out_dir + "/dpll_leaf_" + std::to_string(i+1) + ".txt");
         std::printf("=== DUMPED %u DPLL LEAVES to %s ===\n", nd, out_dir.c_str());
     }

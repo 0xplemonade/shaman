@@ -72,11 +72,11 @@
     "flags": ["--w-elim", "--elim-e2", "--dual-e2", "--comp7", "--ew-adder", "--carry-knife=5", "--set", "stabilizeonly=1", "--set", "rephase=0", "--set", "congruence=1", "--diff-phase", "--gauss", "--keep=8"]
   },
   "wave12-shared-ram10": {
-    "description": "Wave-12 QS multi-thread Shared-RAM pool champion: full algebraic + native GF(2) Gauss + congruence + carry-knife + diff-phase + --share=10",
-    "flags": ["--w-elim", "--elim-e2", "--dual-e2", "--comp7", "--ew-adder", "--carry-knife=5", "--set", "stabilizeonly=1", "--set", "rephase=0", "--set", "congruence=1", "--diff-phase", "--gauss", "--share=10"]
+    "description": "Wave-12 QS multi-thread Shared-RAM pool champion (6 threads, --share=10): full algebraic + native GF(2) Gauss + congruence + carry-knife + diff-phase",
+    "flags": ["--threads=6", "--w-elim", "--elim-e2", "--dual-e2", "--comp7", "--ew-adder", "--carry-knife=5", "--set", "stabilizeonly=1", "--set", "rephase=0", "--set", "congruence=1", "--diff-phase", "--gauss", "--share=10"]
   },
   "wave12-scp-keep8": {
-    "description": "Wave-12 QS complementary SHA-carry-phase 1-thread RAM-Keep arm (--sha-carry-phase --set phase=0 --keep=8)",
+    "description": "Wave-12 QS complementary SHA-carry-phase 1-thread RAM-Keep arm (--sha-carry-phase --set phase=0 --keep=8; requires optional patches/cadical_automod_v25.patch + make SHAMAN_CADICAL_V25=1)",
     "flags": ["--w-elim", "--elim-e2", "--dual-e2", "--comp7", "--ew-adder", "--carry-knife=5", "--set", "stabilizeonly=1", "--set", "rephase=0", "--set", "congruence=1", "--sha-carry-phase", "--set", "phase=0", "--keep=8"]
   }
 }
