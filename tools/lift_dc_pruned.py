@@ -304,6 +304,19 @@ def solve_w8_w9_for_dw9_b30(dw9):
     _require(((s0((w9 + dw9) & M32) - s0(w9)) & M32) == 0x03010000, '((s0((w9 + dw9) & M32) - s0(w9)) & M32) == 0x03010000')
     return w8, w9
 
+def derive_b31_c31_bit(el8: int, er8: int, el9: int, er9: int, dw9: int) -> int:
+    """Exact algebraic recovery of c31 = ((EL[7]^EL[6]) >> 31) & 1 for b_top=31 Step-9 s89elim.
+
+    Since EL[8]^ER[8] == 0x80000000, EL[7] == ER[7], EL[6] == ER[6],
+    dCh8 = (ch(ER[8], EL[7], EL[6]) - ch(EL[8], EL[7], EL[6])) & 0xFFFFFFFF is 0 iff
+    EL[7][31] == EL[6][31] and 0x80000000 iff EL[7][31] != EL[6][31].
+    Thus E5L == E5R uniquely determines bit 31:
+      c31 = ((ER[9] - EL[9] - (S1(ER[8]) - S1(EL[8])) - dw9) >> 31) & 1.
+    """
+    d_ch8 = (er9 - el9 - ((S1(er8) - S1(el8)) & M32) - dw9) & M32
+    return (d_ch8 >> 31) & 1
+
+
 def main():
     if len(sys.argv) != 4:
         print("Usage: lift_dc_pruned.py <model.out> <meta.json> <out.json>", file=sys.stderr)
@@ -362,7 +375,21 @@ def main():
             WR[10] = (WL[10] ^ (1 << 30)) & M32
         else:
             c31_var = meta.get("c31_var")
-            c31_val = (1 if decode_lit(vals, int(c31_var)) else 0) if c31_var is not None else 0
+            c31_meta = None
+            if c31_var is not None:
+                c31_i = int(c31_var)
+                if abs(c31_i) in vals:
+                    c31_meta = 1 if decode_lit(vals, c31_i) else 0
+            if 8 in EL and 8 in ER and 9 in EL and 9 in ER and ((EL[8] ^ ER[8]) & M32) == 0x80000000:
+                c31_val = derive_b31_c31_bit(EL[8], ER[8], EL[9], ER[9], DW[9])
+                if c31_meta is not None and c31_meta != c31_val:
+                    print(
+                        f"WARN: meta c31_var={c31_var} decoded {c31_meta} != algebraic c31={c31_val}; "
+                        f"using exact algebraic Step-9 c31",
+                        file=sys.stderr,
+                    )
+            else:
+                c31_val = c31_meta if c31_meta is not None else 0
             want_e6_msb = ((EL[7] >> 31) & 1) ^ c31_val
             WL[10] = w10_anti_borrow(S_base, want_e6_msb, dw9=DW[9])
             WR[10] = (WL[10] ^ 0x80000000) & M32

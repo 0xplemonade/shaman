@@ -595,6 +595,9 @@ int main(int argc, char **argv) {
   int keep_max = 0;
   bool uniform = false;
   bool quiet = false;
+  int forgettable_cli = -1;
+  bool print_stats = false;
+  bool disable_sparse_msg = false;
   std::vector<std::pair<std::string, int>> cad_opts;
 
   for (int i = 1; i < argc; i++) {
@@ -610,6 +613,14 @@ int main(int argc, char **argv) {
     else if (a == "--ww-msb-first") ww_cli.msb_first = true;
     else if (a == "--ww-prune-hyp") ww_cli.prune_hyp = true;
     else if (a == "--ww-sparse-msg") ww_cli.sparse_msg = true;
+    else if (a == "--no-ww-sparse-msg") { ww_cli.sparse_msg = false; disable_sparse_msg = true; }
+    else if (a == "--sat") {
+      cad_opts.emplace_back("elimreleff", 10);
+      cad_opts.emplace_back("stabilizeonly", 1);
+      cad_opts.emplace_back("subsumereleff", 60);
+    }
+    else if (a.rfind("--forgettable=", 0) == 0) forgettable_cli = std::atoi(a.c_str() + 14);
+    else if (a == "--stats") print_stats = true;
     else if (a.rfind("--share=", 0) == 0) share_max = std::atoi(a.c_str() + 8);
     else if (a.rfind("--keep=", 0) == 0) keep_max = std::atoi(a.c_str() + 7);
     else if (a == "--uniform") uniform = true;
@@ -634,7 +645,8 @@ int main(int argc, char **argv) {
   if (cnf_path.empty()) {
     fprintf(stderr,
             "Usage: %s [--threads=N] [--time=S] [--seed=S] [--decide=0|2] "
-            "[--ww-decide=0..4] [--ww-rearm] [--share=K] [--keep=K] [--set K=V] "
+            "[--ww-decide=0..4] [--ww-rearm] [--ww-sparse-msg|--no-ww-sparse-msg] "
+            "[--sat] [--forgettable=0|1] [--stats] [--share=K] [--keep=K] [--set K=V] "
             "[--uniform] [--no-prop] [--no-model] [--no-verify] FILE.cnf\n",
             argv[0]);
     return 2;
@@ -706,6 +718,7 @@ int main(int argc, char **argv) {
         case 6: S->set("rephase", 0); S->set("stabilizeonly", 1); if (!ww_explicit) { wo.mode = 1; wo.sparse_msg = true; } break;
         case 7: if (!ww_explicit) { wo.mode = 0; } if (decide_mode == 0) my_decide = 2; break;
       }
+      if (disable_sparse_msg) wo.sparse_msg = false;
     }
     for (const auto &kv : cad_opts) S->set(kv.first.c_str(), kv.second);
 
@@ -735,7 +748,7 @@ int main(int argc, char **argv) {
       po.bitslice = true;
       po.chain = true;
       po.minimize = true;
-      po.forgettable = (id % 2 == 0);
+      po.forgettable = (forgettable_cli >= 0) ? (forgettable_cli != 0) : (id % 2 == 0);
       po.decide = my_decide;
       po.ww = 0; // Handled by Blake3ShaProp!
       prop = new Blake3ShaProp(S, model, po, wo);
@@ -743,6 +756,11 @@ int main(int argc, char **argv) {
     }
 
     int res = S->solve();
+    if (print_stats && (id == 0 || res == 10 || res == 20)) {
+      S->set("quiet", 0);
+      S->statistics();
+      S->set("quiet", 1);
+    }
     S->disconnect_terminator();
     if (use_share) S->disconnect_learner();
 

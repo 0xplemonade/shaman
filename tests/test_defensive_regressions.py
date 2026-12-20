@@ -21,11 +21,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "blake3"))
 
+import add_gac_kyz_to_t1b as GAC_KYZ  # noqa: E402
+import add_s17_ge_2k_v2 as S17V2  # noqa: E402
 import add_wave12_qs_annotations as A  # noqa: E402
 import compact_q4bp_cnf as C  # noqa: E402
+import filter_dpll_spines as FSP  # noqa: E402
 import lift_dc_pruned as L  # noqa: E402
 import sha2_tail_auditor as TA  # noqa: E402
+import shaman_r3_builder as B3R3  # noqa: E402
 
 
 class TestDefensiveRegressions(unittest.TestCase):
@@ -354,6 +359,94 @@ class TestDefensiveRegressions(unittest.TestCase):
             self.assertIsNotNone(re.search(r"\b0 not implied\b", out), f"Unexpected model-check failure:\n{out}")
             self.assertIsNotNone(re.search(r"c gauss-stride2: runs [1-9]\d*", out), f"stride2 did not fire on Quotient CNF:\n{out}")
             self.assertIsNotNone(re.search(r"c joint-delta:", out), f"joint-delta banner missing:\n{out}")
+
+    def test_lift_dc_pruned_algebraic_c31_recovery(self):
+        M32 = 0xFFFFFFFF
+        # Verify exact c31 = ((EL[7]^EL[6]) >> 31) & 1 recovery from Step-9 (EL8, ER8, EL9, ER9, dw9)
+        cases = [
+            (0x12345678, 0x01020304, 0x20000001, 0xEF002000),  # e6[31]=0, e7[31]=0 -> c31=0
+            (0x92345678, 0x01020304, 0x20000001, 0xEF002000),  # e6[31]=1, e7[31]=0 -> c31=1
+            (0x12345678, 0x81020304, 0xA0000001, 0x10FFE000),  # e6[31]=0, e7[31]=1 -> c31=1
+            (0x92345678, 0x81020304, 0xA0000001, 0x10FFE000),  # e6[31]=1, e7[31]=1 -> c31=0
+        ]
+        for e6, e7, e8L, dw9 in cases:
+            e8R = e8L ^ 0x80000000
+            a5, e5, w9L = 0x55AA55AA, 0x13579BDF, 0x71359D55
+            w9R = (w9L + dw9) & M32
+            e9L = (a5 + e5 + L.S1(e8L) + L.ch(e8L, e7, e6) + L.K40[9] + w9L) & M32
+            e9R = (a5 + e5 + L.S1(e8R) + L.ch(e8R, e7, e6) + L.K40[9] + w9R) & M32
+            got = L.derive_b31_c31_bit(e8L, e8R, e9L, e9R, dw9)
+            want = ((e7 ^ e6) >> 31) & 1
+            self.assertEqual(got, want)
+
+    def test_safe_sign_only_preserves_open_and_partial_masks(self):
+        # Concrete equal bits {0 (1), 1 (8), - (9)} -> '-' (9); open '?' (15) and partial masks preserved!
+        for m in range(16):
+            got = FSP.safe_sign_only_mask(m)
+            if m in (1, 8, 9):
+                self.assertEqual(got, 9)
+            else:
+                self.assertEqual(got, m)
+        wd = {15: [1, 8, 9, 15, 3, 5, 6, 7, 10, 11, 12, 13, 14] + [15] * 19}
+        so = FSP.sign_only(wd, [15])[15]
+        self.assertEqual(so[:4], [9, 9, 9, 15])
+        self.assertEqual(so[4:13], [3, 5, 6, 7, 10, 11, 12, 13, 14])
+
+    def test_s17_v2_basis_and_gac_kyz_emit(self):
+        import json
+        S17V2.verify_generator_basis(S17V2.GENS_23)
+        S17V2.verify_generator_basis(S17V2.GENS_25)
+        self.assertEqual(len(S17V2.GENS_25), 25)
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            nv = 0
+            def alloc():
+                nonlocal nv
+                w = list(range(nv + 1, nv + 33))
+                nv += 32
+                return w
+            meta = {
+                "vars": {
+                    "WL": {"17": alloc()},
+                    "AL": {"15": alloc(), "16": alloc(), "17": alloc()},
+                    "AR": {"15": alloc(), "16": alloc()},
+                    "EL": {"15": alloc(), "16": alloc(), "17": alloc()},
+                    "ER": {"15": alloc(), "16": alloc(), "17": alloc()},
+                }
+            }
+            in_cnf = tdp / "base.cnf"
+            in_meta = tdp / "base.meta.json"
+            in_cnf.write_text(f"p cnf {nv} 1\n1 -1 0\n")
+            in_meta.write_text(json.dumps(meta))
+            out_s17 = tdp / "s17.cnf"
+            out_s17_m = tdp / "s17.meta.json"
+            r1 = S17V2.append_s17_ge_2k_v2(in_cnf, in_meta, out_s17, out_s17_m, k_min=2)
+            self.assertEqual(r1["n_generators"], 25)
+            self.assertGreater(r1["added_clauses"], 100)
+            out_kyz = tdp / "kyz.cnf"
+            out_kyz_m = tdp / "kyz.meta.json"
+            r2 = GAC_KYZ.append_gac_kyz(out_s17, out_s17_m, out_kyz, out_kyz_m, k_yz_max=6, step21_32signs_guard=True)
+            self.assertGreater(r2["added_clauses"], 300)
+
+    def test_blake3_r3_builder_and_shaman_flags(self):
+        b3_bin = ROOT / "blake3" / "build" / "blake3_shaman"
+        for mode in ("4mask", "2mask", "0mask_R"):
+            z2m, w0m, w10m, w10d, z2r = B3R3.mode_to_masks(mode)
+            cb, _, _ = B3R3.build_lean_shaman_cnf(
+                None, flags=0, z2_mask=z2m, w0_mask=w0m, w10_mask=w10m, w10_dp=w10d, z2_rel=z2r
+            )
+            with tempfile.TemporaryDirectory() as td:
+                cnf_p = Path(td) / f"b3_{mode}.cnf"
+                nv, nc = cb.write_dimacs(str(cnf_p), emit_shaman_meta=True)
+                self.assertGreater(nv, 10000)
+                self.assertGreater(nc, 50000)
+                if b3_bin.exists():
+                    proc = subprocess.run(
+                        [str(b3_bin), "--threads=1", "--seed=1", "--time=0.05", "--sat", "--forgettable=0", "--no-ww-sparse-msg", "--stats", str(cnf_p)],
+                        capture_output=True, text=True, check=False,
+                    )
+                    out = proc.stdout + "\n" + proc.stderr
+                    self.assertIn("0 not implied", out, f"blake3_shaman verify_model failed on {mode}:\n{out}")
 
 
 if __name__ == "__main__":
