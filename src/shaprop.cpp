@@ -1,4 +1,5 @@
 #include "shaprop.hpp"
+#include "shaman_fiber_engine.hpp"
 #include "spectral_prior.hpp"
 #include "weightcraft_heuristic.hpp"
 #define weightcraft weightcraft_v2
@@ -535,7 +536,21 @@ void ShaProp::clear_queues() {
   pending_head = 0;
 }
 
+void ShaProp::attach_fiber(FiberEngine *eng, int worker_id) {
+  if (!eng || !eng->is_initialized()) return;
+  fiber_tracker.reset(new FiberTracker(eng, worker_id));
+  eng->register_observed_vars(solver);
+}
+
+bool ShaProp::cb_check_found_model(const std::vector<int> &model) {
+  if (__builtin_expect(fiber_tracker != nullptr, 0))
+    return fiber_tracker->check_model(model);
+  return true;
+}
+
 void ShaProp::notify_assignment(const std::vector<int> &lits) {
+  if (__builtin_expect(fiber_tracker != nullptr, 0))
+    fiber_tracker->notify_assignment(lits);
   if (!opt.propagate && !opt.decide && !opt.ww && !opt.char_profile
       && !opt.wc_prior && !opt.spectral_sat && opt.dir == PincerDir::DEFAULT
       && !opt.pincer_any() && !opt.seismic.active() && !need_wf && !need_ck
@@ -634,6 +649,8 @@ void ShaProp::notify_assignment(const std::vector<int> &lits) {
 }
 
 void ShaProp::notify_new_decision_level() {
+  if (__builtin_expect(fiber_tracker != nullptr, 0))
+    fiber_tracker->notify_new_decision_level();
   if (!opt.propagate && !opt.decide && !opt.ww && !opt.char_profile
       && !opt.wc_prior && !opt.spectral_sat && opt.dir == PincerDir::DEFAULT
       && !opt.pincer_any() && !opt.seismic.active() && !need_wf && !need_ck
@@ -649,6 +666,8 @@ void ShaProp::notify_new_decision_level() {
 }
 
 void ShaProp::notify_backtrack(size_t new_level) {
+  if (__builtin_expect(fiber_tracker != nullptr, 0))
+    fiber_tracker->notify_backtrack(new_level);
   if (!opt.propagate && !opt.decide && !opt.ww && !opt.char_profile
       && !opt.wc_prior && !opt.spectral_sat && opt.dir == PincerDir::DEFAULT
       && !opt.pincer_any() && !opt.seismic.active() && !need_wf && !need_ck
@@ -4130,6 +4149,8 @@ int ShaProp::ww_visit(uint32_t q, bool polar_only_pass) {
 }
 
 int ShaProp::cb_propagate() {
+  if (__builtin_expect(fiber_tracker != nullptr, 0))
+    fiber_tracker->run_tier0();
   if (opt.char_profile) char_forward();
   if (!opt.propagate) return 0;
   uint64_t t0 = ticks();
@@ -4174,6 +4195,13 @@ done:
 // Imported clauses (see `import` in shaprop.hpp)
 // ---------------------------------------------------------------------------
 bool ShaProp::cb_has_external_clause(bool &is_forgettable) {
+  if (__builtin_expect(fiber_tracker != nullptr, 0)) {
+    if (fiber_tracker->has_external_clause(is_forgettable)) {
+      ext_from_fiber = true;
+      return true;
+    }
+  }
+  ext_from_fiber = false;
   // Promote bounded short minimized reason clauses (--keep-short-reasons=K) as
   // permanent external clauses at decision level 0 (after restarts).
   if (!short_reason_queue.empty() && lim.empty()) {
@@ -4204,6 +4232,11 @@ bool ShaProp::cb_has_external_clause(bool &is_forgettable) {
 }
 
 int ShaProp::cb_add_external_clause_lit() {
+  if (__builtin_expect(ext_from_fiber && fiber_tracker != nullptr, 0)) {
+    int l = fiber_tracker->next_external_clause_lit();
+    if (!l) ext_from_fiber = false;
+    return l;
+  }
   if (ext_pos < ext_clause.size()) return ext_clause[ext_pos++];
   ext_clause.clear();
   ext_pos = 0;

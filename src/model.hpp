@@ -9,12 +9,32 @@
 
 namespace shaman {
 
+struct FiberTrunkSpec {
+  std::string name;
+  std::array<int32_t, 32> vars{};
+  uint8_t role = 0; // 0 = cut (SHAMAN_TRUNK_ROLE_CUT), 1 = free (SHAMAN_TRUNK_ROLE_FREE)
+};
+
+struct FiberTriggerSpec {
+  uint32_t id = 0;
+  std::vector<std::string> word_names;
+};
+
+struct FiberSpec {
+  std::vector<std::pair<std::string, std::string>> meta;
+  std::vector<FiberTrunkSpec> trunks;
+  std::vector<FiberTriggerSpec> triggers;
+  std::vector<std::string> parse_errors; // deferred until --fiber-plugin is enabled
+  bool empty() const { return trunks.empty() && meta.empty() && triggers.empty(); }
+};
+
 struct Cnf {
   int nvars = 0;
   std::vector<int> lits;         // clauses back to back, each ending in 0
   std::vector<uint32_t> begin;   // start offset of every clause
   std::map<std::string, long> names; // "c <name> <number>" comment lines
   std::vector<std::string> q_lines;  // "c q_..." Quotient-model directives
+  FiberSpec fiber;                   // "c fiber_*" trunk/oracle directives
   size_t nclauses() const { return begin.size(); }
   bool load(const std::string &path, std::string &err);
 };

@@ -23,6 +23,9 @@
 
 namespace shaman {
 
+class FiberEngine;
+class FiberTracker;
+
 #ifdef SHAMAN_CADICAL_V25
 inline void v25_notify_cube(CaDiCaL::Solver *s, int first, int last, int cut_lo, int cut_hi) {
   s->v25_on_new_cube(first, last, cut_lo, cut_hi);
@@ -318,7 +321,8 @@ public:
   void notify_assignment(const std::vector<int> &lits) override;
   void notify_new_decision_level() override;
   void notify_backtrack(size_t new_level) override;
-  bool cb_check_found_model(const std::vector<int> &) override { return true; }
+  bool cb_check_found_model(const std::vector<int> &model) override;
+  void attach_fiber(FiberEngine *eng, int worker_id = 0);
   int cb_decide() override;
   // Initial decision phase of variable v (+v true, -v false); default false.
   void set_decide_phase(int lit);
@@ -327,6 +331,8 @@ public:
   void record_static_phase(int lit);
   // Daemon mode hook: reset ALL per-cube v2.3 & v2.5 state before a new CubeJob.
   void on_new_cube(int first_step, int last_step, int cut_lo, int cut_hi);
+  std::unique_ptr<FiberTracker> fiber_tracker;
+  bool ext_from_fiber = false;
   void seismic_on_learn(const std::vector<int> &lits);
   void seismic_dump_diagnostics() const { seismic_eng.dump_diagnostics(stats.seismic); }
   void attach_switch_tracer(SwitchTracerHandle *h) { bind_switch_tracer(h, &sw_eng, &stats.sw); }

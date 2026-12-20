@@ -10,7 +10,8 @@ HDR = src/pairtab.hpp src/ew_adder.hpp src/model.hpp src/shaprop.hpp src/wordwis
       src/wavefront_mcao.hpp src/seismic_optics.hpp src/carry_knife.hpp src/bangbang_switch.hpp \
       src/pincer_dir.hpp src/pincer_heuristics.hpp src/spectral_prior.hpp \
       src/sha_nnue.hpp src/weightcraft_heuristic.hpp src/weightcraft_v2_distilled.hpp \
-      src/g4_shm_blackboard.hpp src/automod_v25.hpp
+      src/g4_shm_blackboard.hpp src/automod_v25.hpp \
+      src/shaman_fiber_oracle.h src/shaman_fiber_engine.hpp
 OBJ = build/pairtab.o build/ew_adder.o build/model.o build/shaprop.o build/wordwise.o \
       build/wavefront_mcao.o build/seismic_optics.o build/carry_knife.o build/bangbang_switch.o build/main.o
 
@@ -25,7 +26,17 @@ build/%.o: src/%.cpp $(HDR)
 	$(CXX) $(CXXFLAGS) -I$(CADICAL)/src -c $< -o $@
 
 build/shaman: $(OBJ) $(CADICAL)/build/libcadical.a
-	$(CXX) $(CXXFLAGS) $(LDFLAGS) -o $@ $(OBJ) $(CADICAL)/build/libcadical.a -lpthread -lrt -rdynamic
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) -o $@ $(OBJ) $(CADICAL)/build/libcadical.a -lpthread -lrt -ldl -rdynamic
+
+plugins: build/libfiber_toy_planted_sat.so build/libfiber_blake3_slide_demo.so
+
+build/libfiber_toy_planted_sat.so: plugins/fiber_toy_planted_sat.cpp src/shaman_fiber_oracle.h
+	@mkdir -p build
+	$(CXX) -O2 -std=c++17 -fPIC -shared -Wall -Wextra -Werror -Isrc $< -o $@
+
+build/libfiber_blake3_slide_demo.so: plugins/fiber_blake3_slide_demo.cpp src/shaman_fiber_oracle.h
+	@mkdir -p build
+	$(CXX) -O2 -std=c++17 -fPIC -shared -Wall -Wextra -Werror -Isrc $< -o $@
 
 build/test_pairtab: tests/test_pairtab.cpp src/pairtab.cpp src/pairtab.hpp
 	@mkdir -p build
@@ -78,8 +89,8 @@ test: build/test_pairtab build/test_ew_adder build/test_ww_v2 build/test_neural_
 	build/test_ww_v2
 	build/test_neural_heuristics
 
-.PHONY: all test test-wordwise test-ww-prop test-tools clean
+.PHONY: all plugins test test-wordwise test-ww-prop test-tools clean
 
 clean:
-	rm -f build/*.o build/shaman build/test_pairtab build/test_ew_adder build/test_ww_v2 build/test_neural_heuristics build/test_wordwise build/test_ww_prop build/audit
+	rm -f build/*.o build/shaman build/libfiber_*.so build/test_pairtab build/test_ew_adder build/test_ww_v2 build/test_neural_heuristics build/test_wordwise build/test_ww_prop build/audit
 	rm -rf build/base

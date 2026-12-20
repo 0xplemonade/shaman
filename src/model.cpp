@@ -1,5 +1,6 @@
 #include "model.hpp"
 #include <algorithm>
+#include <cerrno>
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
@@ -40,6 +41,81 @@ bool Cnf::load(const std::string &path, std::string &err) {
         std::string line(p, e);
         if (line.size() >= 4 && line[0] == 'c' && line[1] == ' ' && line[2] == 'q' && line[3] == '_') {
           q_lines.push_back(line);
+        } else if (line.size() >= 8 && line.compare(0, 8, "c fiber_") == 0) {
+          std::istringstream iss(line);
+          std::string ctok, tag;
+          iss >> ctok >> tag;
+          if (tag == "fiber_meta") {
+            std::string k, v;
+            if (iss >> k) {
+              std::getline(iss, v);
+              size_t st = v.find_first_not_of(" \t\r");
+              v = (st == std::string::npos) ? "" : v.substr(st);
+              while (!v.empty() && (v.back() == '\r' || v.back() == ' ' || v.back() == '\t')) v.pop_back();
+              fiber.meta.emplace_back(std::move(k), std::move(v));
+            }
+          } else if (tag == "fiber_trunk") {
+            FiberTrunkSpec tw;
+            if (iss >> tw.name) {
+              std::string tok;
+              int bit = 0;
+              bool ok_tok = true;
+              bool has_w = false;
+              while (iss >> tok) {
+                if (tok[0] == '#') break;
+                if (tok.rfind("role=", 0) == 0) {
+                  std::string rv = tok.substr(5);
+                  if (rv == "cut") tw.role = 0;
+                  else if (rv == "free") tw.role = 1;
+                  else { ok_tok = false; break; }
+                  continue;
+                }
+                if (has_w) { ok_tok = false; break; }
+                if (bit == 0 && (tok[0] == 'W' || tok[0] == 'w') && tok.size() > 1) {
+                  char *endp = nullptr;
+                  errno = 0;
+                  long base_v = strtol(tok.c_str() + 1, &endp, 10);
+                  if (errno || endp == tok.c_str() + 1 || *endp != '\0' || base_v <= 0 ||
+                      base_v + 31 > INT_MAX - 1) {
+                    ok_tok = false;
+                    break;
+                  }
+                  for (int j = 0; j < 32; j++) tw.vars[(size_t) j] = (int32_t) (base_v + j);
+                  bit = 32;
+                  has_w = true;
+                  continue;
+                }
+                if (bit >= 32) { ok_tok = false; break; }
+                char *endp = nullptr;
+                errno = 0;
+                long vid = strtol(tok.c_str(), &endp, 10);
+                if (errno || endp == tok.c_str() || *endp != '\0' || vid < 0 || vid > INT_MAX - 1) {
+                  ok_tok = false;
+                  break;
+                }
+                tw.vars[(size_t) bit++] = (int32_t) vid;
+              }
+              if (ok_tok && bit > 0) fiber.trunks.push_back(std::move(tw));
+              else fiber.parse_errors.push_back("bad c fiber_trunk directive: " + line);
+            } else {
+              fiber.parse_errors.push_back("bad c fiber_trunk directive (missing name): " + line);
+            }
+          } else if (tag == "fiber_trigger") {
+            long tid = -1;
+            if (iss >> tid && tid >= 0 && tid < 64) {
+              FiberTriggerSpec tr;
+              tr.id = (uint32_t) tid;
+              std::string wn;
+              while (iss >> wn) {
+                if (wn[0] == '#') break;
+                tr.word_names.push_back(std::move(wn));
+              }
+              if (!tr.word_names.empty()) fiber.triggers.push_back(std::move(tr));
+              else fiber.parse_errors.push_back("bad c fiber_trigger directive (no words): " + line);
+            } else {
+              fiber.parse_errors.push_back("bad c fiber_trigger directive: " + line);
+            }
+          }
         } else {
           char name[128]; long num;
           if (sscanf(line.c_str(), "c %127s %ld", name, &num) == 2 && num >= 0 && num < INT_MAX - 64)

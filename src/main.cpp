@@ -2,6 +2,7 @@
 #include "cadical.hpp"
 #include "g4_shm_blackboard.hpp"
 #include "model.hpp"
+#include "shaman_fiber_engine.hpp"
 #include "shaprop.hpp"
 #include <algorithm>
 #include <cerrno>
@@ -224,6 +225,25 @@ static void crash_handler(int sig) {
   backtrace_symbols_fd(frames, n, 2);
   signal(sig, SIG_DFL);
   raise(sig);
+}
+
+static std::atomic<int> g_sig_stop{0};
+static void interrupt_handler(int sig) {
+  int prev = g_sig_stop.exchange(sig, std::memory_order_relaxed);
+  if (prev != 0) {
+    signal(sig, SIG_DFL);
+    raise(sig);
+  }
+}
+
+static bool parse_long_range(const char *s, long lo, long hi, long &out) {
+  if (!s || !*s) return false;
+  char *ep = nullptr;
+  errno = 0;
+  long v = strtol(s, &ep, 10);
+  if (errno || ep == s || *ep != '\0' || v < lo || v > hi) return false;
+  out = v;
+  return true;
 }
 
 // --char-profile: the counts, one histogram per line (CharProfile in
@@ -2176,6 +2196,17 @@ static void usage() {
          "  --expect=E         what a SAT answer must be: collision (default: equal final states,\n"
          "                     one chaining value, different messages) or replay (the model only\n"
          "                     has to replay; for tools/pairspec.py instances, checked by its replay)\n"
+         "  --fiber-plugin P   dlopen path to a v1 Fiber Oracle plugin (.so) for c fiber_trunk CNFs\n"
+         "  --fiber-args S     argument string passed to plugin init()\n"
+         "  --fiber-ledger F   persistent fingerprinted JSONL survivor/dedup ledger (v2)\n"
+         "  --fiber-audit F    log every accepted SHAMAN_CUT_ALGEBRAIC cut for verification\n"
+         "  --fiber-threads N  async Tier-2 worker thread pool size (1..256, default 1)\n"
+         "  --fiber-max-cut-lits N  hard cap on literals in SHAMAN_CUT_ALGEBRAIC cuts (1..4096, default 64)\n"
+         "  --fiber-max-queue N     bounded Tier-2 priority queue capacity (1..65536, default 4096)\n"
+         "  --fiber-kat        run boot-time plugin & cut-gate KAT self-test (enabled by default)\n"
+         "  --fiber-no-kat     skip boot-time KAT self-test (testing only)\n"
+         "  --fiber-no-dedup   disable trunk dedup hashset (testing only)\n"
+         "  --fiber-trust-plugin  allow s UNSATISFIABLE modulo plugin cuts/kicks (default: s UNKNOWN)\n"
          "  -q                 no CaDiCaL progress report\n");
 }
 
@@ -2183,6 +2214,8 @@ int main(int argc, char **argv) {
   std::string path, audit_path, phases_path, decide_phases_path, assume_path, char_reference_path, char_dump_path;
   std::string learned_path, lemmas_path, implied_path, implied_out_path, daemon_shm_path;
   std::string bench_cubes_path, bench_mode = "isolated", bench_cnfs_path;
+  FiberConfig fiber_cfg;
+  bool any_fiber_opt = false;
   int learned_max = 8, share_max = -1, keep_max = 0, daemon_worker_id = 0, daemon_max_learn = 7;
   PropOptions po;
   CaDiCaL::AutoModV25Config v25_cfg;
@@ -2393,6 +2426,47 @@ int main(int argc, char **argv) {
     else if (a.rfind("--daemon-shm=", 0) == 0) daemon_shm_path = a.substr(13);
     else if (a.rfind("--worker-id=", 0) == 0) daemon_worker_id = atoi(a.c_str() + 12);
     else if (a.rfind("--daemon-max-learn=", 0) == 0) daemon_max_learn = atoi(a.c_str() + 19);
+    else if (a == "--fiber-plugin" && i + 1 < argc) fiber_cfg.plugin_path = argv[++i];
+    else if (a.rfind("--fiber-plugin=", 0) == 0) fiber_cfg.plugin_path = a.substr(15);
+    else if (a == "--fiber-args" && i + 1 < argc) { fiber_cfg.plugin_args = argv[++i]; any_fiber_opt = true; }
+    else if (a.rfind("--fiber-args=", 0) == 0) { fiber_cfg.plugin_args = a.substr(13); any_fiber_opt = true; }
+    else if (a == "--fiber-ledger" && i + 1 < argc) { fiber_cfg.ledger_path = argv[++i]; any_fiber_opt = true; }
+    else if (a.rfind("--fiber-ledger=", 0) == 0) { fiber_cfg.ledger_path = a.substr(15); any_fiber_opt = true; }
+    else if (a == "--fiber-audit" && i + 1 < argc) { fiber_cfg.audit_path = argv[++i]; any_fiber_opt = true; }
+    else if (a.rfind("--fiber-audit=", 0) == 0) { fiber_cfg.audit_path = a.substr(14); any_fiber_opt = true; }
+    else if ((a == "--fiber-threads" && i + 1 < argc) || a.rfind("--fiber-threads=", 0) == 0) {
+      const char *val = (a == "--fiber-threads") ? argv[++i] : (a.c_str() + 16);
+      long nt = 0;
+      if (!parse_long_range(val, 1, 256, nt)) {
+        fprintf(stderr, "shaman: --fiber-threads must be an integer in 1..256 (got '%s')\n", val);
+        return 2;
+      }
+      fiber_cfg.threads = (int) nt;
+      any_fiber_opt = true;
+    } else if ((a == "--fiber-max-cut-lits" && i + 1 < argc) || a.rfind("--fiber-max-cut-lits=", 0) == 0) {
+      const char *val = (a == "--fiber-max-cut-lits") ? argv[++i] : (a.c_str() + 21);
+      long k = 0;
+      if (!parse_long_range(val, 1, SHAMAN_FIBER_MAX_CUT_LITS_HARD_CAP, k)) {
+        fprintf(stderr, "shaman: --fiber-max-cut-lits must be an integer in 1..%u (got '%s')\n",
+                SHAMAN_FIBER_MAX_CUT_LITS_HARD_CAP, val);
+        return 2;
+      }
+      fiber_cfg.max_cut_lits = (uint32_t) k;
+      any_fiber_opt = true;
+    } else if ((a == "--fiber-max-queue" && i + 1 < argc) || a.rfind("--fiber-max-queue=", 0) == 0) {
+      const char *val = (a == "--fiber-max-queue") ? argv[++i] : (a.c_str() + 18);
+      long mq = 0;
+      if (!parse_long_range(val, 1, 65536, mq)) {
+        fprintf(stderr, "shaman: --fiber-max-queue must be an integer in 1..65536 (got '%s')\n", val);
+        return 2;
+      }
+      fiber_cfg.max_queue = (size_t) mq;
+      any_fiber_opt = true;
+    }
+    else if (a == "--fiber-kat") { fiber_cfg.run_kat = true; fiber_cfg.kat_verbose = true; any_fiber_opt = true; }
+    else if (a == "--fiber-no-kat") { fiber_cfg.run_kat = false; any_fiber_opt = true; }
+    else if (a == "--fiber-no-dedup") { fiber_cfg.no_dedup = true; any_fiber_opt = true; }
+    else if (a == "--fiber-trust-plugin") { fiber_cfg.trust_plugin = true; any_fiber_opt = true; }
     else if (a.rfind("--phases=", 0) == 0) phases_path = a.substr(9);
     else if (a == "--set" && i + 1 < argc) {
       std::string kv = argv[++i];
@@ -2407,6 +2481,14 @@ int main(int argc, char **argv) {
   signal(SIGBUS, crash_handler);
   signal(SIGABRT, crash_handler);
   signal(SIGFPE, crash_handler);
+  {
+    struct sigaction sa{};
+    sa.sa_handler = interrupt_handler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+    sigaction(SIGINT, &sa, nullptr);
+    sigaction(SIGTERM, &sa, nullptr);
+  }
   if (path.empty() && bench_cnfs_path.empty()) { usage(); return 2; }
   if (po.ww_v2 && !ww_explicit) po.ww = 4;
   if (po.pincer_combo) {
@@ -2451,6 +2533,17 @@ int main(int argc, char **argv) {
     fprintf(stderr, "shaman: --char-dump and --char-dump-at go together\n");
     return 2;
   }
+  if (any_fiber_opt && fiber_cfg.plugin_path.empty()) {
+    fprintf(stderr, "shaman: --fiber-* options require --fiber-plugin\n");
+    return 2;
+  }
+  if (!fiber_cfg.plugin_path.empty() &&
+      (!implied_path.empty() || probe_rounds > 0 || !assume_path.empty() ||
+       !learned_path.empty() || !lemmas_path.empty() || share_max >= 0 || keep_max > 0 ||
+       !bench_cubes_path.empty() || !daemon_shm_path.empty() || !bench_cnfs_path.empty())) {
+    fprintf(stderr, "shaman: --fiber-plugin cannot be combined with --implied/--probe/--assume/--lemmas/--learned/--share/--keep/--bench-cubes/--bench-cnfs/--daemon-shm\n");
+    return 2;
+  }
 
 #ifndef SHAMAN_CADICAL_V25
   if (v25_cfg.any_active()) {
@@ -2472,24 +2565,59 @@ int main(int argc, char **argv) {
 
   Model model;
   bool have_model = false;
+  const bool fiber_requested = !fiber_cfg.plugin_path.empty();
   if (!plain) {
-    if (!build_nejati_model(cnf, model, err, ae_relation, elim_e2, comp7, ew_adder, w_elim, dual_e2)) {
-      fprintf(stderr, "shaman: no SHA-256 model for this CNF (%s); use --plain\n", err.c_str());
+    std::string merr;
+    if (!build_nejati_model(cnf, model, merr, ae_relation, elim_e2, comp7, ew_adder, w_elim, dual_e2)) {
+      if (!fiber_requested) {
+        fprintf(stderr, "shaman: no SHA-256 model for this CNF (%s); use --plain\n", merr.c_str());
+        return 2;
+      }
+      printf("c fiber: standalone mode (no SHA-256 model: %s)\n", merr.c_str());
+    } else {
+      have_model = true;
+      printf("c model: %s\n", model.describe().c_str());
+      if (model.is_quotient && (elim_e2 || dual_e2 || comp7 || ew_adder || w_elim) &&
+          model.deltas.empty() && model.ews.empty()) {
+        printf("c note: c quotient_model 1 uses explicit c q_ae / c q_ew / c q_delta directives "
+               "(Nejati CLI synthesis flags are only active when emitted in the CNF header)\n");
+      }
+      if (verify) {
+        double v0 = wall_seconds();
+        std::string rep;
+        bool ok = verify_model(cnf, model, rep);
+        printf("c %s (%.1f s)\n", rep.c_str(), wall_seconds() - v0);
+        if (!ok) { fprintf(stderr, "shaman: the CNF does not imply the SHA-256 model; refusing to propagate\n"); return 2; }
+      }
+    }
+  }
+
+  FiberEngine fiber_eng;
+  bool fiber_active = false;
+  if (fiber_requested) {
+    if (!fiber_eng.init(cnf, fiber_cfg, err)) {
+      fprintf(stderr, "shaman: fiber init failed: %s\n", err.c_str());
       return 2;
     }
-    have_model = true;
-    printf("c model: %s\n", model.describe().c_str());
-    if (model.is_quotient && (elim_e2 || dual_e2 || comp7 || ew_adder || w_elim) &&
-        model.deltas.empty() && model.ews.empty()) {
-      printf("c note: c quotient_model 1 uses explicit c q_ae / c q_ew / c q_delta directives "
-             "(Nejati CLI synthesis flags are only active when emitted in the CNF header)\n");
+    fiber_active = true;
+    printf("c fiber: loaded plugin '%s' v%s (abi=%u, words=%u, triggers=%u, threads=%d, max_cut_lits=%u, dedup_loaded=%llu, fp=%.16s)\n",
+           fiber_eng.plugin_name(), fiber_eng.plugin_version(), SHAMAN_FIBER_ABI_VERSION,
+           fiber_eng.n_words(), fiber_eng.n_triggers(), std::max(1, fiber_cfg.threads),
+           fiber_cfg.max_cut_lits,
+           (unsigned long long) fiber_eng.stats.dedup_loaded.load(std::memory_order_relaxed),
+           fiber_eng.run_fingerprint().c_str());
+    if (fiber_eng.ledger_fp_mismatches() > 0) {
+      printf("c fiber: ledger fingerprint mismatch, ignored %llu row(s)\n",
+             (unsigned long long) fiber_eng.ledger_fp_mismatches());
     }
-    if (verify) {
-      double v0 = wall_seconds();
-      std::string rep;
-      bool ok = verify_model(cnf, model, rep);
-      printf("c %s (%.1f s)\n", rep.c_str(), wall_seconds() - v0);
-      if (!ok) { fprintf(stderr, "shaman: the CNF does not imply the SHA-256 model; refusing to propagate\n"); return 2; }
+    if (fiber_cfg.run_kat) {
+      if (!fiber_eng.run_kat_selftest(err)) {
+        fprintf(stderr, "[FIBER-KAT] FAIL: %s\n", err.c_str());
+        return 2;
+      }
+      printf("[FIBER-KAT] PASS plugin=%s words=%u triggers=%u max_cut_lits=%u\n",
+             fiber_eng.plugin_name(), fiber_eng.n_words(), fiber_eng.n_triggers(), fiber_cfg.max_cut_lits);
+      fflush(stdout);
     }
   }
 
@@ -2585,6 +2713,7 @@ int main(int argc, char **argv) {
     double cpu = 0;
     CaDiCaL::Solver *S = nullptr;
     ShaProp *prop = nullptr;
+    FiberPropagator *fiber_prop = nullptr;
     SwitchTracerHandle *sw_tracer = nullptr;
     std::string config;
     std::vector<int> audit;
@@ -2600,12 +2729,16 @@ int main(int argc, char **argv) {
   std::atomic<int> winner(-1);
   std::atomic<bool> stop(false), bad_option(false);
   const double deadline = tlimit > 0 ? wall_seconds() + tlimit : 0;
+  if (fiber_active) fiber_eng.set_external_stop(&g_sig_stop, deadline);
   struct Stop : CaDiCaL::Terminator {
     std::atomic<bool> *flag;
+    FiberEngine *fiber = nullptr;
     double end, cpu_end;
     unsigned calls = 0;
     bool terminate() override {
+      if (g_sig_stop.load(std::memory_order_relaxed) != 0) return true;
       if (flag->load(std::memory_order_relaxed)) return true;
+      if (fiber && fiber->has_win()) return true;
       if (end > 0 && wall_seconds() > end) return true;
       // getrusage is a system call: look at the CPU clock on every 256th call
       return cpu_end > 0 && (++calls & 255) == 0 && cpu_seconds() > cpu_end;
@@ -2672,11 +2805,13 @@ int main(int argc, char **argv) {
     for (int l : forced_phases) S->phase(l);
     Stop st;
     st.flag = &stop;
+    st.fiber = fiber_active ? &fiber_eng : nullptr;
     st.end = deadline;
     st.cpu_end = cpu_limit;
     S->connect_terminator(&st);
     if (have_model) {
       w.prop = new ShaProp(S, model, po);
+      if (fiber_active) w.prop->attach_fiber(&fiber_eng, id);
       if (w.sw_tracer) w.prop->attach_switch_tracer(w.sw_tracer);
       if (!audit_path.empty()) w.prop->audit = &w.audit;
       if (share_max > 0 || keep_max > 0) w.prop->import = &w.ssource;
@@ -2694,6 +2829,10 @@ int main(int argc, char **argv) {
       }
       for (int l : forced_phases) w.prop->record_static_phase(l);
       for (int l : decide_phases) w.prop->set_decide_phase(l);
+    } else if (fiber_active) {
+      w.fiber_prop = new FiberPropagator(&fiber_eng, id);
+      S->connect_external_propagator(w.fiber_prop);
+      w.fiber_prop->register_observed(S);
     }
     struct timespec t0, t1;
     clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t0);
@@ -2810,6 +2949,7 @@ int main(int argc, char **argv) {
     S->disconnect_terminator();
   };
   double s0 = wall_seconds();
+  if (fiber_active && fiber_eng.has_tier2()) fiber_eng.start_workers();
   if (threads == 1)
     body(0);
   else {
@@ -2818,10 +2958,60 @@ int main(int argc, char **argv) {
     for (auto &t : pool) t.join();
   }
   double solve_wall = wall_seconds() - s0;
-  if (bad_option) { fprintf(stderr, "shaman: bad CaDiCaL option\n"); return 2; }
+  if (bad_option) {
+    if (fiber_active) fiber_eng.stop_workers();
+    fprintf(stderr, "shaman: bad CaDiCaL option\n");
+    return 2;
+  }
   int win = winner.load();
   double total_cpu = 0;
   for (auto &w : workers) total_cpu += w.cpu;
+  Worker &W = workers[(size_t) (win < 0 ? 0 : win)];
+  CaDiCaL::Solver &S = *W.S;
+  int res = W.res;
+  const int got_sig = g_sig_stop.load(std::memory_order_relaxed);
+  if (fiber_active) {
+    // Soundness rule (P0-1 / P1-2): drain Tier-2 up to deadline/signal, and NEVER emit
+    // s UNSATISFIABLE (rc 20) unless all injected clauses were exact sound proofs
+    // (run_is_clean()) or the user explicitly opted into --fiber-trust-plugin with no hard blocker.
+    if (got_sig != 0) {
+      printf("c interrupted by signal %d\n", got_sig);
+      fiber_eng.cancel_all();
+      fiber_eng.stop_workers();
+      res = 0;
+    } else if (res == 20) {
+      fiber_eng.drain_workers(deadline);
+      if (fiber_eng.has_win()) {
+        res = 10;
+      } else if (fiber_eng.has_hard_unsat_blocker() ||
+                 (!fiber_eng.run_is_clean() && !fiber_cfg.trust_plugin)) {
+        const auto &ft = fiber_eng.taint;
+        printf("c fiber: downgraded UNSAT->UNKNOWN (unverified_cuts=%llu kicks=%llu ledger_skips=%llu "
+               "incomplete=%llu faults=%llu qdrop=%llu cancelled=%llu io_err=%llu)\n",
+               (unsigned long long) ft.unverified_cuts.load(),
+               (unsigned long long) ft.kicks.load(),
+               (unsigned long long) ft.ledger_skips.load(),
+               (unsigned long long) ft.incomplete_scans.load(),
+               (unsigned long long) ft.plugin_faults.load(),
+               (unsigned long long) fiber_eng.stats.tier2_dropped_queue_full.load(),
+               (unsigned long long) ft.cancelled_jobs.load(),
+               (unsigned long long) ft.ledger_io_errors.load());
+        res = 0;
+      } else if (!fiber_eng.run_is_clean() && fiber_cfg.trust_plugin) {
+        const auto &ft = fiber_eng.taint;
+        printf("c fiber: UNSAT is MODULO PLUGIN (unverified_cuts=%llu kicks=%llu ledger_skips=%llu)\n",
+               (unsigned long long) ft.unverified_cuts.load(),
+               (unsigned long long) ft.kicks.load(),
+               (unsigned long long) ft.ledger_skips.load());
+      }
+    } else {
+      fiber_eng.stop_workers();
+      if (fiber_eng.has_win()) res = 10;
+    }
+    fiber_eng.stop_workers();
+  } else if (got_sig != 0 && res == 0) {
+    printf("c interrupted by signal %d\n", got_sig);
+  }
   if (threads > 1) {
     long long all = 0;
     for (auto &w : workers) {
@@ -2837,9 +3027,33 @@ int main(int argc, char **argv) {
            win >= 0 ? workers[(size_t) win].conflicts : -1LL, solve_wall);
     if (share_max >= 0) printf("c share: clauses of at most %d literals, %zu in the pool\n", share_max, shared.clauses.size());
   }
-  Worker &W = workers[(size_t) (win < 0 ? 0 : win)];
-  CaDiCaL::Solver &S = *W.S;
-  int res = W.res;
+  if (fiber_active) {
+    const auto &fs = fiber_eng.stats;
+    const auto &ft = fiber_eng.taint;
+    printf("c fiber stats: t0=%llu(cuts=%llu) t1=%llu(win=%llu,unsat=%llu,promote=%llu,drop=%llu) "
+           "t2=%llu/%llu(win=%llu,cuts=%llu,qdrop=%llu) alg_cuts=%llu kicks=%llu rej_inv=%llu rej_big=%llu "
+           "dedup_hits=%llu dedup_loaded=%llu ledger_rows=%llu async_emitted=%llu "
+           "faults=%llu incomplete=%llu cancelled=%llu io_err=%llu\n",
+           (unsigned long long) fs.tier0_calls.load(), (unsigned long long) fs.tier0_cuts.load(),
+           (unsigned long long) fs.tier1_calls.load(), (unsigned long long) fs.tier1_wins.load(),
+           (unsigned long long) fs.tier1_unsat_cuts.load(), (unsigned long long) fs.tier1_promotes.load(),
+           (unsigned long long) fs.tier1_drops.load(),
+           (unsigned long long) fs.tier2_completed.load(), (unsigned long long) fs.tier2_enqueued.load(),
+           (unsigned long long) fs.tier2_wins.load(), (unsigned long long) fs.tier2_cuts.load(),
+           (unsigned long long) fs.tier2_dropped_queue_full.load(),
+           (unsigned long long) fs.algebraic_cuts_accepted.load(),
+           (unsigned long long) fs.diversity_kicks_accepted.load(),
+           (unsigned long long) fs.cuts_rejected_invalid.load(),
+           (unsigned long long) fs.cuts_rejected_oversize.load(),
+           (unsigned long long) fs.dedup_hits.load(),
+           (unsigned long long) fs.dedup_loaded.load(),
+           (unsigned long long) fs.survivors_written.load(),
+           (unsigned long long) fs.async_cuts_emitted.load(),
+           (unsigned long long) ft.plugin_faults.load(),
+           (unsigned long long) ft.incomplete_scans.load(),
+           (unsigned long long) ft.cancelled_jobs.load(),
+           (unsigned long long) ft.ledger_io_errors.load());
+  }
   if (!quiet && threads == 1) S.statistics();
   if (W.prop) {
     const PropStats &st = W.prop->stats;
@@ -3079,21 +3293,93 @@ int main(int argc, char **argv) {
 
   int rc = 0;
   if (res == 10) {
-    // Never claim SAT for an assignment that falsifies an input clause.
-    long bad = falsified_clauses(S, cnf);
-    printf("c model check: %s\n", bad ? (std::to_string(bad) + " input clauses FALSIFIED").c_str()
-                                     : "every input clause satisfied");
-    bool good = bad == 0;
-    if (good && have_model) good = replay(S, model, need_collision);
-    printf(bad ? "s UNKNOWN\n" : "s SATISFIABLE\n");
-    if (have_model && !bad)
-      printf("c %s check: %s\n", need_collision ? "collision" : "replay", good ? "VERIFIED" : "FAILED");
-    if (print_model) {
-      printf("v");
-      for (int v = 1; v <= cnf.nvars; v++) printf(" %d", S.val(v) > 0 ? v : -v);
-      printf(" 0\n");
+    if (fiber_active && !fiber_eng.has_win()) {
+      // Solver exited cb_check_found_model early (deadline, signal, or empty-model fault)
+      // without plugin SAT_WIN approval -> never falsely emit s SATISFIABLE.
+      printf("c fiber: solver exited without plugin approval (interrupted or fault); downgrading to UNKNOWN\n");
+      printf("s UNKNOWN\n");
+      rc = 0;
+    } else if (fiber_active && fiber_eng.has_win() && fiber_eng.win_source() == "tier2") {
+      long bad_trunk = 0;
+      size_t checked_trunk = 0;
+      std::vector<int32_t> trunk_lits;
+      bool trunk_ok = fiber_eng.verify_win_trunk_clauses(cnf, bad_trunk, checked_trunk, trunk_lits);
+      if (!trunk_ok) {
+        printf("c fiber: Tier-2 claim rejected (%ld of %zu trunk-only CNF clauses falsified)\n",
+               bad_trunk, checked_trunk);
+        printf("s UNKNOWN\n");
+        rc = 0;
+      } else {
+        printf("c fiber-claim: source=tier2 plugin=%s trunk_clauses=%zu/VERIFIED\n",
+               fiber_eng.plugin_name(), checked_trunk);
+        printf("c fiber-win: source=tier2 trunk_hash64=0x%016llx witness=%s\n",
+               (unsigned long long) fiber_eng.win_trunk_hash64(),
+               fiber_eng.win_witness_json().c_str());
+        printf("s SATISFIABLE\n");
+        if (print_model) {
+          printf("v");
+          for (int32_t l : trunk_lits) printf(" %d", l);
+          printf(" 0\n");
+        }
+        rc = 10;
+      }
+    } else {
+      // P3-8: For multi-thread Tier-1 wins, read the model from the exact winning solver worker.
+      Worker *W_sat = &W;
+      if (fiber_active && fiber_eng.has_win() && fiber_eng.win_source() == "tier1") {
+        int ww = fiber_eng.win_worker_id();
+        if (ww >= 0 && ww < threads && workers[(size_t) ww].res == 10) {
+          W_sat = &workers[(size_t) ww];
+        } else if (W.res != 10) {
+          W_sat = nullptr;
+        }
+      }
+      if (!W_sat) {
+        long bad_trunk = 0;
+        size_t checked_trunk = 0;
+        std::vector<int32_t> trunk_lits;
+        bool trunk_ok = fiber_eng.verify_win_trunk_clauses(cnf, bad_trunk, checked_trunk, trunk_lits);
+        if (!trunk_ok || have_model) {
+          printf("c fiber: Tier-1 winning worker model unavailable for full verification; downgrading to UNKNOWN\n");
+          printf("s UNKNOWN\n");
+          rc = 0;
+        } else {
+          printf("c fiber-win: source=tier1 trunk_hash64=0x%016llx witness=%s\n",
+                 (unsigned long long) fiber_eng.win_trunk_hash64(),
+                 fiber_eng.win_witness_json().c_str());
+          printf("s SATISFIABLE\n");
+          if (print_model) {
+            printf("v");
+            for (int32_t l : trunk_lits) printf(" %d", l);
+            printf(" 0\n");
+          }
+          rc = 10;
+        }
+      } else {
+        CaDiCaL::Solver &S_sat = *W_sat->S;
+        // Never claim SAT for an assignment that falsifies an input clause.
+        long bad = falsified_clauses(S_sat, cnf);
+        printf("c model check: %s\n", bad ? (std::to_string(bad) + " input clauses FALSIFIED").c_str()
+                                         : "every input clause satisfied");
+        bool good = bad == 0;
+        if (good && have_model) good = replay(S_sat, model, need_collision);
+        if (fiber_active && fiber_eng.has_win()) {
+          printf("c fiber-win: source=%s trunk_hash64=0x%016llx witness=%s\n",
+                 fiber_eng.win_source().c_str(),
+                 (unsigned long long) fiber_eng.win_trunk_hash64(),
+                 fiber_eng.win_witness_json().c_str());
+        }
+        printf(bad ? "s UNKNOWN\n" : "s SATISFIABLE\n");
+        if (have_model && !bad)
+          printf("c %s check: %s\n", need_collision ? "collision" : "replay", good ? "VERIFIED" : "FAILED");
+        if (print_model) {
+          printf("v");
+          for (int v = 1; v <= cnf.nvars; v++) printf(" %d", S_sat.val(v) > 0 ? v : -v);
+          printf(" 0\n");
+        }
+        rc = good ? 10 : 1;
+      }
     }
-    rc = good ? 10 : 1;
   } else if (res == 20) {
     if (!assumptions.empty()) {
       // The subset of the assumptions CaDiCaL used to refute them (not
@@ -3115,8 +3401,10 @@ int main(int argc, char **argv) {
   fflush(stdout);
   for (auto &w : workers) {
     if (w.prop) { w.S->disconnect_external_propagator(); delete w.prop; }
+    if (w.fiber_prop) { w.S->disconnect_external_propagator(); delete w.fiber_prop; }
     if (w.sw_tracer) destroy_switch_tracer(w.S, w.sw_tracer);
     delete w.S;
   }
+  if (fiber_active) fiber_eng.shutdown();
   return rc;
 }
