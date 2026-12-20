@@ -25,13 +25,17 @@ jobs:
       - name: Fetch & build CaDiCaL 3.1.0
         run: scripts/fetch-deps.sh
 
-      - name: Build & test core shaman + audit (~7.8M checks)
+      - name: Build & test core shaman + plugins + audit (~7.8M checks)
         run: |
-          make -j"$(nproc)" all build/audit test
+          make -j"$(nproc)" all build/audit plugins plugins-prod build/test_fiber_w45_abi test
 
       - name: Build & test blake3/ ARX solver suite (live BLAKE3-R1 256-bit collision)
         run: |
           make -C blake3 -j"$(nproc)" test
+
+      - name: Test production Fiber Oracle plugins, 42r_b12 xe fix & --auto-plain
+        run: |
+          python3 -O -B tests/test_fiber_plugins.py -v
 
       - name: Build & test keccak/ SHA-3 IPASIR-UP solver suite
         run: |

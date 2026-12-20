@@ -279,3 +279,25 @@ Monolithic end-to-end SAT encodings blow up exponentially as rounds increase. Br
   2. Solve the compact active compression core (`lo..hi`) with `shaman` / `shamagic-rs`,
   3. Match the entry prefix and quiet tail independently (free-start, semi-free-start, or MITM / claw lift on the free prefix words).
 - **GPU Cube-and-Conquer pre-filtering (`gpu/gpu_trail_prop`):** Split a hard core into $3^k$ or $2^k$ assumption cubes on high-fanout backbone bits, filter them at **2–3.8 M cubes/s** on GPU (`Mapping B` 4-bitplane propagator), discard every dead cube immediately, and dispatch only surviving cubes to parallel `shaman` workers!
+
+---
+
+## 11. Workflow H — Fiber Oracle v1 Production Plugins & `--auto-plain`
+
+`shaman` ships **3 production Fiber Oracle v1 plugins** (`make plugins-prod`, see [`../plugins/README.md`](../plugins/README.md)) plus `--auto-plain` for compact core CNFs that omit Nejati SHA-256 model headers:
+
+```bash
+# Build all 3 production plugins + blake3_shaman_fiber + run tests:
+make plugins-prod
+make -C blake3 build/blake3_shaman_fiber
+make test-fiber-plugins
+
+# Compact core CNF (no Nejati header) — fall back cleanly instead of exiting rc=2:
+build/shaman --auto-plain --model core.cnf
+
+# FUSE-R SFS closed-loop harvest preset (41r, 42r, 42r_b12 [xe=0xc10c0020], 43r_tmpl, 44r_tmpl):
+python3 tools/gen_fuse_core_cnf.py --preset 42r_b12 --with-s1b -o /tmp/fuse_42r_b12.cnf
+build/shaman --fiber-plugin build/libfiber_fuse_sfs_mitm.so \
+  --fiber-args="tier1_mc=2048,tier2_mc=65536,min_fertility=-98.0,tier2_min_score=-94.0,max_cut_lits=512,export_jsonl=/tmp/fuse_cores.jsonl" \
+  --fiber-ledger /tmp/fuse_ledger.jsonl --fiber-max-cut-lits 512 --time=60 /tmp/fuse_42r_b12.cnf
+```

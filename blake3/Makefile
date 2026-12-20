@@ -11,7 +11,7 @@ BUILD := build
 
 .PHONY: all clean test test-signed3
 
-all: $(BUILD)/blake3_shaman $(BUILD)/blake3_diff_opt
+all: $(BUILD)/blake3_shaman $(BUILD)/blake3_shaman_fiber $(BUILD)/blake3_diff_opt
 
 $(BUILD):
 	@mkdir -p $(BUILD)
@@ -48,6 +48,9 @@ SHAMAN_OBJS := $(BUILD)/pairtab.o $(BUILD)/ew_adder.o $(BUILD)/shaprop.o $(BUILD
 
 $(BUILD)/blake3_shaman: blake3_shaman.cpp $(SHAMAN_OBJS) $(CADICAL_A) | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(INC) $^ -o $@ -pthread
+
+$(BUILD)/blake3_shaman_fiber: blake3_shaman_fiber.cpp $(SHAMAN_OBJS) $(CADICAL_A) $(SHAMAN_SRC)/shaman_fiber_engine.hpp $(SHAMAN_SRC)/shaman_fiber_oracle.h | $(BUILD)
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(INC) blake3_shaman_fiber.cpp $(SHAMAN_OBJS) $(CADICAL_A) -o $@ -pthread -lrt -ldl -rdynamic
 
 $(BUILD)/blake3_diff_opt: blake3_diff_opt.cpp $(CADICAL_A) | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(INC) $^ -o $@ -pthread

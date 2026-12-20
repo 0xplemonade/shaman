@@ -2049,6 +2049,7 @@ static bool parse_dump_at(const std::string &text, std::vector<uint64_t> &out) {
 static void usage() {
   printf("usage: shaman [options] <file.cnf>\n"
          "  --plain            CaDiCaL without the SHA-256 propagator\n"
+         "  --auto-plain       fall back to --plain when the CNF lacks SHA-256 model headers\n"
          "  --observe-only     connect the propagator, observe the variables, never propagate\n"
          "  --no-bitslice      no XOR3/Ch/Maj bit-slice propagation\n"
          "  --selfcheck        debug: compare the incremental adder state with a recomputation\n"
@@ -2224,7 +2225,7 @@ int main(int argc, char **argv) {
   // the old default, interleaved runs on 21-24 steps gave a geometric-mean CPU
   // ratio of 0.80 (bench/results.tsv, seeds 5-9).
   po.forgettable = true;
-  bool plain = false, verify = true, print_model = false, quiet = false, ae_relation = true;
+  bool plain = false, auto_plain = false, verify = true, print_model = false, quiet = false, ae_relation = true;
   bool elim_e2 = false, dual_e2 = false, comp7 = false, ew_adder = false, w_elim = false, unsigned_fg_sym = false, diff_phase = false, prop_d = true;
   bool ww_explicit = false;
   bool pincer_bits_explicit = false, polar_phase_explicit = false;
@@ -2238,6 +2239,7 @@ int main(int argc, char **argv) {
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
     if (a == "--plain") plain = true;
+    else if (a == "--auto-plain") auto_plain = true;
     else if (a == "--observe-only") po.propagate = false;
     else if (a == "--no-bitslice") po.bitslice = false;
     else if (a == "--selfcheck") po.selfcheck = true;
@@ -2569,11 +2571,20 @@ int main(int argc, char **argv) {
   if (!plain) {
     std::string merr;
     if (!build_nejati_model(cnf, model, merr, ae_relation, elim_e2, comp7, ew_adder, w_elim, dual_e2)) {
-      if (!fiber_requested) {
-        fprintf(stderr, "shaman: no SHA-256 model for this CNF (%s); use --plain\n", merr.c_str());
+      if (fiber_requested) {
+        printf("c fiber: standalone mode (no SHA-256 model: %s)\n", merr.c_str());
+      } else if (auto_plain) {
+        if (share_max > 0 || keep_max > 0 || po.char_profile || !daemon_shm_path.empty()) {
+          fprintf(stderr, "shaman: no SHA-256 model for this CNF (%s); cannot fall back to --plain with propagator-only options (--share>0/--keep/--char-profile/--daemon-shm)\n",
+                  merr.c_str());
+          return 2;
+        }
+        fprintf(stderr, "c note: no SHA-256 model for this CNF (%s); falling back to --plain\n", merr.c_str());
+        plain = true;
+      } else {
+        fprintf(stderr, "shaman: no SHA-256 model for this CNF (%s); use --plain or --auto-plain\n", merr.c_str());
         return 2;
       }
-      printf("c fiber: standalone mode (no SHA-256 model: %s)\n", merr.c_str());
     } else {
       have_model = true;
       printf("c model: %s\n", model.describe().c_str());
