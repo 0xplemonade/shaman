@@ -9,7 +9,7 @@ CADICAL_A := $(CADICAL)/build/libcadical.a
 
 BUILD := build
 
-.PHONY: all clean test
+.PHONY: all clean test test-signed3
 
 all: $(BUILD)/blake3_shaman $(BUILD)/blake3_diff_opt
 
@@ -58,6 +58,11 @@ test: all
 	$(BUILD)/blake3_shaman --seed=1 --time=30 $(BUILD)/test_r1.cnf > $(BUILD)/test_r1.out || test $$? -eq 10
 	grep -q "^s SATISFIABLE" $(BUILD)/test_r1.out
 	@echo "[PASS] blake3_shaman solved full 256-bit BLAKE3-R1 collision!"
+
+test-signed3: all
+	python3 signed3_sat_builder.py --self-test
+	python3 decoupled_solver.py --mode selftest
+	python3 test_signed3_and_decoupled.py -v
 
 clean:
 	rm -rf $(BUILD)
