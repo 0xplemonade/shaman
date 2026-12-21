@@ -92,13 +92,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Verify Python syntax, CH18V20/CH18V21 builders, 247-clause bank, wrapper tests & heuristic presets JSON
+      - name: Verify Python syntax, CH18V20/V21/V22 builders, 405-clause bank, wrapper tests & heuristic presets JSON
         run: |
           python3 -m py_compile tools/*.py tools/sha256/*.py blake3/*.py keccak/*.py heuristics/*.py ml/*.py tests/test_pairspec.py tests/test_wrappers.py
           python3 tools/sha256/build_ch18v20_r14elim.py --help >/dev/null
           python3 tools/sha256/build_ch18v20_r14elim.py --selftest
           python3 tools/sha256/build_ch18v21.py --help >/dev/null
           python3 tools/sha256/build_ch18v21.py --selftest
+          python3 tools/sha256/build_ch18v22_goldilocks.py --help >/dev/null
+          python3 tools/sha256/build_ch18v22_goldilocks.py --selftest
           python3 - <<'PY'
           import json
           from pathlib import Path
@@ -107,7 +109,10 @@ jobs:
           d2 = json.loads((base / "h224_mined_clauses_v2_cnf.json").read_text())
           d3 = json.loads((base / "h233b_mined_clauses_v3_cnf.json").read_text())
           d4 = json.loads((base / "h242_mined_clauses_v4_cnf.json").read_text())
-          dm = json.loads((base / "mined_clauses_master_v1_v4.json").read_text())
+          d5 = json.loads((base / "h249_mined_clauses_v5_cnf.json").read_text())
+          d6 = json.loads((base / "h253_mined_clauses_v6_cnf.json").read_text())
+          dm4 = json.loads((base / "mined_clauses_master_v1_v4.json").read_text())
+          dm6 = json.loads((base / "mined_clauses_master_v1_v6.json").read_text())
           assert d1["counts"]["total_theorems"] == 47
           assert d2["counts"]["total_theorems"] == 60
           assert d2["zero_overlap_with_h218"] is True
@@ -115,14 +120,31 @@ jobs:
           assert d3["zero_overlap_with_h218_and_h224"] is True
           assert d4["counts"]["total_theorems"] == 70
           assert d4["zero_overlap_with_h218_h224_h233b"] is True
-          assert dm["counts"]["total"] == 247
-          assert dm["audit"]["duplicate_theorem_names"] == 0
-          assert dm["audit"]["cross_wave_duplicate_model_ids"] == 0
-          assert dm["audit"]["duplicate_model_clause_pairs"] == 0
-          assert dm["audit"]["intra_group_strict_subsumptions"] == 0
-          assert dm["audit"]["all_fn_count_zero"] is True
-          assert dm["audit"]["path_or_ip_leaks"] == 0
-          print("Lean-4 mined 0-FN clause bank OK: 47 + 60 + 70 + 70 =", dm["counts"]["total"])
+          assert d5["counts"]["total_theorems"] == 78
+          assert d5["zero_overlap_with_v1_v4"] is True
+          assert d6["counts"]["total_theorems"] == 80
+          assert d6["zero_overlap_with_v1_v5"] is True
+          assert dm4["counts"]["total"] == 247
+          assert dm6["counts"]["total"] == 405
+          assert dm6["counts"]["by_primitive"] == {
+              "sha256_r39": 136,
+              "sha256_r38": 28,
+              "sha256_sfs43": 41,
+              "blake3_r3": 98,
+              "sha3_r6_r7": 102,
+          }
+          assert dm6["audit"]["duplicate_theorem_names"] == 0
+          assert dm6["audit"]["cross_wave_duplicate_model_ids"] == 0
+          assert dm6["audit"]["duplicate_model_clause_pairs"] == 0
+          assert dm6["audit"]["v6_vs_prior_canonical_signature_overlaps"] == 0
+          assert dm6["audit"]["v6_intra_canonical_signature_duplicates"] == 0
+          assert dm6["audit"]["intra_group_strict_subsumptions"] == 0
+          assert dm6["audit"]["global_v6_strict_subsumptions"] == 0
+          assert dm6["audit"]["all_fn_count_zero"] is True
+          assert dm6["audit"]["all_mus_minimal"] is True
+          assert dm6["audit"]["all_sat_check_unsat"] is True
+          assert dm6["audit"]["path_or_ip_leaks"] == 0
+          print("Lean-4 mined 0-FN clause bank OK: 47 + 60 + 70 + 70 + 78 + 80 =", dm6["counts"]["total"])
           PY
           python3 tools/shamagic.py presets
           python3 -c 'import json; d=json.load(open("heuristics/presets.json")); assert len(d.get("presets", d)) >= 17'

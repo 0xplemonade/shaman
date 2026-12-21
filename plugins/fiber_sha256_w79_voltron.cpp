@@ -473,6 +473,10 @@ struct W79Ctx {
   int v76_b0_parity = 1;
   int v76_ctz_prefix = 1;
   int v76_r12_r11_dp8 = 1;
+  int v77_r10_dp64 = 1;
+  int v77_r10_pre4 = 1;
+  int v77_r10_dch_enum_lim = 0;
+  int v77_dch10_b31 = 1;
   uint64_t lim11 = 65536ULL, lim10 = 65536ULL, lim9 = 16384ULL, lim8 = 64ULL, lim_dp12 = 32ULL;
 
   // Smart CDCL feedback configuration
@@ -539,6 +543,10 @@ struct W79Ctx {
   std::atomic<uint64_t> t2_tot_v76_b0_kills{0};
   std::atomic<uint64_t> t2_tot_v76_ctz_kills{0};
   std::atomic<uint64_t> t2_tot_v76_dp8_kills{0};
+  std::atomic<uint64_t> t2_tot_v77_r10dp64_kills{0};
+  std::atomic<uint64_t> t2_tot_v77_r10pre4_kills{0};
+  std::atomic<uint64_t> t2_tot_v77_r10enum_kills{0};
+  std::atomic<uint64_t> t2_tot_v77_dch10_kills{0};
   std::atomic<uint64_t> t2_tot_wins{0};
   std::atomic<uint64_t> t2_tot_full39{0};
   std::atomic<uint64_t> t2_fips_fp{0};
@@ -875,6 +883,10 @@ ProbeOutcome run_probe_and_update(W79Ctx *ctx,
   p.v76_b0_parity = ctx->v76_b0_parity;
   p.v76_ctz_prefix = ctx->v76_ctz_prefix;
   p.v76_r12_r11_dp8 = ctx->v76_r12_r11_dp8;
+  p.v77_r10_dp64 = ctx->v77_r10_dp64;
+  p.v77_r10_pre4 = ctx->v77_r10_pre4;
+  p.v77_r10_dch_enum_lim = ctx->v77_r10_dch_enum_lim;
+  p.v77_dch10_b31 = ctx->v77_dch10_b31;
   p.lim_el11_per_w16 = ctx->lim11;
   p.lim_el10_per_el11 = ctx->lim10;
   p.lim_el9_per_el10 = ctx->lim9;
@@ -924,6 +936,10 @@ ProbeOutcome run_probe_and_update(W79Ctx *ctx,
   ctx->t2_tot_v76_b0_kills.fetch_add(po.res.v76_b0_kills, std::memory_order_relaxed);
   ctx->t2_tot_v76_ctz_kills.fetch_add(po.res.v76_ctz_kills, std::memory_order_relaxed);
   ctx->t2_tot_v76_dp8_kills.fetch_add(po.res.v76_dp8_kills, std::memory_order_relaxed);
+  ctx->t2_tot_v77_r10dp64_kills.fetch_add(po.res.v77_r10dp64_kills, std::memory_order_relaxed);
+  ctx->t2_tot_v77_r10pre4_kills.fetch_add(po.res.v77_r10pre4_kills, std::memory_order_relaxed);
+  ctx->t2_tot_v77_r10enum_kills.fetch_add(po.res.v77_r10enum_kills, std::memory_order_relaxed);
+  ctx->t2_tot_v77_dch10_kills.fetch_add(po.res.v77_dch10_kills, std::memory_order_relaxed);
   ctx->t2_tot_wins.fetch_add(po.fips_ok ? (uint64_t) po.res.wins : 0ULL, std::memory_order_relaxed);
   ctx->t2_tot_full39.fetch_add(po.fips_ok && po.fips_full39 ? 1ULL : 0ULL, std::memory_order_relaxed);
   ctx->t2_w61b_fail.fetch_add(po.res.w61b_fail, std::memory_order_relaxed);
@@ -1028,6 +1044,10 @@ ProbeOutcome run_probe_and_update(W79Ctx *ctx,
         << ",\"v76_b0_k\":" << po.res.v76_b0_kills
         << ",\"v76_ctz_k\":" << po.res.v76_ctz_kills
         << ",\"v76_dp8_k\":" << po.res.v76_dp8_kills
+        << ",\"v77_r10dp64_k\":" << po.res.v77_r10dp64_kills
+        << ",\"v77_r10pre4_k\":" << po.res.v77_r10pre4_kills
+        << ",\"v77_r10enum_k\":" << po.res.v77_r10enum_kills
+        << ",\"v77_dch10_k\":" << po.res.v77_dch10_kills
         << ",\"wins\":" << (po.fips_ok ? po.res.wins : 0)
         << ",\"full39\":" << (po.fips_ok && po.fips_full39 ? 1 : 0)
         << ",\"wall_s\":" << po.res.wall_s
@@ -1157,6 +1177,7 @@ void *w79_init(const ShamanTrunkSchema *schema, const char *plugin_args) {
     ctx->ok26_screen = ctx->f3_r13 = ctx->f2_ac = ctx->gapjump = ctx->mitm4 = ctx->mitm4_d12_nonzero = v;
     ctx->f3_ac_r11_b31 = ctx->zeff_screen = v;
     ctx->v76_b0_parity = ctx->v76_ctz_prefix = ctx->v76_r12_r11_dp8 = v;
+    ctx->v77_r10_dp64 = ctx->v77_r10_pre4 = ctx->v77_dch10_b31 = v;
   }
   if (parse_arg_u64(plugin_args, "ok26_screen", u)) ctx->ok26_screen = (u != 0) ? 1 : 0;
   if (parse_arg_u64(plugin_args, "f3", u)) ctx->f3_r13 = (u != 0) ? 1 : 0;
@@ -1169,6 +1190,10 @@ void *w79_init(const ShamanTrunkSchema *schema, const char *plugin_args) {
   if (parse_arg_u64(plugin_args, "v76_b0", u)) ctx->v76_b0_parity = (u != 0) ? 1 : 0;
   if (parse_arg_u64(plugin_args, "v76_ctz", u)) ctx->v76_ctz_prefix = (u != 0) ? 1 : 0;
   if (parse_arg_u64(plugin_args, "v76_dp8", u)) ctx->v76_r12_r11_dp8 = (u != 0) ? 1 : 0;
+  if (parse_arg_u64(plugin_args, "v77_r10_dp64", u)) ctx->v77_r10_dp64 = (u != 0) ? 1 : 0;
+  if (parse_arg_u64(plugin_args, "v77_r10_pre4", u)) ctx->v77_r10_pre4 = (u != 0) ? 1 : 0;
+  if (parse_arg_u64(plugin_args, "v77_enum_lim", u) && u <= 1048576ULL) ctx->v77_r10_dch_enum_lim = (int) u;
+  if (parse_arg_u64(plugin_args, "v77_dch10_b31", u)) ctx->v77_dch10_b31 = (u != 0) ? 1 : 0;
 
   if (parse_arg_u64(plugin_args, "rr", u) && u >= 1 && u <= (1ULL << 26)) ctx->probe_rr = (uint32_t) u;
   if (parse_arg_double(plugin_args, "max_secs", d) && d >= 0.0 && d <= 3600.0) ctx->probe_max_secs = d;
@@ -1272,6 +1297,10 @@ int w79_kat_selftest(void *vctx) {
   p.v76_b0_parity = 1;
   p.v76_ctz_prefix = 1;
   p.v76_r12_r11_dp8 = 1;
+  p.v77_r10_dp64 = 1;
+  p.v77_r10_pre4 = 1;
+  p.v77_r10_dch_enum_lim = 0;
+  p.v77_dch10_b31 = 1;
   p.lim_el11_per_w16 = 65536ULL;
   p.lim_el10_per_el11 = 65536ULL;
   p.lim_el9_per_el10 = 16384ULL;
@@ -1596,7 +1625,11 @@ void w79_shutdown(void *vctx) {
         << ",\"mitm4\":" << ctx->mitm4 << ",\"mitm4_d12_nz\":" << ctx->mitm4_d12_nonzero
         << ",\"f3ac\":" << ctx->f3_ac_r11_b31 << ",\"zeff\":" << ctx->zeff_screen
         << ",\"v76_b0\":" << ctx->v76_b0_parity << ",\"v76_ctz\":" << ctx->v76_ctz_prefix
-        << ",\"v76_dp8\":" << ctx->v76_r12_r11_dp8 << "},\n"
+        << ",\"v76_dp8\":" << ctx->v76_r12_r11_dp8
+        << ",\"v77_r10_dp64\":" << ctx->v77_r10_dp64
+        << ",\"v77_r10_pre4\":" << ctx->v77_r10_pre4
+        << ",\"v77_enum_lim\":" << ctx->v77_r10_dch_enum_lim
+        << ",\"v77_dch10_b31\":" << ctx->v77_dch10_b31 << "},\n"
         << "  \"kat_selftest_rc\": " << ctx->kat_selftest_rc.load() << ",\n"
         << "  \"kat_wins\": " << ctx->kat_wins.load() << ",\n"
         << "  \"kat_full39\": " << ctx->kat_full39.load() << ",\n"
@@ -1641,6 +1674,10 @@ void w79_shutdown(void *vctx) {
         << "  \"t2_tot_v76_b0_kills\": " << ctx->t2_tot_v76_b0_kills.load() << ",\n"
         << "  \"t2_tot_v76_ctz_kills\": " << ctx->t2_tot_v76_ctz_kills.load() << ",\n"
         << "  \"t2_tot_v76_dp8_kills\": " << ctx->t2_tot_v76_dp8_kills.load() << ",\n"
+        << "  \"t2_tot_v77_r10dp64_kills\": " << ctx->t2_tot_v77_r10dp64_kills.load() << ",\n"
+        << "  \"t2_tot_v77_r10pre4_kills\": " << ctx->t2_tot_v77_r10pre4_kills.load() << ",\n"
+        << "  \"t2_tot_v77_r10enum_kills\": " << ctx->t2_tot_v77_r10enum_kills.load() << ",\n"
+        << "  \"t2_tot_v77_dch10_kills\": " << ctx->t2_tot_v77_dch10_kills.load() << ",\n"
         << "  \"t2_tot_wins\": " << ctx->t2_tot_wins.load() << ",\n"
         << "  \"t2_tot_full39\": " << ctx->t2_tot_full39.load() << ",\n"
         << "  \"t2_fips_fp\": " << ctx->t2_fips_fp.load() << ",\n"

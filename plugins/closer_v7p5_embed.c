@@ -980,6 +980,12 @@ typedef struct {
     uint64_t v76_xe10_ctz0, v76_xe10_hw_ge20, v76_xe10_hw_ge22;
     uint64_t v76_xe10_hw_hist[33];
     int      v76_max_hw_e10;
+    uint64_t v77_r10dp64_calls, v77_r10dp64_kills, v77_r10dp64_pass;
+    uint64_t v77_r10pre4_kills, v77_r10enum_kills;
+    uint64_t v77_dch10_calls, v77_dch10_kills;
+    uint64_t v77_xe11_hw_hist[33];
+    uint64_t v77_xe11_hw_le18, v77_xe11_hw_ge20;
+    int      v77_min_hw_e11, v77_max_hw_e11;
     uint64_t f2acm9_calls, f2acm9_kills, f2u2_calls, f2u2_kills, f2ac_ns;
     uint64_t f1_checks, f1_kills;
     uint64_t gapjump_checks, gapjump_kills;
@@ -1076,6 +1082,10 @@ static _Thread_local int g_zeff_screen = 1;
 static _Thread_local int g_v76_b0_parity = 1;
 static _Thread_local int g_v76_ctz_prefix = 1;
 static _Thread_local int g_v76_r12_r11_dp8 = 1;
+static _Thread_local int g_v77_r10_dp64 = 1;
+static _Thread_local int g_v77_r10_pre4 = 1;
+static _Thread_local int g_v77_r10_dch_enum_lim = 0;
+static _Thread_local int g_v77_dch10_b31 = 1;
 static _Thread_local const char *g_v76_out_dir = NULL;
 static _Thread_local const char *g_v76_tag = NULL;
 
@@ -4320,34 +4330,42 @@ static void dfs_el9(CloserCtx *C, int b, uint32_t e9l_acc, uint32_t e9r_acc,
         uint32_t rhs10 = C->dE10 - (S1(e9r_acc) - S1(e9l_acc)) - H32;
         {
             uint32_t _dE9 = e9r_acc - e9l_acc;
-            int _c9 = _dE9 ? __builtin_ctz(_dE9) : 32;
-            int _c9f = (_c9 < 31) ? _c9 : 31;
-            if (_c9f > 0 && (rhs10 & ((1u << _c9f) - 1u)) != 0u) {
+            uint32_t _c9 = r10d_ctz32(_dE9);
+            uint32_t _c9f = (_c9 < 31u) ? _c9 : 31u;
+            if (_c9f > 0u && (rhs10 & ((1u << _c9f) - 1u)) != 0u) {
                 C->s5_lo_ctz_kill++;
                 return;
             }
         }
-        uint32_t xe9 = e9l_acc ^ e9r_acc;
-        int m = (1 << 1);
-        for (int k = 0; k < 31 && m; k++) {
-            int rb = (int)((rhs10 >> k) & 1u), xb = (int)((xe9 >> k) & 1u);
-            int nm = 0;
-            for (int ci = 0; ci < 2; ci++) {
-                if (!((m >> ci) & 1)) continue;
-                int c = ci - 1;
-                if (!xb) {
-                    int s = -rb + c;
-                    if (!(s & 1)) { int nc = s >> 1; if (nc >= -1 && nc <= 0) nm |= (1 << (nc + 1)); }
-                } else {
-                    for (int d = -1; d <= 1; d++) {
-                        int s = d - rb + c;
+        if (g_v77_dch10_b31) {
+            C->v77_dch10_calls++;
+            if (!r10_dch10_ok_exact_b31(e9l_acc, e9r_acc, rhs10)) {
+                C->v77_dch10_kills++;
+                return;
+            }
+        } else {
+            uint32_t xe9 = e9l_acc ^ e9r_acc;
+            int m = (1 << 1);
+            for (int k = 0; k < 31 && m; k++) {
+                int rb = (int)((rhs10 >> k) & 1u), xb = (int)((xe9 >> k) & 1u);
+                int nm = 0;
+                for (int ci = 0; ci < 2; ci++) {
+                    if (!((m >> ci) & 1)) continue;
+                    int c = ci - 1;
+                    if (!xb) {
+                        int s = -rb + c;
                         if (!(s & 1)) { int nc = s >> 1; if (nc >= -1 && nc <= 0) nm |= (1 << (nc + 1)); }
+                    } else {
+                        for (int d = -1; d <= 1; d++) {
+                            int s = d - rb + c;
+                            if (!(s & 1)) { int nc = s >> 1; if (nc >= -1 && nc <= 0) nm |= (1 << (nc + 1)); }
+                        }
                     }
                 }
+                m = nm;
             }
-            m = nm;
+            if (!m) return;
         }
-        if (!m) return;
         C->s5_r10_pass++;
         C->cur_el9++;
         run_stage6(C, e9l_acc, e9r_acc);
@@ -4645,34 +4663,42 @@ static void dfs_el9_carw12(CloserCtx *C, int b, uint32_t e9l_acc, uint32_t e9r_a
         uint32_t rhs10 = C->dE10 - (S1(e9r_acc) - S1(e9l_acc)) - H32;
         {
             uint32_t _dE9 = e9r_acc - e9l_acc;
-            int _c9 = _dE9 ? __builtin_ctz(_dE9) : 32;
-            int _c9f = (_c9 < 31) ? _c9 : 31;
-            if (_c9f > 0 && (rhs10 & ((1u << _c9f) - 1u)) != 0u) {
+            uint32_t _c9 = r10d_ctz32(_dE9);
+            uint32_t _c9f = (_c9 < 31u) ? _c9 : 31u;
+            if (_c9f > 0u && (rhs10 & ((1u << _c9f) - 1u)) != 0u) {
                 C->s5_lo_ctz_kill++;
                 return;
             }
         }
-        uint32_t xe9 = e9l_acc ^ e9r_acc;
-        int m = (1 << 1);
-        for (int k = 0; k < 31 && m; k++) {
-            int rb = (int)((rhs10 >> k) & 1u), xb = (int)((xe9 >> k) & 1u);
-            int nm = 0;
-            for (int ci = 0; ci < 2; ci++) {
-                if (!((m >> ci) & 1)) continue;
-                int c = ci - 1;
-                if (!xb) {
-                    int s = -rb + c;
-                    if (!(s & 1)) { int nc = s >> 1; if (nc >= -1 && nc <= 0) nm |= (1 << (nc + 1)); }
-                } else {
-                    for (int d = -1; d <= 1; d++) {
-                        int s = d - rb + c;
+        if (g_v77_dch10_b31) {
+            C->v77_dch10_calls++;
+            if (!r10_dch10_ok_exact_b31(e9l_acc, e9r_acc, rhs10)) {
+                C->v77_dch10_kills++;
+                return;
+            }
+        } else {
+            uint32_t xe9 = e9l_acc ^ e9r_acc;
+            int m = (1 << 1);
+            for (int k = 0; k < 31 && m; k++) {
+                int rb = (int)((rhs10 >> k) & 1u), xb = (int)((xe9 >> k) & 1u);
+                int nm = 0;
+                for (int ci = 0; ci < 2; ci++) {
+                    if (!((m >> ci) & 1)) continue;
+                    int c = ci - 1;
+                    if (!xb) {
+                        int s = -rb + c;
                         if (!(s & 1)) { int nc = s >> 1; if (nc >= -1 && nc <= 0) nm |= (1 << (nc + 1)); }
+                    } else {
+                        for (int d = -1; d <= 1; d++) {
+                            int s = d - rb + c;
+                            if (!(s & 1)) { int nc = s >> 1; if (nc >= -1 && nc <= 0) nm |= (1 << (nc + 1)); }
+                        }
                     }
                 }
+                m = nm;
             }
-            m = nm;
+            if (!m) return;
         }
-        if (!m) return;
         C->s5_r10_pass++;
         C->cur_el9++;
         run_stage6(C, e9l_acc, e9r_acc);
@@ -4771,6 +4797,15 @@ static void run_stage5_inner(CloserCtx *C, uint32_t el10, uint32_t er10, uint32_
         if (c10 == 0) C->v76_xe10_ctz0++;
         if (hw10 >= 20) C->v76_xe10_hw_ge20++;
         if (hw10 >= 22) C->v76_xe10_hw_ge22++;
+        {
+            uint32_t xe11 = EL11 ^ ER11;
+            int hw11 = (int)v76_popcount32_inline(xe11);
+            C->v77_xe11_hw_hist[hw11]++;
+            if (hw11 < C->v77_min_hw_e11) C->v77_min_hw_e11 = hw11;
+            if (hw11 > C->v77_max_hw_e11) C->v77_max_hw_e11 = hw11;
+            if (hw11 <= 18) C->v77_xe11_hw_le18++;
+            if (hw11 >= 20) C->v77_xe11_hw_ge20++;
+        }
 
         /* (a) Exact O(1) bit-0 parity gate (kills 84.04% of dead sub75_dp4_seeds). */
         if (g_v76_b0_parity) {
@@ -4826,6 +4861,33 @@ static void run_stage5_inner(CloserCtx *C, uint32_t el10, uint32_t er10, uint32_
             if (!cur) { C->s5_reach_fail++; return; }
         }
         C->v76_dw18_0_hits++;
+    }
+
+    /* Wave-83 / H257: O(1) 0-FN R12 + R11 + R10_mod64 column-DP immediately after r12R11Dp8.
+     * Strictly gated on ctz(dE9) >= 6 && d12_residual == 0 (fail-open otherwise). */
+    if (g_v77_r10_dp64) {
+        const uint32_t d12_residual = 0u;
+        if (d12_residual == 0u && r10d_ctz32(dE9_full) >= 6u) {
+            C->v77_r10dp64_calls++;
+            if (g_v77_r10_pre4 && !r10_c9_dp64(EL11, ER11, el10, er10, RHS_r12, dE9_full, C->dE10)) {
+                C->v77_r10pre4_kills++;
+                C->v77_r10dp64_kills++;
+                return;
+            }
+            if (!r10_r11_c9_dp64(EL11, ER11, el10, er10, RHS_r12, RHS_r11, dE9_full, C->dE10)) {
+                C->v77_r10dp64_kills++;
+                return;
+            }
+            if (g_v77_r10_dch_enum_lim > 0 &&
+                !r10_dch_enum_only(EL11, ER11, el10, er10, RHS_r12, dE9_full, C->dE10, g_v77_r10_dch_enum_lim)) {
+                C->v77_r10enum_kills++;
+                C->v77_r10dp64_kills++;
+                return;
+            }
+            C->v77_r10dp64_pass++;
+        } else {
+            C->v77_r10dp64_pass++; /* fail-open */
+        }
     }
 
     C->EL10 = el10; C->ER10 = er10;
@@ -8248,6 +8310,249 @@ int closer_v7p6_selftest(void) {
     return 0;
 }
 
+
+int v77_r10_dp64_gate(uint32_t el11, uint32_t er11, uint32_t el10, uint32_t er10,
+                      uint32_t rhs12, uint32_t rhs11, uint32_t dE9_full, uint32_t dE10,
+                      uint32_t d12_residual, int use_pre4, int dch_enum_lim) {
+    /* Fail-open guard: strictly gated on d12_residual == 0u && ctz(dE9) >= 6u. */
+    if (d12_residual != 0u) return 1;
+    if (r10d_ctz32(dE9_full) < 6u) return 1;
+    if (use_pre4 && !r10_c9_dp64(el11, er11, el10, er10, rhs12, dE9_full, dE10)) return 0;
+    if (!r10_r11_c9_dp64(el11, er11, el10, er10, rhs12, rhs11, dE9_full, dE10)) return 0;
+    if (dch_enum_lim > 0 &&
+        !r10_dch_enum_only(el11, er11, el10, er10, rhs12, dE9_full, dE10, dch_enum_lim)) return 0;
+    return 1;
+}
+
+static int v77_dch10_b31_ref_bruteforce(uint32_t e9l, uint32_t e9r, uint32_t rem) {
+    /* Exact 2-state carry automaton checking all 4 bit-31 cases explicitly. */
+    uint32_t dp = 2u; /* bit0: carry=-1, bit1: carry=0 */
+    for (int k = 0; k < 31; k++) {
+        int rb = (int)((rem >> (unsigned)k) & 1u);
+        int l9 = (int)((e9l >> (unsigned)k) & 1u);
+        int r9 = (int)((e9r >> (unsigned)k) & 1u);
+        uint32_t ndp = 0u;
+        for (int ci = 0; ci < 2; ci++) {
+            if (!((dp >> (unsigned)ci) & 1u)) continue;
+            int c = ci - 1;
+            for (int e8l = 0; e8l < 2; e8l++) {
+                for (int e7 = 0; e7 < 2; e7++) {
+                    int chl = l9 ? e8l : e7;
+                    int chr = r9 ? e8l : e7;
+                    int s = (chr - chl) - rb + c;
+                    if ((s & 1) == 0) {
+                        int nc = ((s + 8) >> 1) - 4;
+                        if (nc >= -1 && nc <= 0) ndp |= 1u << (unsigned)(nc + 1);
+                    }
+                }
+            }
+        }
+        dp = ndp;
+        if (!dp) return 0;
+    }
+    /* Bit 31: e8r = e8l ^ 1 */
+    {
+        int rb = (int)((rem >> 31) & 1u);
+        int l9 = (int)((e9l >> 31) & 1u);
+        int r9 = (int)((e9r >> 31) & 1u);
+        for (int ci = 0; ci < 2; ci++) {
+            if (!((dp >> (unsigned)ci) & 1u)) continue;
+            int c = ci - 1;
+            for (int e8l = 0; e8l < 2; e8l++) {
+                int e8r = e8l ^ 1;
+                for (int e7 = 0; e7 < 2; e7++) {
+                    int chl = l9 ? e8l : e7;
+                    int chr = r9 ? e8r : e7;
+                    int s = (chr - chl) - rb + c;
+                    if ((s & 1) == 0) return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+static int v77_r10_r11_ref_enum(uint32_t el11, uint32_t er11, uint32_t el10, uint32_t er10,
+                                uint32_t rhs12, uint32_t rhs11, uint32_t dE9, uint32_t dE10, int lim) {
+    /* Exhaustive reference for R12 + R11 + R10_mod64 (when |E9(r12)| <= lim). */
+    if (r10_c9_count_e9_r12_cap(el11, er11, el10, er10, rhs12, dE9, lim) > lim) return -1;
+    uint32_t D12 = rhs12 - ((er11 & er10) - (el11 & el10));
+    uint32_t nel11 = ~el11, ner11 = ~er11;
+    uint8_t reach[33];
+    reach[32] = 0x0Fu;
+    for (int b = 31; b >= 0; b--) {
+        int de9b = (int)((dE9 >> (unsigned)b) & 1u);
+        int nl11 = (int)((nel11 >> (unsigned)b) & 1u), nr11 = (int)((ner11 >> (unsigned)b) & 1u);
+        int d12b = (int)((D12 >> (unsigned)b) & 1u);
+        uint8_t cur = 0u, rn = reach[b + 1];
+        for (int st = 0; st < 4; st++) {
+            int c9 = st >> 1, br = st & 1;
+            for (int e9l = 0; e9l < 2; e9l++) {
+                int s9 = e9l + de9b + c9, e9r = s9 & 1, nc9 = s9 >> 1;
+                int v = (nr11 & e9r) - (nl11 & e9l) - br;
+                if (((v + 2) & 1) != d12b) continue;
+                int nbr = (v < 0) ? 1 : 0;
+                if ((rn >> (unsigned)((nc9 << 1) | nbr)) & 1u) cur |= (uint8_t)(1u << (unsigned)st);
+            }
+        }
+        reach[b] = cur;
+    }
+    if (!(reach[0] & 1u)) return 0;
+    /* Simple stack DFS over R12 valid E9L */
+    uint32_t acc[33];
+    uint8_t st_s[33], e_s[33];
+    int sp = 0;
+    acc[0] = 0u; st_s[0] = 0u; e_s[0] = 0u;
+    int seen = 0;
+    while (sp >= 0) {
+        if (sp == 32) {
+            uint32_t e9l = acc[32];
+            uint32_t e9r = e9l + dE9;
+            uint32_t ds1 = r10d_S1(e9r) - r10d_S1(e9l);
+            seen++;
+            if ((ds1 & 0x3Fu) == (dE10 & 0x3Fu)) {
+                /* Check R11 (ch(er10,e9r,e8r) - ch(el10,e9l,e8l) == rhs11 mod 2^32) */
+                uint32_t m = 2u; /* carry = 0 */
+                for (int k = 0; k < 32 && m; k++) {
+                    int rb = (int)((rhs11 >> (unsigned)k) & 1u);
+                    int l10 = (int)((el10 >> (unsigned)k) & 1u), r10 = (int)((er10 >> (unsigned)k) & 1u);
+                    int l9 = (int)((e9l >> (unsigned)k) & 1u), r9 = (int)((e9r >> (unsigned)k) & 1u);
+                    int flip8 = (k == 31) ? 1 : 0;
+                    uint32_t nm = 0u;
+                    for (int ci = 0; ci < 2; ci++) {
+                        if (!((m >> (unsigned)ci) & 1u)) continue;
+                        int c = ci - 1;
+                        for (int e8l = 0; e8l < 2; e8l++) {
+                            int e8r = e8l ^ flip8;
+                            int chl = l10 ? l9 : e8l;
+                            int chr = r10 ? r9 : e8r;
+                            int s = (chr - chl) - rb + c;
+                            if ((s & 1) == 0) {
+                                int nc = ((s + 8) >> 1) - 4;
+                                if (nc >= -1 && nc <= 0) nm |= 1u << (unsigned)(nc + 1);
+                            }
+                        }
+                    }
+                    m = nm;
+                }
+                if (m) return 1;
+            }
+            if (seen > lim) return -1;
+            sp--;
+            continue;
+        }
+        int e = e_s[sp];
+        if (e >= 2) { sp--; continue; }
+        e_s[sp] = (uint8_t)(e + 1);
+        int st = st_s[sp];
+        int c9 = st >> 1, br = st & 1;
+        int de9b = (int)((dE9 >> (unsigned)sp) & 1u);
+        int nl11 = (int)((nel11 >> (unsigned)sp) & 1u), nr11 = (int)((ner11 >> (unsigned)sp) & 1u);
+        int d12b = (int)((D12 >> (unsigned)sp) & 1u);
+        int s9 = e + de9b + c9, e9r = s9 & 1, nc9 = s9 >> 1;
+        int v = (nr11 & e9r) - (nl11 & e) - br;
+        if (((v + 2) & 1) != d12b) continue;
+        int nbr = (v < 0) ? 1 : 0;
+        int nst = (nc9 << 1) | nbr;
+        if (!((reach[sp + 1] >> (unsigned)nst) & 1u)) continue;
+        acc[sp + 1] = acc[sp] | ((uint32_t)e << (unsigned)sp);
+        st_s[sp + 1] = (uint8_t)nst;
+        e_s[sp + 1] = 0u;
+        sp++;
+    }
+    return 0;
+}
+
+int closer_v7p7_selftest(void) {
+    if (closer_v7p5_lib_init() != 0) return -1;
+    uint64_t rng = 0x20261221d10c964ULL;
+    /* 1. Critical 4-case bit-31 dCh10 truth table + 20k brute-force equivalence + 50k planted 0-FN. */
+    {
+        uint32_t e9_b31[4][2] = {
+            {0x00000000u, 0x00000000u},
+            {0x00000000u, 0x80000000u},
+            {0x80000000u, 0x00000000u},
+            {0x80000000u, 0x80000000u},
+        };
+        /* Case (0,0): rem=0 ok, rem=H fail; Case (1,1): rem=H ok, rem=0 fail;
+         * Cases (0,1),(1,0): both rem=0 and rem=H ok! */
+        if (!r10_dch10_ok_exact_b31(e9_b31[0][0], e9_b31[0][1], 0u)) return 101;
+        if ( r10_dch10_ok_exact_b31(e9_b31[0][0], e9_b31[0][1], H32)) return 102;
+        if (!r10_dch10_ok_exact_b31(e9_b31[1][0], e9_b31[1][1], 0u)) return 103;
+        if (!r10_dch10_ok_exact_b31(e9_b31[1][0], e9_b31[1][1], H32)) return 104;
+        if (!r10_dch10_ok_exact_b31(e9_b31[2][0], e9_b31[2][1], 0u)) return 105;
+        if (!r10_dch10_ok_exact_b31(e9_b31[2][0], e9_b31[2][1], H32)) return 106;
+        if ( r10_dch10_ok_exact_b31(e9_b31[3][0], e9_b31[3][1], 0u)) return 107;
+        if (!r10_dch10_ok_exact_b31(e9_b31[3][0], e9_b31[3][1], H32)) return 108;
+    }
+    for (int i = 0; i < 20000; i++) {
+        uint32_t e9l = (uint32_t)v76_xorshift64(&rng);
+        uint32_t e9r = (uint32_t)v76_xorshift64(&rng);
+        uint32_t rem = (uint32_t)v76_xorshift64(&rng);
+        if ((i & 3) == 0) { e9l |= H32; e9r |= H32; }
+        if ((i & 3) == 1) { e9l &= ~H32; e9r &= ~H32; }
+        if (r10_dch10_ok_exact_b31(e9l, e9r, rem) != v77_dch10_b31_ref_bruteforce(e9l, e9r, rem)) {
+            return 109;
+        }
+    }
+    /* 2. Planted 0-FN across ALL gates including ctz(dE9) in 0..10 and dE9==0 / dE9==H32. */
+    for (int i = 0; i < 50000; i++) {
+        uint32_t el11 = (uint32_t)v76_xorshift64(&rng);
+        uint32_t er11 = (uint32_t)v76_xorshift64(&rng);
+        uint32_t el10 = (uint32_t)v76_xorshift64(&rng);
+        uint32_t er10 = (uint32_t)v76_xorshift64(&rng);
+        uint32_t e9l  = (uint32_t)v76_xorshift64(&rng);
+        uint32_t e9r  = (uint32_t)v76_xorshift64(&rng);
+        uint32_t e8l  = (uint32_t)v76_xorshift64(&rng);
+        uint32_t e8r  = e8l ^ H32;
+        uint32_t e7   = (uint32_t)v76_xorshift64(&rng);
+        if ((i & 15) == 0) e9r = e9l;
+        else if ((i & 15) == 1) e9r = e9l + H32;
+        else {
+            int c = (i & 7) + 4;
+            uint32_t m = (1u << (unsigned)c) - 1u;
+            e9r = (e9r & ~m) | (e9l & m);
+        }
+        uint32_t dE9 = e9r - e9l;
+        uint32_t rhs12 = ch32(er11, er10, e9r) - ch32(el11, el10, e9l);
+        uint32_t rhs11 = ch32(er10, e9r, e8r) - ch32(el10, e9l, e8l);
+        uint32_t dch10 = ch32(e9r, e8r, e7) - ch32(e9l, e8l, e7);
+        uint32_t dE10 = (r10d_S1(e9r) - r10d_S1(e9l)) + dch10 + H32;
+        if (!r10_dch10_ok_exact_b31(e9l, e9r, dch10)) return 110;
+        if (!r10_c9_dp64(el11, er11, el10, er10, rhs12, dE9, dE10)) return 111;
+        if (!r10_r11_c9_dp64(el11, er11, el10, er10, rhs12, rhs11, dE9, dE10)) return 112;
+        if (!v77_r10_dp64_gate(el11, er11, el10, er10, rhs12, rhs11, dE9, dE10, 0u, 1, 512)) return 113;
+        /* Fail-open check: d12_residual != 0 MUST ALWAYS pass even with bogus dE10. */
+        if (!v77_r10_dp64_gate(el11, er11, el10, er10, rhs12, rhs11, dE9, dE10 ^ 0x3fu, 1u, 1, 512)) return 114;
+    }
+    /* 3. Exact equivalence vs exhaustive enumerators on 10,000 random ctz>=6 small-|E9| queries. */
+    int eq4_checked = 0, eq8_checked = 0;
+    for (int i = 0; i < 10000; i++) {
+        uint32_t el11 = (uint32_t)v76_xorshift64(&rng);
+        uint32_t er11 = (uint32_t)v76_xorshift64(&rng);
+        uint32_t el10 = (uint32_t)v76_xorshift64(&rng);
+        uint32_t er10 = (uint32_t)v76_xorshift64(&rng);
+        /* Bias hw(xE11) around 18..24 so |E9(r12)| <= 4096 frequently. */
+        er11 = el11 ^ (er11 | (uint32_t)v76_xorshift64(&rng));
+        uint32_t rhs12 = (uint32_t)v76_xorshift64(&rng);
+        uint32_t rhs11 = (uint32_t)v76_xorshift64(&rng);
+        uint32_t dE9   = ((uint32_t)v76_xorshift64(&rng) & ~0x3fu) | ((i & 3) ? 0x40u : 0u);
+        uint32_t dE10  = (uint32_t)v76_xorshift64(&rng);
+        int ref4 = r10_c9_dp64_ref_enum(el11, er11, el10, er10, rhs12, dE9, dE10, 4096);
+        if (ref4 >= 0) {
+            eq4_checked++;
+            if (r10_c9_dp64(el11, er11, el10, er10, rhs12, dE9, dE10) != ref4) return 115;
+        }
+        int ref8 = v77_r10_r11_ref_enum(el11, er11, el10, er10, rhs12, rhs11, dE9, dE10, 4096);
+        if (ref8 >= 0) {
+            eq8_checked++;
+            if (r10_r11_c9_dp64(el11, er11, el10, er10, rhs12, rhs11, dE9, dE10) != ref8) return 116;
+        }
+    }
+    if (eq4_checked < 1000 || eq8_checked < 1000) return 117;
+    return 0;
+}
+
 int closer_v7p5_lib_init(void) {
     pthread_once(&g_closer_v7p5_once, closer_v7p5_do_init_once);
     return g_closer_v7p5_init_rc;
@@ -8266,9 +8571,15 @@ int closer_v7p5_lib_selftest_voltron(void) {
     g_v76_b0_parity = 1;
     g_v76_ctz_prefix = 1;
     g_v76_r12_r11_dp8 = 1;
+    g_v77_r10_dp64 = 1;
+    g_v77_r10_pre4 = 1;
+    g_v77_r10_dch_enum_lim = 0;
+    g_v77_dch10_b31 = 1;
     int rc75 = v75_selftest_voltron();
     if (rc75 != 0) return rc75;
-    return closer_v7p6_selftest();
+    int rc76 = closer_v7p6_selftest();
+    if (rc76 != 0) return rc76;
+    return closer_v7p7_selftest();
 }
 
 struct CloserV75Handle {
@@ -8352,6 +8663,11 @@ int closer_v7p5_lib_probe(CloserV75Handle *h,
     g_v76_b0_parity = p->v76_b0_parity ? 1 : 0;
     g_v76_ctz_prefix = p->v76_ctz_prefix ? 1 : 0;
     g_v76_r12_r11_dp8 = p->v76_r12_r11_dp8 ? 1 : 0;
+    g_v77_r10_dp64 = p->v77_r10_dp64 ? 1 : 0;
+    g_v77_r10_pre4 = p->v77_r10_pre4 ? 1 : 0;
+    g_v77_r10_dch_enum_lim = (p->v77_r10_dch_enum_lim > 0) ? p->v77_r10_dch_enum_lim : 0;
+    g_v77_dch10_b31 = p->v77_dch10_b31 ? 1 : 0;
+    C->v77_min_hw_e11 = 33;
     g_joint_s1 = p->joint_s1 ? 1 : 0;
     g_joint_e8 = p->joint_e8 ? 1 : 0;
     g_w17_lns = p->w17_lns ? 1 : 0;
@@ -8453,6 +8769,18 @@ int closer_v7p5_lib_probe(CloserV75Handle *h,
     out->v76_xe10_hw_ge22 = C->v76_xe10_hw_ge22;
     memcpy(out->v76_xe10_hw_hist, C->v76_xe10_hw_hist, sizeof(out->v76_xe10_hw_hist));
     out->v76_max_hw_e10 = C->v76_max_hw_e10;
+    out->v77_r10dp64_calls = C->v77_r10dp64_calls;
+    out->v77_r10dp64_kills = C->v77_r10dp64_kills;
+    out->v77_r10dp64_pass = C->v77_r10dp64_pass;
+    out->v77_r10pre4_kills = C->v77_r10pre4_kills;
+    out->v77_r10enum_kills = C->v77_r10enum_kills;
+    out->v77_dch10_calls = C->v77_dch10_calls;
+    out->v77_dch10_kills = C->v77_dch10_kills;
+    memcpy(out->v77_xe11_hw_hist, C->v77_xe11_hw_hist, sizeof(out->v77_xe11_hw_hist));
+    out->v77_xe11_hw_le18 = C->v77_xe11_hw_le18;
+    out->v77_xe11_hw_ge20 = C->v77_xe11_hw_ge20;
+    out->v77_min_hw_e11 = (C->s5_calls > 0 && C->v77_min_hw_e11 <= 32) ? C->v77_min_hw_e11 : 0;
+    out->v77_max_hw_e11 = C->v77_max_hw_e11;
     out->w61b_fail = C->w61b_fail;
     out->dw12_fail = C->w64_dw12_fail;
     out->dp12_ht_collisions = C->w64_dp12_ht_collisions;

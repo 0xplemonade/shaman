@@ -82,7 +82,20 @@ int main(int argc, char **argv) {
   void *ctx = pl->init(&schema, args.c_str());
   assert(ctx != nullptr);
 
-  // 1) Full Voltron self-test + KAT190324 (124/124 wins, 124/124 full39, 0 fail, 1-bit flip reject)
+  // 1) Full Voltron self-test (v75 + v76 + v77) + KAT190324 (124/124 wins, 124/124 full39, 0 fail, 1-bit flip reject)
+  auto v77_selftest = reinterpret_cast<int (*)(void)>(dlsym(dl, "closer_v7p7_selftest"));
+  assert(v77_selftest != nullptr);
+  int v77_rc = v77_selftest();
+  std::printf("[UNIT-W79] closer_v7p7_selftest rc=%d (expect 0)\n", v77_rc);
+  assert(v77_rc == 0);
+
+  auto v77_gate = reinterpret_cast<int (*)(uint32_t, uint32_t, uint32_t, uint32_t,
+                                           uint32_t, uint32_t, uint32_t, uint32_t,
+                                           uint32_t, int, int)>(dlsym(dl, "v77_r10_dp64_gate"));
+  assert(v77_gate != nullptr);
+  // Fail-open contract: d12_residual != 0u MUST return 1 even for inconsistent dE10.
+  assert(v77_gate(0u, 0u, 0u, 0u, 0u, 0u, 0x40u, 0x3fu, 1u, 1, 512) == 1);
+
   int krc = pl->kat_selftest(ctx);
   std::printf("[UNIT-W79] kat_selftest rc=%d (expect 0)\n", krc);
   std::fflush(stdout);

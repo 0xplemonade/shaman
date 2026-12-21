@@ -1,7 +1,8 @@
-/* Embedded Wave-79/81/82 Voltron + closer_v7p6 (r12R11Dp8) C99 closer library. */
+/* Embedded Wave-79/81/82/83 Voltron + closer_v7p6 (r12R11Dp8) + closer_v7p7 (r10dp64) C99 closer library. */
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#include "r10_c9_dp64.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -64,6 +65,11 @@ typedef struct {
     int v76_b0_parity;
     int v76_ctz_prefix;
     int v76_r12_r11_dp8;
+    /* Wave-83 / H257 closer_v7p7_r10dp64 Lean-4-proved 0-FN Stage-5 toggles */
+    int v77_r10_dp64;         /* enable r10_r11_c9_dp64 after dp8 (gated on ctz>=6 && d12_res==0) */
+    int v77_r10_pre4;         /* optional fast 4-state r10_c9_dp64 pre-filter before 8-state */
+    int v77_r10_dch_enum_lim; /* optional fail-open |E9|<=lim dCh10 pre-screen (0 disables) */
+    int v77_dch10_b31;        /* replace k<31 leaf dCh10 loop with exact bit-31 r10_dch10_ok_exact_b31 */
     uint64_t lim_el11_per_w16;
     uint64_t lim_el10_per_el11;
     uint64_t lim_el9_per_el10;
@@ -108,6 +114,13 @@ typedef struct {
     uint64_t v76_xe10_ctz0, v76_xe10_hw_ge20, v76_xe10_hw_ge22;
     uint64_t v76_xe10_hw_hist[33];
     int v76_max_hw_e10;
+    /* Wave-83 / H257 closer_v7p7_r10dp64 telemetry */
+    uint64_t v77_r10dp64_calls, v77_r10dp64_kills, v77_r10dp64_pass;
+    uint64_t v77_r10pre4_kills, v77_r10enum_kills;
+    uint64_t v77_dch10_calls, v77_dch10_kills;
+    uint64_t v77_xe11_hw_hist[33];
+    uint64_t v77_xe11_hw_le18, v77_xe11_hw_ge20;
+    int v77_min_hw_e11, v77_max_hw_e11;
     uint64_t w61b_fail, dw12_fail, dp12_ht_collisions;
     uint64_t uniq_w17, uniq_ge20;
     CloserV75Win first_win;
@@ -160,6 +173,13 @@ int closer_v7p6_selftest(void);
 int closer_v7p6_check_lut_s5_fwd(uint32_t el11, uint32_t er11, uint32_t el10, uint32_t er10,
                                  uint32_t rhs12, uint32_t rhs11, uint32_t dE9_full);
 void closer_v7p6_set_io(const char *out_dir, const char *tag);
+
+/* Wave-83 / H257 closer_v7p7_r10dp64 API (portable ISO C99, zero x86 intrinsics).
+ * Gate is strictly 0-FN and fails open whenever d12_residual != 0u or ctz(dE9) < 6u. */
+int v77_r10_dp64_gate(uint32_t el11, uint32_t er11, uint32_t el10, uint32_t er10,
+                      uint32_t rhs12, uint32_t rhs11, uint32_t dE9_full, uint32_t dE10,
+                      uint32_t d12_residual, int use_pre4, int dch_enum_lim);
+int closer_v7p7_selftest(void);
 
 /* Opaque reusable per-thread scratch context. */
 typedef struct CloserV75Handle CloserV75Handle;
