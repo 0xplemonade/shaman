@@ -972,6 +972,8 @@ typedef struct {
     uint64_t s5_lo_ctz_kill, s6_lo_ctz_kill;
     uint64_t ok26_dw11_calls, ok26_dw11_kills, ok26_w11_chk, ok26_w11_dead;
     uint64_t f3_calls, f3_kills, f3_ns;
+    uint64_t f3ac_calls, f3ac_kills, f3ac_ns;
+    uint64_t zeff_calls, zeff_kills;
     uint64_t f2acm9_calls, f2acm9_kills, f2u2_calls, f2u2_kills, f2ac_ns;
     uint64_t f1_checks, f1_kills;
     uint64_t gapjump_checks, gapjump_kills;
@@ -1063,6 +1065,8 @@ static _Thread_local int g_f2_ac = 1;
 static _Thread_local int g_gapjump = 1;
 static _Thread_local int g_mitm4 = 1;
 static _Thread_local int g_mitm4_d12_nonzero = 1;
+static _Thread_local int g_f3_ac_r11_b31 = 1;
+static _Thread_local int g_zeff_screen = 1;
 
 static _Thread_local FILE *g_s4_fp = NULL;
 static _Thread_local uint64_t g_s4_cnt = 0, g_s4_max = 65536;
@@ -1996,6 +2000,9 @@ static void j8_dfs_enum(CloserCtx *C, const uint32_t live[33], int u, int t6, in
 /* H195b L1-resident LUTs (272 B core + 256 B pair LUT = 528 B total!) */
 static uint8_t V75_LUT_XOR4[16][16];
 static uint8_t V75_LUT_ALLOW_DK[16];
+static uint8_t V75_LUT_DK3[16];       /* e_r - e_l sign convention for v75_f3_ac_r11_b31_check */
+static uint8_t V75_LUT_DCH10[2][4];   /* [is31][e9l<<1|e9r] -> 3-bit mask over (dch+1) */
+static uint8_t V75_LUT_DCH11[2][16];  /* [is31][e10l<<3|e10r<<2|e9l<<1|e9r] -> 3-bit mask over (dch+1) */
 static uint8_t V75_LUT_E9_FROM_E8[256];
 static uint8_t V75_LUT_E8_FROM_E9[16];
 
@@ -2045,6 +2052,327 @@ static void v75_init_luts(void) {
         if (p & 0xc0u) e9 |= 8u;
         V75_LUT_E9_FROM_E8[p] = e9;
     }
+    /* Wave-81 LUTs for F3_ac+R11+b31 (e_r - e_l convention, matching H207 Lean 4 proofs). */
+    for (unsigned a = 0; a < 16u; a++) {
+        V75_LUT_DK3[a] = (uint8_t)(((a & 4u) ? 1u : 0u) | ((a & 9u) ? 2u : 0u) | ((a & 2u) ? 4u : 0u));
+    }
+    for (int is31 = 0; is31 < 2; is31++) {
+        for (int p = 0; p < 4; p++) {
+            int e9l = p >> 1, e9r = p & 1;
+            uint8_t m = 0u;
+            for (int e8l = 0; e8l < 2; e8l++) {
+                int e8r = e8l ^ is31;
+                for (int e7 = 0; e7 < 2; e7++) {
+                    int d = (e9r ? e8r : e7) - (e9l ? e8l : e7);
+                    m |= (uint8_t)(1u << (d + 1));
+                }
+            }
+            V75_LUT_DCH10[is31][p] = m;
+        }
+        for (int p = 0; p < 16; p++) {
+            int e10l = (p >> 3) & 1, e10r = (p >> 2) & 1, e9l = (p >> 1) & 1, e9r = p & 1;
+            uint8_t m = 0u;
+            for (int e8l = 0; e8l < 2; e8l++) {
+                int e8r = e8l ^ is31;
+                int d = (e10r ? e9r : e8r) - (e10l ? e9l : e8l);
+                m |= (uint8_t)(1u << (d + 1));
+            }
+            V75_LUT_DCH11[is31][p] = m;
+        }
+    }
+}
+
+/* Wave-81 pure-C99 Lean-4-proved 0-FN screens (portable bitwise C99, zero heap, zero intrinsics/asm).
+ * Exact active mask for dw18ChTerm is (el10 ^ er10) across ALL 32 bits (no bit-31 exception). */
+static inline uint32_t v75_true_active_mask_inline(uint32_t el10, uint32_t er10) {
+    return el10 ^ er10;
+}
+
+static inline int v75_zeff_screen_inline(uint32_t el10, uint32_t er10, int c9, uint32_t rhs11) {
+    uint32_t lomask = (c9 >= 31) ? 0x7fffffffu : ((c9 <= 0) ? 0u : ((1u << c9) - 1u));
+    uint32_t z = (((~el10) & (~er10)) | ((~(el10 ^ er10)) & lomask)) & 0x7fffffffu;
+    uint32_t adj = z & ((z << 1) & 0x7ffffffeu);
+    uint32_t diff = rhs11 ^ (rhs11 << 1);
+    return ((diff & adj) == 0u) && !((z & 1u) && (rhs11 & 1u));
+}
+
+static inline int v75_zero_run_screen_inline(uint32_t xe10, uint32_t rbase, uint32_t target) {
+    uint32_t d = rbase - target;
+    uint32_t z = (~xe10) & 0x7fffffffu;
+    uint32_t adj = z & ((z << 1) & 0x7ffffffeu);
+    uint32_t diff = d ^ (d << 1);
+    return ((diff & adj) == 0u) && !((z & 1u) && (d & 1u));
+}
+
+uint32_t v75_true_active_mask(uint32_t el10, uint32_t er10) {
+    return v75_true_active_mask_inline(el10, er10);
+}
+
+int v75_zeff_screen(uint32_t el10, uint32_t er10, int c9, uint32_t rhs11) {
+    return v75_zeff_screen_inline(el10, er10, c9, rhs11);
+}
+
+int v75_zero_run_screen(uint32_t xe10, uint32_t rbase, uint32_t target) {
+    return v75_zero_run_screen_inline(xe10, rbase, target);
+}
+
+/* Wave-81 F3_ac+R11+b31 Stage-4 iterative arc-consistency filter (zero heap, Lean-4 proved 0-FN).
+ * Note: rhs_r11_s4 MUST be (dE11 - dW11), NOT subtracting dS1(E10). */
+static inline uint8_t v75_b10_step_u8(uint8_t dchm, uint8_t dkm, int de10b, int cb10, int is31, int sub_b31) {
+    uint8_t out = 0u;
+    for (int dki = 0; dki < 3; dki++) {
+        if (!((dkm >> dki) & 1u)) continue;
+        int dk = dki - 1;
+        for (int dci = 0; dci < 3; dci++) {
+            if (!((dchm >> dci) & 1u)) continue;
+            int s = (dci - 1) + dk - de10b - sub_b31 + cb10;
+            if (s & 1) continue;
+            if (is31) return 1u;
+            int nc = ((s + 8) >> 1) - 4;
+            if (nc >= -2 && nc <= 1) out |= (uint8_t)(1u << (nc + 2));
+        }
+    }
+    return out;
+}
+
+static int v75_f3_ac_r11_b31_check_inner(uint32_t el11, uint32_t er11, uint32_t e12l, uint32_t e12r,
+                                         uint32_t rhs_r13, uint32_t rhs_r12, uint32_t rhs_r11_s4,
+                                         uint32_t de9_lo31, uint32_t dE10, uint32_t k_a6,
+                                         int a7_31_xor_top, int use_r11, int use_ac, int use_b31) {
+    const int n_bits = use_b31 ? 32 : 31;
+    uint8_t avail_10[32], avail_9[32];
+    uint16_t avail_pair[32];
+    for (int b = 0; b < 32; b++) { avail_10[b] = 0xFu; avail_9[b] = 0xFu; avail_pair[b] = 0xFFFFu; }
+
+    uint64_t fwd[33][2], bwd[33][2];
+    uint8_t rfwd[33], rbwd[33];
+
+    const int max_it = use_ac ? 6 : 1;
+    for (int it = 0; it < max_it; it++) {
+        uint8_t dk9_ok[32], dk10_ok[32];
+        if (it == 0) {
+            for (int b = 0; b < 32; b++) { dk9_ok[b] = 7u; dk10_ok[b] = 7u; }
+        } else {
+            for (int b = 0; b < 32; b++) {
+                int p0 = (b + 6) & 31, p1 = (b + 11) & 31, p2 = (b + 25) & 31;
+                uint8_t m9 = V75_LUT_XOR4[V75_LUT_XOR4[avail_9[p0]][avail_9[p1]]][avail_9[p2]];
+                dk9_ok[b] = V75_LUT_DK3[m9];
+                if (!dk9_ok[b]) return 0;
+                if (use_r11) {
+                    uint8_t m10 = V75_LUT_XOR4[V75_LUT_XOR4[avail_10[p0]][avail_10[p1]]][avail_10[p2]];
+                    dk10_ok[b] = V75_LUT_DK3[m10];
+                    if (!dk10_ok[b]) return 0;
+                }
+            }
+        }
+
+        fwd[0][0] = 1ULL << ((0 << 5) | (1 << 4) | (1 << 3) | (2 << 1) | 0);
+        fwd[0][1] = 0ULL;
+        for (int b = 0; b < n_bits; b++) {
+            int de10b = (int)((dE10 >> b) & 1u), r13b = (int)((rhs_r13 >> b) & 1u);
+            int r12b = (int)((rhs_r12 >> b) & 1u), ka6b = (int)((k_a6 >> b) & 1u);
+            int e12l_b = (int)((e12l >> b) & 1u), e12r_b = (int)((e12r >> b) & 1u);
+            int e11l_b = (int)((el11 >> b) & 1u), e11r_b = (int)((er11 >> b) & 1u);
+            int de9b = (b < 31) ? (int)((de9_lo31 >> b) & 1u) : 0;
+            int is31 = (b == 31);
+            uint8_t dk9m = dk9_ok[b];
+            uint16_t ap = avail_pair[b];
+            uint64_t n0 = 0ULL, n1 = 0ULL;
+            uint8_t b10t[4][4];
+            for (int p9 = 0; p9 < 4; p9++)
+                for (int cbi = 0; cbi < 4; cbi++)
+                    b10t[p9][cbi] = v75_b10_step_u8(V75_LUT_DCH10[is31][p9], dk9m, de10b, cbi - 2, is31, is31);
+
+            for (int ca6 = 0; ca6 < (use_b31 ? 2 : 1); ca6++) {
+                uint64_t m = fwd[b][ca6];
+                while (m) {
+                    int s = __builtin_ctzll(m); m &= m - 1ULL;
+                    int br10 = s & 1;
+                    int cbi  = (s >> 1) & 3;
+                    int cr12 = ((s >> 3) & 1) - 1;
+                    int cr13 = ((s >> 4) & 1) - 1;
+                    int ce10 = s >> 5;
+                    for (int e10l = 0; e10l < 2; e10l++) {
+                        int se10 = e10l + de10b + ce10;
+                        int e10r = se10 & 1, nce10 = se10 >> 1;
+                        int sa6 = e10l + ka6b + ca6;
+                        int a6b = sa6 & 1, nca6 = use_b31 ? (sa6 >> 1) : 0;
+                        int dch13 = (e12r_b ? e11r_b : e10r) - (e12l_b ? e11l_b : e10l);
+                        int ncr13 = 0, de9_use = de9b;
+                        if (!is31) {
+                            int s13 = dch13 - r13b + cr13;
+                            if (s13 & 1) continue;
+                            ncr13 = ((s13 + 8) >> 1) - 4;
+                            if (ncr13 < -1 || ncr13 > 0) continue;
+                        } else {
+                            de9_use = r13b ^ ((dch13 + cr13) & 1);
+                            if (a6b != (a7_31_xor_top ^ de9_use)) continue;
+                        }
+                        for (int e9l = 0; e9l < 2; e9l++) {
+                            int se9 = e9l + de9_use + br10;
+                            int e9r = se9 & 1, nbr10 = se9 >> 1;
+                            int pidx = (e10l << 3) | (e10r << 2) | (e9l << 1) | e9r;
+                            if (!((ap >> pidx) & 1u)) continue;
+                            int dch12 = (e11r_b ? e10r : e9r) - (e11l_b ? e10l : e9l);
+                            int s12 = dch12 - r12b + cr12;
+                            if (s12 & 1) continue;
+                            int ncr12 = is31 ? 0 : (((s12 + 8) >> 1) - 4);
+                            if (ncr12 < -1 || ncr12 > 0) continue;
+                            uint8_t bm = b10t[(e9l << 1) | e9r][cbi];
+                            if (!bm) continue;
+                            if (is31) {
+                                n0 |= 1ULL;
+                            } else {
+                                int base = (nce10 << 5) | ((ncr13 + 1) << 4) | ((ncr12 + 1) << 3) | nbr10;
+                                uint64_t out = 0ULL;
+                                for (int ncbi = 0; ncbi < 4; ncbi++)
+                                    if ((bm >> ncbi) & 1u) out |= 1ULL << (base | (ncbi << 1));
+                                if (nca6) n1 |= out; else n0 |= out;
+                            }
+                        }
+                    }
+                }
+            }
+            fwd[b + 1][0] = n0; fwd[b + 1][1] = n1;
+            if (!(n0 | n1)) return 0;
+        }
+        if (!use_ac && !use_r11) return 1;
+
+        bwd[n_bits][0] = fwd[n_bits][0]; bwd[n_bits][1] = fwd[n_bits][1];
+        uint16_t new_pair[32];
+        for (int b = 0; b < 32; b++) new_pair[b] = (b >= n_bits) ? avail_pair[b] : 0u;
+        for (int b = n_bits - 1; b >= 0; b--) {
+            int de10b = (int)((dE10 >> b) & 1u), r13b = (int)((rhs_r13 >> b) & 1u);
+            int r12b = (int)((rhs_r12 >> b) & 1u), ka6b = (int)((k_a6 >> b) & 1u);
+            int e12l_b = (int)((e12l >> b) & 1u), e12r_b = (int)((e12r >> b) & 1u);
+            int e11l_b = (int)((el11 >> b) & 1u), e11r_b = (int)((er11 >> b) & 1u);
+            int de9b = (b < 31) ? (int)((de9_lo31 >> b) & 1u) : 0;
+            int is31 = (b == 31);
+            uint8_t dk9m = dk9_ok[b];
+            uint16_t ap = avail_pair[b], pm = 0u;
+            uint8_t b10t[4][4];
+            for (int p9 = 0; p9 < 4; p9++)
+                for (int cbi = 0; cbi < 4; cbi++)
+                    b10t[p9][cbi] = v75_b10_step_u8(V75_LUT_DCH10[is31][p9], dk9m, de10b, cbi - 2, is31, is31);
+            uint64_t r0 = 0ULL, r1 = 0ULL;
+            for (int ca6 = 0; ca6 < (use_b31 ? 2 : 1); ca6++) {
+                uint64_t m = fwd[b][ca6];
+                while (m) {
+                    int s = __builtin_ctzll(m); m &= m - 1ULL;
+                    int br10 = s & 1, cbi = (s >> 1) & 3;
+                    int cr12 = ((s >> 3) & 1) - 1, cr13 = ((s >> 4) & 1) - 1, ce10 = s >> 5;
+                    int keep = 0;
+                    for (int e10l = 0; e10l < 2; e10l++) {
+                        int se10 = e10l + de10b + ce10; int e10r = se10 & 1, nce10 = se10 >> 1;
+                        int sa6 = e10l + ka6b + ca6; int a6b = sa6 & 1, nca6 = use_b31 ? (sa6 >> 1) : 0;
+                        int dch13 = (e12r_b ? e11r_b : e10r) - (e12l_b ? e11l_b : e10l);
+                        int ncr13 = 0, de9_use = de9b;
+                        if (!is31) {
+                            int s13 = dch13 - r13b + cr13;
+                            if (s13 & 1) continue;
+                            ncr13 = ((s13 + 8) >> 1) - 4;
+                            if (ncr13 < -1 || ncr13 > 0) continue;
+                        } else {
+                            de9_use = r13b ^ ((dch13 + cr13) & 1);
+                            if (a6b != (a7_31_xor_top ^ de9_use)) continue;
+                        }
+                        for (int e9l = 0; e9l < 2; e9l++) {
+                            int se9 = e9l + de9_use + br10; int e9r = se9 & 1, nbr10 = se9 >> 1;
+                            int pidx = (e10l << 3) | (e10r << 2) | (e9l << 1) | e9r;
+                            if (!((ap >> pidx) & 1u)) continue;
+                            int dch12 = (e11r_b ? e10r : e9r) - (e11l_b ? e10l : e9l);
+                            int s12 = dch12 - r12b + cr12;
+                            if (s12 & 1) continue;
+                            int ncr12 = is31 ? 0 : (((s12 + 8) >> 1) - 4);
+                            if (ncr12 < -1 || ncr12 > 0) continue;
+                            uint8_t bm = b10t[(e9l << 1) | e9r][cbi];
+                            if (!bm) continue;
+                            int hit = 0;
+                            if (is31) {
+                                hit = (bwd[b + 1][0] & 1ULL) != 0ULL;
+                            } else {
+                                uint64_t nb = bwd[b + 1][nca6];
+                                int base = (nce10 << 5) | ((ncr13 + 1) << 4) | ((ncr12 + 1) << 3) | nbr10;
+                                for (int ncbi = 0; ncbi < 4; ncbi++)
+                                    if (((bm >> ncbi) & 1u) && ((nb >> (base | (ncbi << 1))) & 1ULL)) { hit = 1; break; }
+                            }
+                            if (hit) { keep = 1; pm |= (uint16_t)(1u << pidx); }
+                        }
+                    }
+                    if (keep) { if (ca6) r1 |= 1ULL << s; else r0 |= 1ULL << s; }
+                }
+            }
+            bwd[b][0] = r0; bwd[b][1] = r1; new_pair[b] = pm;
+            if (!(r0 | r1)) return 0;
+        }
+        for (int b = 0; b < 32; b++) avail_pair[b] = new_pair[b];
+
+        if (use_r11) {
+            rfwd[0] = (uint8_t)(1u << 2);
+            for (int b = 0; b < n_bits; b++) {
+                int r11b = (int)((rhs_r11_s4 >> b) & 1u);
+                int is31 = (b == 31);
+                uint8_t dkm = dk10_ok[b];
+                uint16_t ap = avail_pair[b];
+                uint8_t dch_union = 0u;
+                for (int p = 0; p < 16; p++) if ((ap >> p) & 1u) dch_union |= V75_LUT_DCH11[is31][p];
+                uint8_t nm = 0u;
+                for (int cbi = 0; cbi < 4; cbi++) {
+                    if (!((rfwd[b] >> cbi) & 1u)) continue;
+                    nm |= v75_b10_step_u8(dch_union, dkm, r11b, cbi - 2, is31, 0);
+                }
+                rfwd[b + 1] = nm;
+                if (!nm) return 0;
+            }
+            if (!use_ac) return 1;
+            rbwd[n_bits] = rfwd[n_bits];
+            for (int b = n_bits - 1; b >= 0; b--) {
+                int r11b = (int)((rhs_r11_s4 >> b) & 1u);
+                int is31 = (b == 31);
+                uint8_t dkm = dk10_ok[b];
+                uint16_t ap = avail_pair[b], pm = 0u;
+                uint8_t rb = 0u;
+                for (int cbi = 0; cbi < 4; cbi++) {
+                    if (!((rfwd[b] >> cbi) & 1u)) continue;
+                    int keep = 0;
+                    for (int p = 0; p < 16; p++) {
+                        if (!((ap >> p) & 1u)) continue;
+                        uint8_t out = v75_b10_step_u8(V75_LUT_DCH11[is31][p], dkm, r11b, cbi - 2, is31, 0);
+                        if (is31 ? (out != 0u) : ((out & rbwd[b + 1]) != 0u)) {
+                            keep = 1; pm |= (uint16_t)(1u << p);
+                        }
+                    }
+                    if (keep) rb |= (uint8_t)(1u << cbi);
+                }
+                rbwd[b] = rb; avail_pair[b] = pm;
+                if (!rb) return 0;
+            }
+        }
+
+        int changed = 0;
+        for (int b = 0; b < n_bits; b++) {
+            uint8_t na10 = 0u, na9 = 0u;
+            uint16_t ap = avail_pair[b];
+            for (int p = 0; p < 16; p++) if ((ap >> p) & 1u) {
+                na10 |= (uint8_t)(1u << (p >> 2));
+                na9  |= (uint8_t)(1u << (p & 3));
+            }
+            if (na10 != avail_10[b] || na9 != avail_9[b]) changed = 1;
+            avail_10[b] = na10; avail_9[b] = na9;
+        }
+        if (!use_ac || !changed) break;
+    }
+    return 1;
+}
+
+int v75_f3_ac_r11_b31_check(uint32_t el11, uint32_t er11, uint32_t e12l, uint32_t e12r,
+                            uint32_t rhs_r13, uint32_t rhs_r12, uint32_t rhs_r11_s4,
+                            uint32_t de9_lo31, uint32_t dE10, uint32_t k_a6,
+                            int a7_31_xor_top, int use_r11, int use_ac, int use_b31) {
+    if (closer_v7p5_lib_init() != 0) return 1;
+    return v75_f3_ac_r11_b31_check_inner(el11, er11, e12l, e12r, rhs_r13, rhs_r12,
+                                         rhs_r11_s4, de9_lo31, dE10, k_a6, a7_31_xor_top,
+                                         use_r11, use_ac, use_b31);
 }
 
 static inline int v75_fdiv2(int t) {
@@ -2901,6 +3229,93 @@ static int v75_selftest_voltron(void) {
     printf("SELFTEST_M5_MITM4_D12 xw12_bad=%d f12_maj11_fn=%d mitm4_t0_fn=%d\n",
            xw_bad, fn_32, fn_mitm4);
     if (xw_bad || fn_32 || fn_mitm4) any_fail = 1;
+
+    /* 6. Wave-81: trueActiveMask (all 32 bits, no bit-31 exception) + zeffScreen + zeroRunScreen (1.2M!) */
+    int w81_ze_fn = 0, w81_zr_fn = 0, w81_am_fn = 0, w81_adv_ze = 0, w81_adv_zr = 0;
+    for (int i = 0; i < 1000000; i++) {
+        uint32_t el10 = v75_rng32(&rng), er10 = v75_rng32(&rng);
+        uint32_t el9 = v75_rng32(&rng), er9 = v75_rng32(&rng);
+        uint32_t e8l = v75_rng32(&rng);
+        uint32_t de9 = er9 - el9;
+        int c9 = de9 ? __builtin_ctz(de9) : 32;
+        uint32_t rhs11 = ch32(er10, er9, e8l ^ H32) - ch32(el10, el9, e8l);
+        uint32_t rb = rhs11 - ((er10 & er9) - (el10 & el9));
+        uint32_t T = v75_rng32(&rng);
+        if (!v75_zeff_screen_inline(el10, er10, c9, rhs11)) w81_ze_fn++;
+        if (!v75_zeff_screen_inline(el10, er10, c9, (rhs11 + T) - T)) w81_ze_fn++;
+        if (!v75_zero_run_screen_inline(el10 ^ er10, rb + T, T)) w81_zr_fn++;
+        uint32_t m = v75_true_active_mask_inline(el10, er10);
+        uint32_t e8b = e8l & m;
+        uint32_t tA = ((~er10) & (e8l ^ H32)) - ((~el10) & e8l);
+        uint32_t tB = ((~er10) & (e8b ^ H32)) - ((~el10) & e8b);
+        if (tA != tB) w81_am_fn++;
+    }
+    static const int CS_ADV[7] = {0, 1, 6, 13, 14, 31, 32};
+    for (int i = 0; i < 200000; i++) {
+        int c9_t = CS_ADV[i % 7];
+        uint32_t el10 = v75_rng32(&rng), er10 = v75_rng32(&rng);
+        if (i % 6 == 0) { el10 = 0u; er10 = 0u; }
+        else if (i % 6 == 1) { el10 = 0xffffffffu; er10 = 0xffffffffu; }
+        else if (i % 6 == 2) { el10 &= 0x0000ffffu; er10 = el10; }
+        else if (i % 6 == 3) { el10 = H32; er10 = H32; }
+        else if (i % 6 == 4) { el10 = 0xffffffffu; er10 = 0u; }
+        uint32_t el9 = v75_rng32(&rng);
+        uint32_t de9 = (c9_t == 32) ? 0u : ((v75_rng32(&rng) | 1u) << c9_t);
+        uint32_t er9 = el9 + de9;
+        uint32_t e8l = v75_rng32(&rng);
+        uint32_t rhs11 = ch32(er10, er9, e8l ^ H32) - ch32(el10, el9, e8l);
+        uint32_t rb = rhs11 - ((er10 & er9) - (el10 & el9));
+        if (!v75_zeff_screen_inline(el10, er10, de9 ? __builtin_ctz(de9) : 32, rhs11)) w81_adv_ze++;
+        if (!v75_zero_run_screen_inline(el10 ^ er10, rb, 0u)) w81_adv_zr++;
+    }
+    /* Explicit bit-31 (0,0) check proving trueActiveMask = el10 ^ er10 with NO bit-31 exception! */
+    uint32_t t31_0 = ((~0u) & (0u ^ H32)) - ((~0u) & 0u);
+    uint32_t t31_1 = ((~0u) & (H32 ^ H32)) - ((~0u) & H32);
+    if (t31_0 != t31_1 || v75_true_active_mask_inline(0u, 0u) != 0u) w81_am_fn++;
+    printf("SELFTEST_W81_ZEFF rand=1000000 adv=200000 ze_fn=%d zr_fn=%d am_fn=%d adv_ze=%d adv_zr=%d\n",
+           w81_ze_fn, w81_zr_fn, w81_am_fn, w81_adv_ze, w81_adv_zr);
+    if (w81_ze_fn || w81_zr_fn || w81_am_fn || w81_adv_ze || w81_adv_zr) any_fail = 1;
+
+    /* 7. Wave-81: F3_ac+R11+b31 Stage-4 iterative AC (100k random + 50k adversarial valid R7..R13 tuples!) */
+    int f3ac_rand_fn = 0, f3ac_adv_fn = 0;
+    for (int t = 0; t < 150000; t++) {
+        int adv = (t >= 100000);
+        uint32_t a7 = v75_rng32(&rng), a8l = v75_rng32(&rng), a8r = a8l ^ H32;
+        uint32_t a9l = v75_rng32(&rng), a9r = adv ? ((v75_rng32(&rng) & ~0x3fu) | (a9l & 0x3fu)) : v75_rng32(&rng);
+        uint32_t e7 = v75_rng32(&rng), e8l = v75_rng32(&rng), e8r = e8l ^ H32;
+        uint32_t e9l = v75_rng32(&rng);
+        if (adv && (t & 1)) { e7 = 0u; e8l = 0xffffffffu; e8r = 0x7fffffffu; }
+        uint32_t diff_a9_s0 = (a9r - a9l) - (S0(a8r) - S0(a8l));
+        uint32_t dE9_lo = diff_a9_s0 & 0x7fffffffu;
+        if (adv) dE9_lo = (dE9_lo & ~0x7fu) | 0x40u;
+        uint32_t top = (diff_a9_s0 >> 31) & 1u;
+        uint32_t a10l = v75_rng32(&rng);
+        uint32_t K_A6 = S0(a9l) + maj32(a9l, a8l, a7) - a10l;
+        uint32_t a6 = v75_rng32(&rng);
+        uint32_t dE9_31 = top ^ ((a7 >> 31) & 1u) ^ ((a6 >> 31) & 1u);
+        uint32_t dE9 = dE9_lo | (dE9_31 << 31);
+        uint32_t e9r = e9l + dE9;
+        uint32_t dE10 = (S1(e9r) - S1(e9l)) + (ch32(e9r, e8r, e7) - ch32(e9l, e8l, e7)) + H32;
+        uint32_t e10l = a6 - K_A6, e10r = e10l + dE10;
+        uint32_t dW11 = v75_rng32(&rng);
+        uint32_t dE11 = (S1(e10r) - S1(e10l)) + (ch32(e10r, e9r, e8r) - ch32(e10l, e9l, e8l)) + dW11;
+        uint32_t e11l = v75_rng32(&rng), e11r = e11l + dE11;
+        uint32_t dW12 = adv ? 0xffdfb000u : v75_rng32(&rng);
+        uint32_t e12l = v75_rng32(&rng);
+        uint32_t dE12 = (S1(e11r) - S1(e11l)) + (ch32(e11r, e10r, e9r) - ch32(e11l, e10l, e9l)) + dW12;
+        uint32_t e12r = e12l + dE12;
+        uint32_t RHS_r12 = dE12 - (S1(e11r) - S1(e11l)) - dW12;
+        uint32_t RHS_r11_s4 = dE11 - dW11;
+        uint32_t RHS_r13 = (ch32(e12r, e11r, e10r) - ch32(e12l, e11l, e10l)) - (dE9_31 << 31);
+        int a7x = (int)(((a7 >> 31) & 1u) ^ top);
+        if (!v75_f3_ac_r11_b31_check_inner(e11l, e11r, e12l, e12r, RHS_r13, RHS_r12,
+                                           RHS_r11_s4, dE9_lo, dE10, K_A6, a7x, 1, 1, 1)) {
+            if (adv) f3ac_adv_fn++; else f3ac_rand_fn++;
+        }
+    }
+    printf("SELFTEST_W81_F3AC_R11_B31 rand_100k_fn=%d adv_50k_fn=%d\n", f3ac_rand_fn, f3ac_adv_fn);
+    if (f3ac_rand_fn || f3ac_adv_fn) any_fail = 1;
+
     printf("SELFTEST_VOLTRON %s\n", any_fail ? "FAIL" : "PASS");
     return any_fail ? 1 : 0;
 }
@@ -4116,6 +4531,16 @@ static void run_stage5_inner(CloserCtx *C, uint32_t el10, uint32_t er10, uint32_
     }
     if (g_s4_skip_s5) { return; }
 
+    /* Wave-81 Lean-4-proved 0-FN zeffScreen (0.17 ns/call; kills 100% of dead d706f2323d S4 rows!). */
+    if (g_zeff_screen) {
+        int c9 = dE9_full ? __builtin_ctz(dE9_full) : 32;
+        C->zeff_calls++;
+        if (!v75_zeff_screen_inline(el10, er10, c9, RHS_r11)) {
+            C->zeff_kills++;
+            return;
+        }
+    }
+
     /* Branchless L1-resident nibble-LUT reach5 forward filter (0 loops, 0 branches!) */
     uint16_t cur = (uint16_t)(1u << 6); /* ce9=0, cr12=0(i=1), mr11=(1<<1)=2 */
     for (int b = 0; b < 32; b++) {
@@ -4310,6 +4735,18 @@ static void run_stage4(CloserCtx *C, uint32_t el11, uint32_t er11) {
     C->A7   = el11 + C->K_A7;
     C->K_A6 = S0(C->A9L) + maj32(C->A9L, C->A8L, C->A7) - C->A10L;
     C->a7_31_xor_top = ((int)((C->A7 >> 31) & 1u)) ^ C->top_a9_s0;
+
+    if (g_f3_ac_r11_b31) {
+        uint64_t _tf3ac = now_ns();
+        C->f3ac_calls++;
+        int _ok3ac = v75_f3_ac_r11_b31_check_inner(el11, er11, C->E12L, C->E12R,
+                                                   C->RHS_r13_full0, C->RHS_r12,
+                                                   C->dE11 - C->dW11,
+                                                   C->dE9_lo31 & 0x7fffffffu, C->dE10,
+                                                   C->K_A6, C->a7_31_xor_top, 1, 1, 1);
+        C->f3ac_ns += (now_ns() - _tf3ac);
+        if (!_ok3ac) { C->f3ac_kills++; return; }
+    }
 
     memset(C->reach4, 0, sizeof(C->reach4));
     for (int st = 0; st < 128; st++) if (st & 15) C->reach4[32][st] = 1;
@@ -7388,7 +7825,9 @@ static void print_summary(const CloserCtx *C, int rc) {
            "f2acm9_calls=%llu f2acm9_kills=%llu f2u2_calls=%llu f2u2_kills=%llu f2ac_ms=%.4f "
            "f1_checks=%llu f1_kills=%llu gapjump_checks=%llu gapjump_kills=%llu "
            "mitm4_calls=%llu mitm4_pass=%llu mitm4_e8_chk=%llu mitm4_ms=%.4f mitm4_us_per_s6=%.4f "
-           "mitm4_d12_z=%llu mitm4_d12_nz_hits=%llu mitm4_xw_uniq=%llu\n",
+           "mitm4_d12_z=%llu mitm4_d12_nz_hits=%llu mitm4_xw_uniq=%llu "
+           "f3ac=%d f3ac_calls=%llu f3ac_kills=%llu f3ac_ms=%.4f "
+           "zeff=%d zeff_calls=%llu zeff_kills=%llu\n",
            C->tag, g_ok26_screen, g_f3_r13, g_f2_ac, g_gapjump, g_mitm4, g_mitm4_d12_nonzero,
            (unsigned long long)C->ok26_dw11_calls, (unsigned long long)C->ok26_dw11_kills,
            (unsigned long long)C->ok26_w11_chk, (unsigned long long)C->ok26_w11_dead,
@@ -7401,7 +7840,10 @@ static void print_summary(const CloserCtx *C, int rc) {
            (unsigned long long)C->mitm4_e8_checked, (double)C->mitm4_ns * 1e-6,
            C->mitm4_calls ? ((double)C->mitm4_ns * 1e-3 / (double)C->mitm4_calls) : 0.0,
            (unsigned long long)C->mitm4_d12_z_hits, (unsigned long long)C->mitm4_d12_nz_hits,
-           (unsigned long long)C->mitm4_xw_uniq_total);
+           (unsigned long long)C->mitm4_xw_uniq_total,
+           g_f3_ac_r11_b31, (unsigned long long)C->f3ac_calls, (unsigned long long)C->f3ac_kills,
+           (double)C->f3ac_ns * 1e-6,
+           g_zeff_screen, (unsigned long long)C->zeff_calls, (unsigned long long)C->zeff_kills);
     printf("SUMMARY tag=%s rc=%d wins=%d full39=%d max_hwE11=%d max_hwE11_odd=%d timed_out=%d wall=%.4fs | "
            "S1(nodes=%llu leaves=%llu) S2(nodes=%llu leaves=%llu) "
            "S3(calls=%llu even_skip=%llu unsat=%llu skip_lt=%llu ge20_w16=%llu leaves=%llu) "
@@ -7465,6 +7907,8 @@ int closer_v7p5_lib_selftest_voltron(void) {
     g_gapjump = 1;
     g_mitm4 = 1;
     g_mitm4_d12_nonzero = 1;
+    g_f3_ac_r11_b31 = 1;
+    g_zeff_screen = 1;
     return v75_selftest_voltron();
 }
 
@@ -7539,6 +7983,8 @@ int closer_v7p5_lib_probe(CloserV75Handle *h,
     g_gapjump = p->gapjump ? 1 : 0;
     g_mitm4 = p->mitm4 ? 1 : 0;
     g_mitm4_d12_nonzero = p->mitm4_d12_nonzero ? 1 : 0;
+    g_f3_ac_r11_b31 = p->f3_ac_r11_b31 ? 1 : 0;
+    g_zeff_screen = p->zeff_screen ? 1 : 0;
     g_joint_s1 = p->joint_s1 ? 1 : 0;
     g_joint_e8 = p->joint_e8 ? 1 : 0;
     g_w17_lns = p->w17_lns ? 1 : 0;
@@ -7624,6 +8070,10 @@ int closer_v7p5_lib_probe(CloserV75Handle *h,
     out->mitm4_d12_z = C->mitm4_d12_z_hits;
     out->mitm4_d12_nz_hits = C->mitm4_d12_nz_hits;
     out->mitm4_xw_uniq = C->mitm4_xw_uniq_total;
+    out->f3ac_calls = C->f3ac_calls;
+    out->f3ac_kills = C->f3ac_kills;
+    out->zeff_calls = C->zeff_calls;
+    out->zeff_kills = C->zeff_kills;
     out->w61b_fail = C->w61b_fail;
     out->dw12_fail = C->w64_dw12_fail;
     out->dp12_ht_collisions = C->w64_dp12_ht_collisions;

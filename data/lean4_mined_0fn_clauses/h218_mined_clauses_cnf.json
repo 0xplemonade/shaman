@@ -1,0 +1,6302 @@
+{
+  "attribution": [
+    "Dariia Porechna (@dariolina, valid Yukon submission ef0e26f8-c821-488c-9326-8eaf0b223028)",
+    "Lamb (@lamb356)",
+    "CyberAxe (@Jbenisek)",
+    "Devon Jonte (devonjonte/hash-collision-frontier)",
+    "Omer Goldzweig (@omergoldz)",
+    "Zz-Crypt (SHA-3-256 r=6, PR #1963)"
+  ],
+  "blake3_clauses": [
+    {
+      "bcp_triggers": 3,
+      "c99_filter": "if (!(a || c1 || !o1)) continue;",
+      "clause_len": 3,
+      "clause_literals": [
+        {
+          "pol": true,
+          "var": "a"
+        },
+        {
+          "pol": true,
+          "var": "c1"
+        },
+        {
+          "pol": false,
+          "var": "o1"
+        }
+      ],
+      "cnf_clause": "a \u2228 c1 \u2228 \u00aco1",
+      "fn_count": 0,
+      "frontier": "blake3",
+      "group": "Universal BLAKE3 add3 Carry (G-function)",
+      "lean_params": [
+        {
+          "name": "a",
+          "type": "Bool"
+        },
+        {
+          "name": "b",
+          "type": "Bool"
+        },
+        {
+          "name": "m",
+          "type": "Bool"
+        },
+        {
+          "name": "c0",
+          "type": "Bool"
+        },
+        {
+          "name": "c1",
+          "type": "Bool"
+        },
+        {
+          "name": "s",
+          "type": "Bool"
+        },
+        {
+          "name": "o0",
+          "type": "Bool"
+        },
+        {
+          "name": "o1",
+          "type": "Bool"
+        }
+      ],
+      "lean_var_map": {
+        "a": "a",
+        "b": "b",
+        "c0": "c0",
+        "c1": "c1",
+        "m": "m",
+        "o0": "o0",
+        "o1": "o1",
+        "s": "s"
+      },
+      "model_id": "blake3_add3_carry_mus",
+      "mus_drop_witnesses": {
+        "a": {
+          "a": true,
+          "b": true,
+          "c0": true,
+          "c1": false,
+          "m": true,
+          "o0": false,
+          "o1": true,
+          "s": false
+        },
+        "c1": {
+          "a": false,
+          "b": true,
+          "c0": false,
+          "c1": true,
+          "m": true,
+          "o0": false,
+          "o1": true,
+          "s": false
+        },
+        "~o1": {
+          "a": false,
+          "b": true,
+          "c0": false,
+          "c1": false,
+          "m": true,
+          "o0": true,
+          "o1": false,
+          "s": false
+        }
+      },
+      "mus_drop_witnesses_count": 3,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.125,
+      "orbit_size": 32,
+      "practical_use": "Inject into BLAKE3 r=3/r=4 CDCL/SAT encodings (and C99 ARX DP tables) to propagate carry_out bits (o0, o1) directly from (a, b, m, c_in) without full 3-input adder decomposition. Clause: (a \u2228 c1 \u2228 \u00aco1) \u2014 C99 0-FN guard: `if (!(a || c1 || !o1)) continue;` (kills 12.50% per site, orbit=32, BCP unit-props=3/3).",
+      "pruning_score": 5.8,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_blake3_add3_carry_mus_01",
+      "title": "BLAKE3 3-Operand Add (a + b + m) Minimal Carry-Transition Obstruction",
+      "witness_label": "R0_C1/R1_C1/R1_D4 add3 bit-slices across 48 verified H204b witnesses",
+      "witness_total": 4608
+    },
+    {
+      "bcp_triggers": 3,
+      "c99_filter": "if (!(a || !c0 || !o1)) continue;",
+      "clause_len": 3,
+      "clause_literals": [
+        {
+          "pol": true,
+          "var": "a"
+        },
+        {
+          "pol": false,
+          "var": "c0"
+        },
+        {
+          "pol": false,
+          "var": "o1"
+        }
+      ],
+      "cnf_clause": "a \u2228 \u00acc0 \u2228 \u00aco1",
+      "fn_count": 0,
+      "frontier": "blake3",
+      "group": "Universal BLAKE3 add3 Carry (G-function)",
+      "lean_params": [
+        {
+          "name": "a",
+          "type": "Bool"
+        },
+        {
+          "name": "b",
+          "type": "Bool"
+        },
+        {
+          "name": "m",
+          "type": "Bool"
+        },
+        {
+          "name": "c0",
+          "type": "Bool"
+        },
+        {
+          "name": "c1",
+          "type": "Bool"
+        },
+        {
+          "name": "s",
+          "type": "Bool"
+        },
+        {
+          "name": "o0",
+          "type": "Bool"
+        },
+        {
+          "name": "o1",
+          "type": "Bool"
+        }
+      ],
+      "lean_var_map": {
+        "a": "a",
+        "b": "b",
+        "c0": "c0",
+        "c1": "c1",
+        "m": "m",
+        "o0": "o0",
+        "o1": "o1",
+        "s": "s"
+      },
+      "model_id": "blake3_add3_carry_mus",
+      "mus_drop_witnesses": {
+        "a": {
+          "a": true,
+          "b": true,
+          "c0": true,
+          "c1": false,
+          "m": true,
+          "o0": false,
+          "o1": true,
+          "s": false
+        },
+        "~c0": {
+          "a": false,
+          "b": true,
+          "c0": false,
+          "c1": true,
+          "m": true,
+          "o0": false,
+          "o1": true,
+          "s": false
+        },
+        "~o1": {
+          "a": false,
+          "b": true,
+          "c0": true,
+          "c1": false,
+          "m": true,
+          "o0": true,
+          "o1": false,
+          "s": true
+        }
+      },
+      "mus_drop_witnesses_count": 3,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.125,
+      "orbit_size": 32,
+      "practical_use": "Inject into BLAKE3 r=3/r=4 CDCL/SAT encodings (and C99 ARX DP tables) to propagate carry_out bits (o0, o1) directly from (a, b, m, c_in) without full 3-input adder decomposition. Clause: (a \u2228 \u00acc0 \u2228 \u00aco1) \u2014 C99 0-FN guard: `if (!(a || !c0 || !o1)) continue;` (kills 12.50% per site, orbit=32, BCP unit-props=3/3).",
+      "pruning_score": 5.8,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_blake3_add3_carry_mus_02",
+      "title": "BLAKE3 3-Operand Add (a + b + m) Minimal Carry-Transition Obstruction",
+      "witness_label": "R0_C1/R1_C1/R1_D4 add3 bit-slices across 48 verified H204b witnesses",
+      "witness_total": 4608
+    },
+    {
+      "bcp_triggers": 3,
+      "c99_filter": "if (!(a || !o1 || !s)) continue;",
+      "clause_len": 3,
+      "clause_literals": [
+        {
+          "pol": true,
+          "var": "a"
+        },
+        {
+          "pol": false,
+          "var": "o1"
+        },
+        {
+          "pol": false,
+          "var": "s"
+        }
+      ],
+      "cnf_clause": "a \u2228 \u00aco1 \u2228 \u00acs",
+      "fn_count": 0,
+      "frontier": "blake3",
+      "group": "Universal BLAKE3 add3 Carry (G-function)",
+      "lean_params": [
+        {
+          "name": "a",
+          "type": "Bool"
+        },
+        {
+          "name": "b",
+          "type": "Bool"
+        },
+        {
+          "name": "m",
+          "type": "Bool"
+        },
+        {
+          "name": "c0",
+          "type": "Bool"
+        },
+        {
+          "name": "c1",
+          "type": "Bool"
+        },
+        {
+          "name": "s",
+          "type": "Bool"
+        },
+        {
+          "name": "o0",
+          "type": "Bool"
+        },
+        {
+          "name": "o1",
+          "type": "Bool"
+        }
+      ],
+      "lean_var_map": {
+        "a": "a",
+        "b": "b",
+        "c0": "c0",
+        "c1": "c1",
+        "m": "m",
+        "o0": "o0",
+        "o1": "o1",
+        "s": "s"
+      },
+      "model_id": "blake3_add3_carry_mus",
+      "mus_drop_witnesses": {
+        "a": {
+          "a": true,
+          "b": true,
+          "c0": false,
+          "c1": true,
+          "m": true,
+          "o0": false,
+          "o1": true,
+          "s": true
+        },
+        "~o1": {
+          "a": false,
+          "b": true,
+          "c0": true,
+          "c1": false,
+          "m": true,
+          "o0": true,
+          "o1": false,
+          "s": true
+        },
+        "~s": {
+          "a": false,
+          "b": true,
+          "c0": false,
+          "c1": true,
+          "m": true,
+          "o0": false,
+          "o1": true,
+          "s": false
+        }
+      },
+      "mus_drop_witnesses_count": 3,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.125,
+      "orbit_size": 32,
+      "practical_use": "Inject into BLAKE3 r=3/r=4 CDCL/SAT encodings (and C99 ARX DP tables) to propagate carry_out bits (o0, o1) directly from (a, b, m, c_in) without full 3-input adder decomposition. Clause: (a \u2228 \u00aco1 \u2228 \u00acs) \u2014 C99 0-FN guard: `if (!(a || !o1 || !s)) continue;` (kills 12.50% per site, orbit=32, BCP unit-props=3/3).",
+      "pruning_score": 5.8,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_blake3_add3_carry_mus_03",
+      "title": "BLAKE3 3-Operand Add (a + b + m) Minimal Carry-Transition Obstruction",
+      "witness_label": "R0_C1/R1_C1/R1_D4 add3 bit-slices across 48 verified H204b witnesses",
+      "witness_total": 4608
+    },
+    {
+      "bcp_triggers": 1,
+      "c99_filter": "if (!(a || b || !o1)) continue;",
+      "clause_len": 3,
+      "clause_literals": [
+        {
+          "pol": true,
+          "var": "a"
+        },
+        {
+          "pol": true,
+          "var": "b"
+        },
+        {
+          "pol": false,
+          "var": "o1"
+        }
+      ],
+      "cnf_clause": "a \u2228 b \u2228 \u00aco1",
+      "fn_count": 0,
+      "frontier": "blake3",
+      "group": "Universal BLAKE3 add3 Carry (G-function)",
+      "lean_params": [
+        {
+          "name": "a",
+          "type": "Bool"
+        },
+        {
+          "name": "b",
+          "type": "Bool"
+        },
+        {
+          "name": "m",
+          "type": "Bool"
+        },
+        {
+          "name": "c0",
+          "type": "Bool"
+        },
+        {
+          "name": "c1",
+          "type": "Bool"
+        },
+        {
+          "name": "s",
+          "type": "Bool"
+        },
+        {
+          "name": "o0",
+          "type": "Bool"
+        },
+        {
+          "name": "o1",
+          "type": "Bool"
+        }
+      ],
+      "lean_var_map": {
+        "a": "a",
+        "b": "b",
+        "c0": "c0",
+        "c1": "c1",
+        "m": "m",
+        "o0": "o0",
+        "o1": "o1",
+        "s": "s"
+      },
+      "model_id": "blake3_add3_carry_mus",
+      "mus_drop_witnesses": {
+        "a": {
+          "a": true,
+          "b": false,
+          "c0": false,
+          "c1": true,
+          "m": true,
+          "o0": false,
+          "o1": true,
+          "s": false
+        },
+        "b": {
+          "a": false,
+          "b": true,
+          "c0": false,
+          "c1": true,
+          "m": true,
+          "o0": false,
+          "o1": true,
+          "s": false
+        },
+        "~o1": {
+          "a": false,
+          "b": false,
+          "c0": false,
+          "c1": false,
+          "m": false,
+          "o0": false,
+          "o1": false,
+          "s": false
+        }
+      },
+      "mus_drop_witnesses_count": 3,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.125,
+      "orbit_size": 32,
+      "practical_use": "Inject into BLAKE3 r=3/r=4 CDCL/SAT encodings (and C99 ARX DP tables) to propagate carry_out bits (o0, o1) directly from (a, b, m, c_in) without full 3-input adder decomposition. Clause: (a \u2228 b \u2228 \u00aco1) \u2014 C99 0-FN guard: `if (!(a || b || !o1)) continue;` (kills 12.50% per site, orbit=32, BCP unit-props=1/3).",
+      "pruning_score": 4.6,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_blake3_add3_carry_mus_04",
+      "title": "BLAKE3 3-Operand Add (a + b + m) Minimal Carry-Transition Obstruction",
+      "witness_label": "R0_C1/R1_C1/R1_D4 add3 bit-slices across 48 verified H204b witnesses",
+      "witness_total": 4608
+    },
+    {
+      "bcp_triggers": 4,
+      "c99_filter": "if (!(!c1L0 || c1L1 || !c1R1 || kcL0)) continue;",
+      "clause_len": 4,
+      "clause_literals": [
+        {
+          "pol": false,
+          "var": "c1L0"
+        },
+        {
+          "pol": true,
+          "var": "c1L1"
+        },
+        {
+          "pol": false,
+          "var": "c1R1"
+        },
+        {
+          "pol": true,
+          "var": "kcL0"
+        }
+      ],
+      "cnf_clause": "\u00acc1L0 \u2228 c1L1 \u2228 \u00acc1R1 \u2228 kcL0",
+      "fn_count": 0,
+      "frontier": "blake3",
+      "group": "BLAKE3 R1_D4/R0_C2/R1_D5..D7 Zero-Diff Carry",
+      "lean_params": [
+        {
+          "name": "c1L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "c1R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "d2L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "d2R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "i",
+          "type": "Nat"
+        }
+      ],
+      "lean_var_map": {
+        "c1L0": "c1L.getLsbD i",
+        "c1L1": "c1L.getLsbD (i + 1)",
+        "c1R0": "c1R.getLsbD i",
+        "c1R1": "c1R.getLsbD (i + 1)",
+        "d2_0": "d2L.getLsbD i",
+        "kcL0": "BitVec.carry i c1L d2L false",
+        "kcR0": "BitVec.carry i c1R d2R false"
+      },
+      "model_id": "blake3_c2zero_d2zero_carry",
+      "mus_drop_witnesses": {
+        "c1L1": {
+          "c1L0": true,
+          "c1L1": true,
+          "c1R0": false,
+          "c1R1": true,
+          "d2_0": false,
+          "kcL0": false,
+          "kcR0": true
+        },
+        "kcL0": {
+          "c1L0": true,
+          "c1L1": false,
+          "c1R0": false,
+          "c1R1": true,
+          "d2_0": false,
+          "kcL0": true,
+          "kcR0": false
+        },
+        "~c1L0": {
+          "c1L0": false,
+          "c1L1": false,
+          "c1R0": true,
+          "c1R1": true,
+          "d2_0": false,
+          "kcL0": false,
+          "kcR0": true
+        },
+        "~c1R1": {
+          "c1L0": true,
+          "c1L1": false,
+          "c1R0": false,
+          "c1R1": false,
+          "d2_0": false,
+          "kcL0": false,
+          "kcR0": true
+        }
+      },
+      "mus_drop_witnesses_count": 4,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.0625,
+      "orbit_size": 23,
+      "practical_use": "Inject at every adjacent zero-diff bit pair of BLAKE3 G-tail calls (18 pairs in R1_D4, 31 pairs in R0_C2/C3/D7/R1_D5/D6/D7): triggers instant unit propagation of \u0394c1[i+1]! Clause: (\u00acc1L0 \u2228 c1L1 \u2228 \u00acc1R1 \u2228 kcL0) \u2014 C99 0-FN guard: `if (!(!c1L0 || c1L1 || !c1R1 || kcL0)) continue;` (kills 6.25% per site, orbit=23, BCP unit-props=4/4).",
+      "pruning_score": 2.190476,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_blake3_c2zero_d2zero_carry_01",
+      "title": "BLAKE3 G-Tail (\u0394d2=0, \u0394c2[i..i+1]=0) Carry-Lock Obstruction",
+      "witness_label": "\u0394d2=0, \u0394c2[i..i+1]=0 sites across 48 verified H204b witnesses",
+      "witness_total": 9984
+    },
+    {
+      "bcp_triggers": 4,
+      "c99_filter": "if (!(!c1L0 || c1L1 || !c1R1 || !kcR0)) continue;",
+      "clause_len": 4,
+      "clause_literals": [
+        {
+          "pol": false,
+          "var": "c1L0"
+        },
+        {
+          "pol": true,
+          "var": "c1L1"
+        },
+        {
+          "pol": false,
+          "var": "c1R1"
+        },
+        {
+          "pol": false,
+          "var": "kcR0"
+        }
+      ],
+      "cnf_clause": "\u00acc1L0 \u2228 c1L1 \u2228 \u00acc1R1 \u2228 \u00ackcR0",
+      "fn_count": 0,
+      "frontier": "blake3",
+      "group": "BLAKE3 R1_D4/R0_C2/R1_D5..D7 Zero-Diff Carry",
+      "lean_params": [
+        {
+          "name": "c1L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "c1R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "d2L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "d2R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "i",
+          "type": "Nat"
+        }
+      ],
+      "lean_var_map": {
+        "c1L0": "c1L.getLsbD i",
+        "c1L1": "c1L.getLsbD (i + 1)",
+        "c1R0": "c1R.getLsbD i",
+        "c1R1": "c1R.getLsbD (i + 1)",
+        "d2_0": "d2L.getLsbD i",
+        "kcL0": "BitVec.carry i c1L d2L false",
+        "kcR0": "BitVec.carry i c1R d2R false"
+      },
+      "model_id": "blake3_c2zero_d2zero_carry",
+      "mus_drop_witnesses": {
+        "c1L1": {
+          "c1L0": true,
+          "c1L1": true,
+          "c1R0": true,
+          "c1R1": true,
+          "d2_0": false,
+          "kcL0": true,
+          "kcR0": true
+        },
+        "~c1L0": {
+          "c1L0": false,
+          "c1L1": false,
+          "c1R0": true,
+          "c1R1": true,
+          "d2_0": false,
+          "kcL0": false,
+          "kcR0": true
+        },
+        "~c1R1": {
+          "c1L0": true,
+          "c1L1": false,
+          "c1R0": true,
+          "c1R1": false,
+          "d2_0": false,
+          "kcL0": true,
+          "kcR0": true
+        },
+        "~kcR0": {
+          "c1L0": true,
+          "c1L1": false,
+          "c1R0": false,
+          "c1R1": true,
+          "d2_0": false,
+          "kcL0": true,
+          "kcR0": false
+        }
+      },
+      "mus_drop_witnesses_count": 4,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.0625,
+      "orbit_size": 23,
+      "practical_use": "Inject at every adjacent zero-diff bit pair of BLAKE3 G-tail calls (18 pairs in R1_D4, 31 pairs in R0_C2/C3/D7/R1_D5/D6/D7): triggers instant unit propagation of \u0394c1[i+1]! Clause: (\u00acc1L0 \u2228 c1L1 \u2228 \u00acc1R1 \u2228 \u00ackcR0) \u2014 C99 0-FN guard: `if (!(!c1L0 || c1L1 || !c1R1 || !kcR0)) continue;` (kills 6.25% per site, orbit=23, BCP unit-props=4/4).",
+      "pruning_score": 2.190476,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_blake3_c2zero_d2zero_carry_02",
+      "title": "BLAKE3 G-Tail (\u0394d2=0, \u0394c2[i..i+1]=0) Carry-Lock Obstruction",
+      "witness_label": "\u0394d2=0, \u0394c2[i..i+1]=0 sites across 48 verified H204b witnesses",
+      "witness_total": 9984
+    },
+    {
+      "bcp_triggers": 4,
+      "c99_filter": "if (!(!c1L0 || !c1L1 || c1R1 || kcL0)) continue;",
+      "clause_len": 4,
+      "clause_literals": [
+        {
+          "pol": false,
+          "var": "c1L0"
+        },
+        {
+          "pol": false,
+          "var": "c1L1"
+        },
+        {
+          "pol": true,
+          "var": "c1R1"
+        },
+        {
+          "pol": true,
+          "var": "kcL0"
+        }
+      ],
+      "cnf_clause": "\u00acc1L0 \u2228 \u00acc1L1 \u2228 c1R1 \u2228 kcL0",
+      "fn_count": 0,
+      "frontier": "blake3",
+      "group": "BLAKE3 R1_D4/R0_C2/R1_D5..D7 Zero-Diff Carry",
+      "lean_params": [
+        {
+          "name": "c1L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "c1R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "d2L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "d2R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "i",
+          "type": "Nat"
+        }
+      ],
+      "lean_var_map": {
+        "c1L0": "c1L.getLsbD i",
+        "c1L1": "c1L.getLsbD (i + 1)",
+        "c1R0": "c1R.getLsbD i",
+        "c1R1": "c1R.getLsbD (i + 1)",
+        "d2_0": "d2L.getLsbD i",
+        "kcL0": "BitVec.carry i c1L d2L false",
+        "kcR0": "BitVec.carry i c1R d2R false"
+      },
+      "model_id": "blake3_c2zero_d2zero_carry",
+      "mus_drop_witnesses": {
+        "c1R1": {
+          "c1L0": true,
+          "c1L1": true,
+          "c1R0": false,
+          "c1R1": true,
+          "d2_0": false,
+          "kcL0": false,
+          "kcR0": true
+        },
+        "kcL0": {
+          "c1L0": true,
+          "c1L1": true,
+          "c1R0": false,
+          "c1R1": false,
+          "d2_0": false,
+          "kcL0": true,
+          "kcR0": false
+        },
+        "~c1L0": {
+          "c1L0": false,
+          "c1L1": true,
+          "c1R0": true,
+          "c1R1": false,
+          "d2_0": false,
+          "kcL0": false,
+          "kcR0": true
+        },
+        "~c1L1": {
+          "c1L0": true,
+          "c1L1": false,
+          "c1R0": false,
+          "c1R1": false,
+          "d2_0": false,
+          "kcL0": false,
+          "kcR0": true
+        }
+      },
+      "mus_drop_witnesses_count": 4,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.0625,
+      "orbit_size": 23,
+      "practical_use": "Inject at every adjacent zero-diff bit pair of BLAKE3 G-tail calls (18 pairs in R1_D4, 31 pairs in R0_C2/C3/D7/R1_D5/D6/D7): triggers instant unit propagation of \u0394c1[i+1]! Clause: (\u00acc1L0 \u2228 \u00acc1L1 \u2228 c1R1 \u2228 kcL0) \u2014 C99 0-FN guard: `if (!(!c1L0 || !c1L1 || c1R1 || kcL0)) continue;` (kills 6.25% per site, orbit=23, BCP unit-props=4/4).",
+      "pruning_score": 2.190476,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_blake3_c2zero_d2zero_carry_03",
+      "title": "BLAKE3 G-Tail (\u0394d2=0, \u0394c2[i..i+1]=0) Carry-Lock Obstruction",
+      "witness_label": "\u0394d2=0, \u0394c2[i..i+1]=0 sites across 48 verified H204b witnesses",
+      "witness_total": 9984
+    },
+    {
+      "bcp_triggers": 4,
+      "c99_filter": "if (!(c1L1 || c1R1 || !kcL0 || !kcR0)) continue;",
+      "clause_len": 4,
+      "clause_literals": [
+        {
+          "pol": true,
+          "var": "c1L1"
+        },
+        {
+          "pol": true,
+          "var": "c1R1"
+        },
+        {
+          "pol": false,
+          "var": "kcL0"
+        },
+        {
+          "pol": false,
+          "var": "kcR0"
+        }
+      ],
+      "cnf_clause": "c1L1 \u2228 c1R1 \u2228 \u00ackcL0 \u2228 \u00ackcR0",
+      "fn_count": 0,
+      "frontier": "blake3",
+      "group": "BLAKE3 R1_D4 Differential Edge (0\u21921)",
+      "lean_params": [
+        {
+          "name": "c1L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "c1R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "d2L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "d2R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "i",
+          "type": "Nat"
+        }
+      ],
+      "lean_var_map": {
+        "c1L0": "c1L.getLsbD i",
+        "c1L1": "c1L.getLsbD (i + 1)",
+        "c1R0": "c1R.getLsbD i",
+        "c1R1": "c1R.getLsbD (i + 1)",
+        "d2_0": "d2L.getLsbD i",
+        "kcL0": "BitVec.carry i c1L d2L false",
+        "kcR0": "BitVec.carry i c1R d2R false"
+      },
+      "model_id": "blake3_r1d4_edge01_carry",
+      "mus_drop_witnesses": {
+        "c1L1": {
+          "c1L0": false,
+          "c1L1": true,
+          "c1R0": false,
+          "c1R1": false,
+          "d2_0": false,
+          "kcL0": true,
+          "kcR0": true
+        },
+        "c1R1": {
+          "c1L0": false,
+          "c1L1": false,
+          "c1R0": false,
+          "c1R1": true,
+          "d2_0": false,
+          "kcL0": true,
+          "kcR0": true
+        },
+        "~kcL0": {
+          "c1L0": false,
+          "c1L1": false,
+          "c1R0": true,
+          "c1R1": false,
+          "d2_0": false,
+          "kcL0": false,
+          "kcR0": true
+        },
+        "~kcR0": {
+          "c1L0": true,
+          "c1L1": false,
+          "c1R0": false,
+          "c1R1": false,
+          "d2_0": false,
+          "kcL0": true,
+          "kcR0": false
+        }
+      },
+      "mus_drop_witnesses_count": 4,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.0625,
+      "orbit_size": 2,
+      "practical_use": "Inject at entry boundaries 18\u219219 and 30\u219231 of BLAKE3 R1_D4 CNF to lock differential c1 carry entering the active 0x83f80000 run. Clause: (c1L1 \u2228 c1R1 \u2228 \u00ackcL0 \u2228 \u00ackcR0) \u2014 C99 0-FN guard: `if (!(c1L1 || c1R1 || !kcL0 || !kcR0)) continue;` (kills 6.25% per site, orbit=2, BCP unit-props=4/4).",
+      "pruning_score": 0.190476,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_blake3_r1d4_edge01_carry_01",
+      "title": "BLAKE3 R1_D4 Entry-Edge Carry Lock (\u0394c2: 0\u21921, bits 18\u219219 & 30\u219231)",
+      "witness_label": "BLAKE3 \u0394d2=0, \u0394c2 edge (0\u21921) sites across 48 verified H204b witnesses",
+      "witness_total": 96
+    },
+    {
+      "bcp_triggers": 4,
+      "c99_filter": "if (!(!c1L0 || c1L1 || c1R1 || kcL0)) continue;",
+      "clause_len": 4,
+      "clause_literals": [
+        {
+          "pol": false,
+          "var": "c1L0"
+        },
+        {
+          "pol": true,
+          "var": "c1L1"
+        },
+        {
+          "pol": true,
+          "var": "c1R1"
+        },
+        {
+          "pol": true,
+          "var": "kcL0"
+        }
+      ],
+      "cnf_clause": "\u00acc1L0 \u2228 c1L1 \u2228 c1R1 \u2228 kcL0",
+      "fn_count": 0,
+      "frontier": "blake3",
+      "group": "BLAKE3 R1_D4 Differential Edge (0\u21921)",
+      "lean_params": [
+        {
+          "name": "c1L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "c1R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "d2L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "d2R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "i",
+          "type": "Nat"
+        }
+      ],
+      "lean_var_map": {
+        "c1L0": "c1L.getLsbD i",
+        "c1L1": "c1L.getLsbD (i + 1)",
+        "c1R0": "c1R.getLsbD i",
+        "c1R1": "c1R.getLsbD (i + 1)",
+        "d2_0": "d2L.getLsbD i",
+        "kcL0": "BitVec.carry i c1L d2L false",
+        "kcR0": "BitVec.carry i c1R d2R false"
+      },
+      "model_id": "blake3_r1d4_edge01_carry",
+      "mus_drop_witnesses": {
+        "c1L1": {
+          "c1L0": true,
+          "c1L1": true,
+          "c1R0": false,
+          "c1R1": false,
+          "d2_0": false,
+          "kcL0": false,
+          "kcR0": true
+        },
+        "c1R1": {
+          "c1L0": true,
+          "c1L1": false,
+          "c1R0": false,
+          "c1R1": true,
+          "d2_0": false,
+          "kcL0": false,
+          "kcR0": true
+        },
+        "kcL0": {
+          "c1L0": true,
+          "c1L1": false,
+          "c1R0": false,
+          "c1R1": false,
+          "d2_0": false,
+          "kcL0": true,
+          "kcR0": false
+        },
+        "~c1L0": {
+          "c1L0": false,
+          "c1L1": false,
+          "c1R0": true,
+          "c1R1": false,
+          "d2_0": false,
+          "kcL0": false,
+          "kcR0": true
+        }
+      },
+      "mus_drop_witnesses_count": 4,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.0625,
+      "orbit_size": 2,
+      "practical_use": "Inject at entry boundaries 18\u219219 and 30\u219231 of BLAKE3 R1_D4 CNF to lock differential c1 carry entering the active 0x83f80000 run. Clause: (\u00acc1L0 \u2228 c1L1 \u2228 c1R1 \u2228 kcL0) \u2014 C99 0-FN guard: `if (!(!c1L0 || c1L1 || c1R1 || kcL0)) continue;` (kills 6.25% per site, orbit=2, BCP unit-props=4/4).",
+      "pruning_score": 0.190476,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_blake3_r1d4_edge01_carry_02",
+      "title": "BLAKE3 R1_D4 Entry-Edge Carry Lock (\u0394c2: 0\u21921, bits 18\u219219 & 30\u219231)",
+      "witness_label": "BLAKE3 \u0394d2=0, \u0394c2 edge (0\u21921) sites across 48 verified H204b witnesses",
+      "witness_total": 96
+    },
+    {
+      "bcp_triggers": 5,
+      "c99_filter": "if (!(c1L1 || c1R1 || !d2_0 || !kcL0 || !kcR0)) continue;",
+      "clause_len": 5,
+      "clause_literals": [
+        {
+          "pol": true,
+          "var": "c1L1"
+        },
+        {
+          "pol": true,
+          "var": "c1R1"
+        },
+        {
+          "pol": false,
+          "var": "d2_0"
+        },
+        {
+          "pol": false,
+          "var": "kcL0"
+        },
+        {
+          "pol": false,
+          "var": "kcR0"
+        }
+      ],
+      "cnf_clause": "c1L1 \u2228 c1R1 \u2228 \u00acd2_0 \u2228 \u00ackcL0 \u2228 \u00ackcR0",
+      "fn_count": 0,
+      "frontier": "blake3",
+      "group": "BLAKE3 R1_D4 Differential Edge (1\u21921)",
+      "lean_params": [
+        {
+          "name": "c1L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "c1R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "d2L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "d2R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "i",
+          "type": "Nat"
+        }
+      ],
+      "lean_var_map": {
+        "c1L0": "c1L.getLsbD i",
+        "c1L1": "c1L.getLsbD (i + 1)",
+        "c1R0": "c1R.getLsbD i",
+        "c1R1": "c1R.getLsbD (i + 1)",
+        "d2_0": "d2L.getLsbD i",
+        "kcL0": "BitVec.carry i c1L d2L false",
+        "kcR0": "BitVec.carry i c1R d2R false"
+      },
+      "model_id": "blake3_r1d4_edge11_carry",
+      "mus_drop_witnesses": {
+        "c1L1": {
+          "c1L0": true,
+          "c1L1": true,
+          "c1R0": false,
+          "c1R1": false,
+          "d2_0": true,
+          "kcL0": true,
+          "kcR0": true
+        },
+        "c1R1": {
+          "c1L0": true,
+          "c1L1": false,
+          "c1R0": false,
+          "c1R1": true,
+          "d2_0": true,
+          "kcL0": true,
+          "kcR0": true
+        },
+        "~d2_0": {
+          "c1L0": true,
+          "c1L1": false,
+          "c1R0": false,
+          "c1R1": false,
+          "d2_0": false,
+          "kcL0": true,
+          "kcR0": true
+        },
+        "~kcL0": {
+          "c1L0": false,
+          "c1L1": false,
+          "c1R0": false,
+          "c1R1": false,
+          "d2_0": true,
+          "kcL0": false,
+          "kcR0": true
+        },
+        "~kcR0": {
+          "c1L0": false,
+          "c1L1": false,
+          "c1R0": false,
+          "c1R1": false,
+          "d2_0": true,
+          "kcL0": true,
+          "kcR0": false
+        }
+      },
+      "mus_drop_witnesses_count": 5,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.03125,
+      "orbit_size": 6,
+      "practical_use": "Inject at all 6 adjacent active bit pairs (19\u219220..24\u219225) of BLAKE3 R1_D4 CNF to kill inconsistent c1 differential carry runs immediately. Clause: (c1L1 \u2228 c1R1 \u2228 \u00acd2_0 \u2228 \u00ackcL0 \u2228 \u00ackcR0) \u2014 C99 0-FN guard: `if (!(c1L1 || c1R1 || !d2_0 || !kcL0 || !kcR0)) continue;` (kills 3.12% per site, orbit=6, BCP unit-props=5/5).",
+      "pruning_score": 0.298295,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_blake3_r1d4_edge11_carry_01",
+      "title": "BLAKE3 R1_D4 Active-Run Carry Lock (\u0394c2: 1\u21921, bits 19\u219225)",
+      "witness_label": "BLAKE3 \u0394d2=0, \u0394c2 edge (1\u21921) sites across 48 verified H204b witnesses",
+      "witness_total": 288
+    },
+    {
+      "bcp_triggers": 5,
+      "c99_filter": "if (!(!c1L0 || c1L1 || c1R1 || !d2_0 || !kcL0)) continue;",
+      "clause_len": 5,
+      "clause_literals": [
+        {
+          "pol": false,
+          "var": "c1L0"
+        },
+        {
+          "pol": true,
+          "var": "c1L1"
+        },
+        {
+          "pol": true,
+          "var": "c1R1"
+        },
+        {
+          "pol": false,
+          "var": "d2_0"
+        },
+        {
+          "pol": false,
+          "var": "kcL0"
+        }
+      ],
+      "cnf_clause": "\u00acc1L0 \u2228 c1L1 \u2228 c1R1 \u2228 \u00acd2_0 \u2228 \u00ackcL0",
+      "fn_count": 0,
+      "frontier": "blake3",
+      "group": "BLAKE3 R1_D4 Differential Edge (1\u21921)",
+      "lean_params": [
+        {
+          "name": "c1L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "c1R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "d2L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "d2R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "i",
+          "type": "Nat"
+        }
+      ],
+      "lean_var_map": {
+        "c1L0": "c1L.getLsbD i",
+        "c1L1": "c1L.getLsbD (i + 1)",
+        "c1R0": "c1R.getLsbD i",
+        "c1R1": "c1R.getLsbD (i + 1)",
+        "d2_0": "d2L.getLsbD i",
+        "kcL0": "BitVec.carry i c1L d2L false",
+        "kcR0": "BitVec.carry i c1R d2R false"
+      },
+      "model_id": "blake3_r1d4_edge11_carry",
+      "mus_drop_witnesses": {
+        "c1L1": {
+          "c1L0": true,
+          "c1L1": true,
+          "c1R0": true,
+          "c1R1": false,
+          "d2_0": true,
+          "kcL0": true,
+          "kcR0": false
+        },
+        "c1R1": {
+          "c1L0": true,
+          "c1L1": false,
+          "c1R0": true,
+          "c1R1": true,
+          "d2_0": true,
+          "kcL0": true,
+          "kcR0": false
+        },
+        "~c1L0": {
+          "c1L0": false,
+          "c1L1": false,
+          "c1R0": false,
+          "c1R1": false,
+          "d2_0": true,
+          "kcL0": true,
+          "kcR0": false
+        },
+        "~d2_0": {
+          "c1L0": true,
+          "c1L1": false,
+          "c1R0": false,
+          "c1R1": false,
+          "d2_0": false,
+          "kcL0": true,
+          "kcR0": true
+        },
+        "~kcL0": {
+          "c1L0": true,
+          "c1L1": false,
+          "c1R0": false,
+          "c1R1": false,
+          "d2_0": true,
+          "kcL0": false,
+          "kcR0": false
+        }
+      },
+      "mus_drop_witnesses_count": 5,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.03125,
+      "orbit_size": 6,
+      "practical_use": "Inject at all 6 adjacent active bit pairs (19\u219220..24\u219225) of BLAKE3 R1_D4 CNF to kill inconsistent c1 differential carry runs immediately. Clause: (\u00acc1L0 \u2228 c1L1 \u2228 c1R1 \u2228 \u00acd2_0 \u2228 \u00ackcL0) \u2014 C99 0-FN guard: `if (!(!c1L0 || c1L1 || c1R1 || !d2_0 || !kcL0)) continue;` (kills 3.12% per site, orbit=6, BCP unit-props=5/5).",
+      "pruning_score": 0.298295,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_blake3_r1d4_edge11_carry_02",
+      "title": "BLAKE3 R1_D4 Active-Run Carry Lock (\u0394c2: 1\u21921, bits 19\u219225)",
+      "witness_label": "BLAKE3 \u0394d2=0, \u0394c2 edge (1\u21921) sites across 48 verified H204b witnesses",
+      "witness_total": 288
+    },
+    {
+      "bcp_triggers": 5,
+      "c99_filter": "if (!(c1L1 || c1R1 || !d2_0 || kcL0 || kcR0)) continue;",
+      "clause_len": 5,
+      "clause_literals": [
+        {
+          "pol": true,
+          "var": "c1L1"
+        },
+        {
+          "pol": true,
+          "var": "c1R1"
+        },
+        {
+          "pol": false,
+          "var": "d2_0"
+        },
+        {
+          "pol": true,
+          "var": "kcL0"
+        },
+        {
+          "pol": true,
+          "var": "kcR0"
+        }
+      ],
+      "cnf_clause": "c1L1 \u2228 c1R1 \u2228 \u00acd2_0 \u2228 kcL0 \u2228 kcR0",
+      "fn_count": 0,
+      "frontier": "blake3",
+      "group": "BLAKE3 R1_D4 Differential Edge (1\u21920)",
+      "lean_params": [
+        {
+          "name": "c1L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "c1R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "d2L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "d2R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "i",
+          "type": "Nat"
+        }
+      ],
+      "lean_var_map": {
+        "c1L0": "c1L.getLsbD i",
+        "c1L1": "c1L.getLsbD (i + 1)",
+        "c1R0": "c1R.getLsbD i",
+        "c1R1": "c1R.getLsbD (i + 1)",
+        "d2_0": "d2L.getLsbD i",
+        "kcL0": "BitVec.carry i c1L d2L false",
+        "kcR0": "BitVec.carry i c1R d2R false"
+      },
+      "model_id": "blake3_r1d4_edge10_carry",
+      "mus_drop_witnesses": {
+        "c1L1": {
+          "c1L0": true,
+          "c1L1": true,
+          "c1R0": false,
+          "c1R1": false,
+          "d2_0": true,
+          "kcL0": false,
+          "kcR0": false
+        },
+        "c1R1": {
+          "c1L0": true,
+          "c1L1": false,
+          "c1R0": false,
+          "c1R1": true,
+          "d2_0": true,
+          "kcL0": false,
+          "kcR0": false
+        },
+        "kcL0": {
+          "c1L0": true,
+          "c1L1": false,
+          "c1R0": true,
+          "c1R1": false,
+          "d2_0": true,
+          "kcL0": true,
+          "kcR0": false
+        },
+        "kcR0": {
+          "c1L0": true,
+          "c1L1": false,
+          "c1R0": true,
+          "c1R1": false,
+          "d2_0": true,
+          "kcL0": false,
+          "kcR0": true
+        },
+        "~d2_0": {
+          "c1L0": true,
+          "c1L1": false,
+          "c1R0": false,
+          "c1R1": false,
+          "d2_0": false,
+          "kcL0": false,
+          "kcR0": false
+        }
+      },
+      "mus_drop_witnesses_count": 5,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.03125,
+      "orbit_size": 1,
+      "practical_use": "Inject at exit boundary 25\u219226 of BLAKE3 R1_D4 CNF to lock differential c1 carry leaving the active 0x83f80000 run. Clause: (c1L1 \u2228 c1R1 \u2228 \u00acd2_0 \u2228 kcL0 \u2228 kcR0) \u2014 C99 0-FN guard: `if (!(c1L1 || c1R1 || !d2_0 || kcL0 || kcR0)) continue;` (kills 3.12% per site, orbit=1, BCP unit-props=5/5).",
+      "pruning_score": 0.049716,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_blake3_r1d4_edge10_carry_01",
+      "title": "BLAKE3 R1_D4 Exit-Edge Carry Lock (\u0394c2: 1\u21920, bit 25\u219226)",
+      "witness_label": "BLAKE3 \u0394d2=0, \u0394c2 edge (1\u21920) sites across 48 verified H204b witnesses",
+      "witness_total": 48
+    }
+  ],
+  "counts": {
+    "blake3_theorems": 12,
+    "sha256_theorems": 23,
+    "sha3_theorems": 12,
+    "total_theorems": 47
+  },
+  "factory": "unsat_to_lean4_factory.py",
+  "lean_verifier": "leap (pure-kernel, 0 imports, 0 sorry, 0 native_decide, 0 bv_decide)",
+  "sat_solver": "cadical195 (PySAT)",
+  "schema_version": "1.0",
+  "sha256_clauses": [
+    {
+      "bcp_triggers": 4,
+      "c99_filter": "if (!(aL0 || bL0 || bR0 || cR0)) continue;",
+      "clause_len": 4,
+      "clause_literals": [
+        {
+          "pol": true,
+          "var": "aL0"
+        },
+        {
+          "pol": true,
+          "var": "bL0"
+        },
+        {
+          "pol": true,
+          "var": "bR0"
+        },
+        {
+          "pol": true,
+          "var": "cR0"
+        }
+      ],
+      "cnf_clause": "aL0 \u2228 bL0 \u2228 bR0 \u2228 cR0",
+      "fn_count": 0,
+      "frontier": "sha256",
+      "group": "SHA-256 R14 (dW14=0) K31-NAF5",
+      "lean_params": [
+        {
+          "name": "a13L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a12L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a11L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a13R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a12R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a11R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a10L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a10R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e13L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e12L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e11L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e10L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e13R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e12R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e11R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e10R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "k14",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "w14",
+          "type": "BitVec 32"
+        }
+      ],
+      "lean_var_map": {
+        "aL0": "a13L.getLsbD 0",
+        "bL0": "a12L.getLsbD 0",
+        "bR0": "a12R.getLsbD 0",
+        "cL0": "a11L.getLsbD 0",
+        "cR0": "a11R.getLsbD 0"
+      },
+      "model_id": "sha256_r14_t1elim_b0",
+      "mus_drop_witnesses": {
+        "aL0": {
+          "aL0": true,
+          "bL0": false,
+          "bR0": false,
+          "cL0": true,
+          "cR0": false
+        },
+        "bL0": {
+          "aL0": false,
+          "bL0": true,
+          "bR0": false,
+          "cL0": true,
+          "cR0": false
+        },
+        "bR0": {
+          "aL0": false,
+          "bL0": false,
+          "bR0": true,
+          "cL0": true,
+          "cR0": false
+        },
+        "cR0": {
+          "aL0": false,
+          "bL0": false,
+          "bR0": false,
+          "cL0": true,
+          "cR0": true
+        }
+      },
+      "mus_drop_witnesses_count": 4,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.0625,
+      "orbit_size": 1,
+      "practical_use": "Inject directly into CH18V20 / SHAMAN R14 CNF (exact 0-FN replacement for branching on A11[0]/A12[0]/A13[0] in Stage-4/R14 closer). Clause: (aL0 \u2228 bL0 \u2228 bR0 \u2228 cR0) \u2014 C99 0-FN guard: `if (!(aL0 || bL0 || bR0 || cR0)) continue;` (kills 6.25% per site, orbit=1, BCP unit-props=4/4).",
+      "pruning_score": 0.095238,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_sha256_r14_t1elim_b0_01",
+      "title": "R14 (dW14=0) T1-Eliminated Bit-0 Maj/S0 Lock",
+      "witness_label": "R14 bit-0 across 585 verified 39R cores",
+      "witness_total": 585
+    },
+    {
+      "bcp_triggers": 4,
+      "c99_filter": "if (!(aL0 || !bL0 || !bR0 || !cL0)) continue;",
+      "clause_len": 4,
+      "clause_literals": [
+        {
+          "pol": true,
+          "var": "aL0"
+        },
+        {
+          "pol": false,
+          "var": "bL0"
+        },
+        {
+          "pol": false,
+          "var": "bR0"
+        },
+        {
+          "pol": false,
+          "var": "cL0"
+        }
+      ],
+      "cnf_clause": "aL0 \u2228 \u00acbL0 \u2228 \u00acbR0 \u2228 \u00accL0",
+      "fn_count": 0,
+      "frontier": "sha256",
+      "group": "SHA-256 R14 (dW14=0) K31-NAF5",
+      "lean_params": [
+        {
+          "name": "a13L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a12L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a11L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a13R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a12R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a11R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a10L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a10R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e13L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e12L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e11L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e10L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e13R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e12R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e11R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e10R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "k14",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "w14",
+          "type": "BitVec 32"
+        }
+      ],
+      "lean_var_map": {
+        "aL0": "a13L.getLsbD 0",
+        "bL0": "a12L.getLsbD 0",
+        "bR0": "a12R.getLsbD 0",
+        "cL0": "a11L.getLsbD 0",
+        "cR0": "a11R.getLsbD 0"
+      },
+      "model_id": "sha256_r14_t1elim_b0",
+      "mus_drop_witnesses": {
+        "aL0": {
+          "aL0": true,
+          "bL0": true,
+          "bR0": true,
+          "cL0": true,
+          "cR0": false
+        },
+        "~bL0": {
+          "aL0": false,
+          "bL0": false,
+          "bR0": true,
+          "cL0": true,
+          "cR0": false
+        },
+        "~bR0": {
+          "aL0": false,
+          "bL0": true,
+          "bR0": false,
+          "cL0": true,
+          "cR0": false
+        },
+        "~cL0": {
+          "aL0": false,
+          "bL0": true,
+          "bR0": true,
+          "cL0": false,
+          "cR0": false
+        }
+      },
+      "mus_drop_witnesses_count": 4,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.0625,
+      "orbit_size": 1,
+      "practical_use": "Inject directly into CH18V20 / SHAMAN R14 CNF (exact 0-FN replacement for branching on A11[0]/A12[0]/A13[0] in Stage-4/R14 closer). Clause: (aL0 \u2228 \u00acbL0 \u2228 \u00acbR0 \u2228 \u00accL0) \u2014 C99 0-FN guard: `if (!(aL0 || !bL0 || !bR0 || !cL0)) continue;` (kills 6.25% per site, orbit=1, BCP unit-props=4/4).",
+      "pruning_score": 0.095238,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_sha256_r14_t1elim_b0_02",
+      "title": "R14 (dW14=0) T1-Eliminated Bit-0 Maj/S0 Lock",
+      "witness_label": "R14 bit-0 across 585 verified 39R cores",
+      "witness_total": 585
+    },
+    {
+      "bcp_triggers": 4,
+      "c99_filter": "if (!(bL0 || bR0 || cL0 || cR0)) continue;",
+      "clause_len": 4,
+      "clause_literals": [
+        {
+          "pol": true,
+          "var": "bL0"
+        },
+        {
+          "pol": true,
+          "var": "bR0"
+        },
+        {
+          "pol": true,
+          "var": "cL0"
+        },
+        {
+          "pol": true,
+          "var": "cR0"
+        }
+      ],
+      "cnf_clause": "bL0 \u2228 bR0 \u2228 cL0 \u2228 cR0",
+      "fn_count": 0,
+      "frontier": "sha256",
+      "group": "SHA-256 R14 (dW14=0) K31-NAF5",
+      "lean_params": [
+        {
+          "name": "a13L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a12L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a11L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a13R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a12R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a11R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a10L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a10R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e13L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e12L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e11L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e10L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e13R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e12R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e11R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e10R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "k14",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "w14",
+          "type": "BitVec 32"
+        }
+      ],
+      "lean_var_map": {
+        "aL0": "a13L.getLsbD 0",
+        "bL0": "a12L.getLsbD 0",
+        "bR0": "a12R.getLsbD 0",
+        "cL0": "a11L.getLsbD 0",
+        "cR0": "a11R.getLsbD 0"
+      },
+      "model_id": "sha256_r14_t1elim_b0",
+      "mus_drop_witnesses": {
+        "bL0": {
+          "aL0": true,
+          "bL0": true,
+          "bR0": false,
+          "cL0": false,
+          "cR0": false
+        },
+        "bR0": {
+          "aL0": false,
+          "bL0": false,
+          "bR0": true,
+          "cL0": false,
+          "cR0": false
+        },
+        "cL0": {
+          "aL0": true,
+          "bL0": false,
+          "bR0": false,
+          "cL0": true,
+          "cR0": false
+        },
+        "cR0": {
+          "aL0": false,
+          "bL0": false,
+          "bR0": false,
+          "cL0": false,
+          "cR0": true
+        }
+      },
+      "mus_drop_witnesses_count": 4,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.0625,
+      "orbit_size": 1,
+      "practical_use": "Inject directly into CH18V20 / SHAMAN R14 CNF (exact 0-FN replacement for branching on A11[0]/A12[0]/A13[0] in Stage-4/R14 closer). Clause: (bL0 \u2228 bR0 \u2228 cL0 \u2228 cR0) \u2014 C99 0-FN guard: `if (!(bL0 || bR0 || cL0 || cR0)) continue;` (kills 6.25% per site, orbit=1, BCP unit-props=4/4).",
+      "pruning_score": 0.095238,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_sha256_r14_t1elim_b0_03",
+      "title": "R14 (dW14=0) T1-Eliminated Bit-0 Maj/S0 Lock",
+      "witness_label": "R14 bit-0 across 585 verified 39R cores",
+      "witness_total": 585
+    },
+    {
+      "bcp_triggers": 4,
+      "c99_filter": "if (!(!aL0 || bL0 || bR0 || cL0)) continue;",
+      "clause_len": 4,
+      "clause_literals": [
+        {
+          "pol": false,
+          "var": "aL0"
+        },
+        {
+          "pol": true,
+          "var": "bL0"
+        },
+        {
+          "pol": true,
+          "var": "bR0"
+        },
+        {
+          "pol": true,
+          "var": "cL0"
+        }
+      ],
+      "cnf_clause": "\u00acaL0 \u2228 bL0 \u2228 bR0 \u2228 cL0",
+      "fn_count": 0,
+      "frontier": "sha256",
+      "group": "SHA-256 R14 (dW14=0) K31-NAF5",
+      "lean_params": [
+        {
+          "name": "a13L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a12L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a11L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a13R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a12R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a11R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a10L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a10R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e13L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e12L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e11L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e10L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e13R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e12R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e11R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e10R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "k14",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "w14",
+          "type": "BitVec 32"
+        }
+      ],
+      "lean_var_map": {
+        "aL0": "a13L.getLsbD 0",
+        "bL0": "a12L.getLsbD 0",
+        "bR0": "a12R.getLsbD 0",
+        "cL0": "a11L.getLsbD 0",
+        "cR0": "a11R.getLsbD 0"
+      },
+      "model_id": "sha256_r14_t1elim_b0",
+      "mus_drop_witnesses": {
+        "bL0": {
+          "aL0": true,
+          "bL0": true,
+          "bR0": false,
+          "cL0": false,
+          "cR0": true
+        },
+        "bR0": {
+          "aL0": true,
+          "bL0": false,
+          "bR0": true,
+          "cL0": false,
+          "cR0": true
+        },
+        "cL0": {
+          "aL0": true,
+          "bL0": false,
+          "bR0": false,
+          "cL0": true,
+          "cR0": true
+        },
+        "~aL0": {
+          "aL0": false,
+          "bL0": false,
+          "bR0": false,
+          "cL0": false,
+          "cR0": true
+        }
+      },
+      "mus_drop_witnesses_count": 4,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.0625,
+      "orbit_size": 1,
+      "practical_use": "Inject directly into CH18V20 / SHAMAN R14 CNF (exact 0-FN replacement for branching on A11[0]/A12[0]/A13[0] in Stage-4/R14 closer). Clause: (\u00acaL0 \u2228 bL0 \u2228 bR0 \u2228 cL0) \u2014 C99 0-FN guard: `if (!(!aL0 || bL0 || bR0 || cL0)) continue;` (kills 6.25% per site, orbit=1, BCP unit-props=4/4).",
+      "pruning_score": 0.095238,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_sha256_r14_t1elim_b0_04",
+      "title": "R14 (dW14=0) T1-Eliminated Bit-0 Maj/S0 Lock",
+      "witness_label": "R14 bit-0 across 585 verified 39R cores",
+      "witness_total": 585
+    },
+    {
+      "bcp_triggers": 5,
+      "c99_filter": "if (!(a11L0 || a11R0 || a12L0 || a12R0 || !a14L0)) continue;",
+      "clause_len": 5,
+      "clause_literals": [
+        {
+          "pol": true,
+          "var": "a11L0"
+        },
+        {
+          "pol": true,
+          "var": "a11R0"
+        },
+        {
+          "pol": true,
+          "var": "a12L0"
+        },
+        {
+          "pol": true,
+          "var": "a12R0"
+        },
+        {
+          "pol": false,
+          "var": "a14L0"
+        }
+      ],
+      "cnf_clause": "a11L0 \u2228 a11R0 \u2228 a12L0 \u2228 a12R0 \u2228 \u00aca14L0",
+      "fn_count": 0,
+      "frontier": "sha256",
+      "group": "SHA-256 R15 (dW15=0) K31-NAF5",
+      "lean_params": [
+        {
+          "name": "a14L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a13L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a12L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a11L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a14R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a13R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a12R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a11R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e14L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e13L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e12L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e11L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e14R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e13R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e12R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e11R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "k15",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "w15",
+          "type": "BitVec 32"
+        }
+      ],
+      "lean_var_map": {
+        "a11L0": "a11L.getLsbD 0",
+        "a11R0": "a11R.getLsbD 0",
+        "a12L0": "a12L.getLsbD 0",
+        "a12R0": "a12R.getLsbD 0",
+        "a13L0": "a13L.getLsbD 0",
+        "a14L0": "a14L.getLsbD 0"
+      },
+      "model_id": "sha256_r15_t1elim_b0",
+      "mus_drop_witnesses": {
+        "a11L0": {
+          "a11L0": true,
+          "a11R0": false,
+          "a12L0": false,
+          "a12R0": false,
+          "a13L0": false,
+          "a14L0": true
+        },
+        "a11R0": {
+          "a11L0": false,
+          "a11R0": true,
+          "a12L0": false,
+          "a12R0": false,
+          "a13L0": false,
+          "a14L0": true
+        },
+        "a12L0": {
+          "a11L0": false,
+          "a11R0": false,
+          "a12L0": true,
+          "a12R0": false,
+          "a13L0": false,
+          "a14L0": true
+        },
+        "a12R0": {
+          "a11L0": false,
+          "a11R0": false,
+          "a12L0": false,
+          "a12R0": true,
+          "a13L0": true,
+          "a14L0": true
+        },
+        "~a14L0": {
+          "a11L0": false,
+          "a11R0": false,
+          "a12L0": false,
+          "a12R0": false,
+          "a13L0": false,
+          "a14L0": false
+        }
+      },
+      "mus_drop_witnesses_count": 5,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.03125,
+      "orbit_size": 1,
+      "practical_use": "Inject directly into CH18V20 / SHAMAN R15 CNF (and C99 Stage-4/R15 pre-filter): directly couples A14[0], A13[0], A12[0], and xA11[0] with zero false negatives. Clause: (a11L0 \u2228 a11R0 \u2228 a12L0 \u2228 a12R0 \u2228 \u00aca14L0) \u2014 C99 0-FN guard: `if (!(a11L0 || a11R0 || a12L0 || a12R0 || !a14L0)) continue;` (kills 3.12% per site, orbit=1, BCP unit-props=5/5).",
+      "pruning_score": 0.049716,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_sha256_r15_t1elim_b0_01",
+      "title": "R15 (dW15=0) T1-Eliminated Bit-0 Maj/S0 Lock",
+      "witness_label": "R15 bit-0 across 585 verified 39R cores",
+      "witness_total": 585
+    },
+    {
+      "bcp_triggers": 5,
+      "c99_filter": "if (!(a11L0 || a11R0 || a12L0 || a13L0 || !a14L0)) continue;",
+      "clause_len": 5,
+      "clause_literals": [
+        {
+          "pol": true,
+          "var": "a11L0"
+        },
+        {
+          "pol": true,
+          "var": "a11R0"
+        },
+        {
+          "pol": true,
+          "var": "a12L0"
+        },
+        {
+          "pol": true,
+          "var": "a13L0"
+        },
+        {
+          "pol": false,
+          "var": "a14L0"
+        }
+      ],
+      "cnf_clause": "a11L0 \u2228 a11R0 \u2228 a12L0 \u2228 a13L0 \u2228 \u00aca14L0",
+      "fn_count": 0,
+      "frontier": "sha256",
+      "group": "SHA-256 R15 (dW15=0) K31-NAF5",
+      "lean_params": [
+        {
+          "name": "a14L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a13L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a12L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a11L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a14R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a13R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a12R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a11R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e14L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e13L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e12L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e11L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e14R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e13R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e12R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e11R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "k15",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "w15",
+          "type": "BitVec 32"
+        }
+      ],
+      "lean_var_map": {
+        "a11L0": "a11L.getLsbD 0",
+        "a11R0": "a11R.getLsbD 0",
+        "a12L0": "a12L.getLsbD 0",
+        "a12R0": "a12R.getLsbD 0",
+        "a13L0": "a13L.getLsbD 0",
+        "a14L0": "a14L.getLsbD 0"
+      },
+      "model_id": "sha256_r15_t1elim_b0",
+      "mus_drop_witnesses": {
+        "a11L0": {
+          "a11L0": true,
+          "a11R0": false,
+          "a12L0": false,
+          "a12R0": true,
+          "a13L0": false,
+          "a14L0": true
+        },
+        "a11R0": {
+          "a11L0": false,
+          "a11R0": true,
+          "a12L0": false,
+          "a12R0": true,
+          "a13L0": false,
+          "a14L0": true
+        },
+        "a12L0": {
+          "a11L0": false,
+          "a11R0": false,
+          "a12L0": true,
+          "a12R0": true,
+          "a13L0": false,
+          "a14L0": true
+        },
+        "a13L0": {
+          "a11L0": false,
+          "a11R0": false,
+          "a12L0": false,
+          "a12R0": true,
+          "a13L0": true,
+          "a14L0": true
+        },
+        "~a14L0": {
+          "a11L0": false,
+          "a11R0": false,
+          "a12L0": false,
+          "a12R0": false,
+          "a13L0": false,
+          "a14L0": false
+        }
+      },
+      "mus_drop_witnesses_count": 5,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.03125,
+      "orbit_size": 1,
+      "practical_use": "Inject directly into CH18V20 / SHAMAN R15 CNF (and C99 Stage-4/R15 pre-filter): directly couples A14[0], A13[0], A12[0], and xA11[0] with zero false negatives. Clause: (a11L0 \u2228 a11R0 \u2228 a12L0 \u2228 a13L0 \u2228 \u00aca14L0) \u2014 C99 0-FN guard: `if (!(a11L0 || a11R0 || a12L0 || a13L0 || !a14L0)) continue;` (kills 3.12% per site, orbit=1, BCP unit-props=5/5).",
+      "pruning_score": 0.049716,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_sha256_r15_t1elim_b0_02",
+      "title": "R15 (dW15=0) T1-Eliminated Bit-0 Maj/S0 Lock",
+      "witness_label": "R15 bit-0 across 585 verified 39R cores",
+      "witness_total": 585
+    },
+    {
+      "bcp_triggers": 5,
+      "c99_filter": "if (!(a11L0 || a11R0 || a12R0 || !a13L0 || !a14L0)) continue;",
+      "clause_len": 5,
+      "clause_literals": [
+        {
+          "pol": true,
+          "var": "a11L0"
+        },
+        {
+          "pol": true,
+          "var": "a11R0"
+        },
+        {
+          "pol": true,
+          "var": "a12R0"
+        },
+        {
+          "pol": false,
+          "var": "a13L0"
+        },
+        {
+          "pol": false,
+          "var": "a14L0"
+        }
+      ],
+      "cnf_clause": "a11L0 \u2228 a11R0 \u2228 a12R0 \u2228 \u00aca13L0 \u2228 \u00aca14L0",
+      "fn_count": 0,
+      "frontier": "sha256",
+      "group": "SHA-256 R15 (dW15=0) K31-NAF5",
+      "lean_params": [
+        {
+          "name": "a14L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a13L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a12L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a11L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a14R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a13R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a12R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a11R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e14L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e13L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e12L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e11L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e14R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e13R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e12R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e11R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "k15",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "w15",
+          "type": "BitVec 32"
+        }
+      ],
+      "lean_var_map": {
+        "a11L0": "a11L.getLsbD 0",
+        "a11R0": "a11R.getLsbD 0",
+        "a12L0": "a12L.getLsbD 0",
+        "a12R0": "a12R.getLsbD 0",
+        "a13L0": "a13L.getLsbD 0",
+        "a14L0": "a14L.getLsbD 0"
+      },
+      "model_id": "sha256_r15_t1elim_b0",
+      "mus_drop_witnesses": {
+        "a11L0": {
+          "a11L0": true,
+          "a11R0": false,
+          "a12L0": true,
+          "a12R0": false,
+          "a13L0": true,
+          "a14L0": true
+        },
+        "a11R0": {
+          "a11L0": false,
+          "a11R0": true,
+          "a12L0": true,
+          "a12R0": false,
+          "a13L0": true,
+          "a14L0": true
+        },
+        "a12R0": {
+          "a11L0": false,
+          "a11R0": false,
+          "a12L0": true,
+          "a12R0": true,
+          "a13L0": true,
+          "a14L0": true
+        },
+        "~a13L0": {
+          "a11L0": false,
+          "a11R0": false,
+          "a12L0": true,
+          "a12R0": false,
+          "a13L0": false,
+          "a14L0": true
+        },
+        "~a14L0": {
+          "a11L0": false,
+          "a11R0": false,
+          "a12L0": false,
+          "a12R0": false,
+          "a13L0": true,
+          "a14L0": false
+        }
+      },
+      "mus_drop_witnesses_count": 5,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.03125,
+      "orbit_size": 1,
+      "practical_use": "Inject directly into CH18V20 / SHAMAN R15 CNF (and C99 Stage-4/R15 pre-filter): directly couples A14[0], A13[0], A12[0], and xA11[0] with zero false negatives. Clause: (a11L0 \u2228 a11R0 \u2228 a12R0 \u2228 \u00aca13L0 \u2228 \u00aca14L0) \u2014 C99 0-FN guard: `if (!(a11L0 || a11R0 || a12R0 || !a13L0 || !a14L0)) continue;` (kills 3.12% per site, orbit=1, BCP unit-props=5/5).",
+      "pruning_score": 0.049716,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_sha256_r15_t1elim_b0_03",
+      "title": "R15 (dW15=0) T1-Eliminated Bit-0 Maj/S0 Lock",
+      "witness_label": "R15 bit-0 across 585 verified 39R cores",
+      "witness_total": 585
+    },
+    {
+      "bcp_triggers": 3,
+      "c99_filter": "if (!(a11L0 || a11R0 || a14L0)) continue;",
+      "clause_len": 3,
+      "clause_literals": [
+        {
+          "pol": true,
+          "var": "a11L0"
+        },
+        {
+          "pol": true,
+          "var": "a11R0"
+        },
+        {
+          "pol": true,
+          "var": "a14L0"
+        }
+      ],
+      "cnf_clause": "a11L0 \u2228 a11R0 \u2228 a14L0",
+      "fn_count": 0,
+      "frontier": "sha256",
+      "group": "SHA-256 R14+R15 Coupled (dW14=dW15=0)",
+      "lean_params": [
+        {
+          "name": "a14L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a13L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a12L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a11L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a10L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a14R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a13R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a12R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a11R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a10R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e14L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e13L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e12L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e11L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e10L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e14R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e13R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e12R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e11R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e10R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "k14",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "w14",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "k15",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "w15",
+          "type": "BitVec 32"
+        }
+      ],
+      "lean_var_map": {
+        "a11L0": "a11L.getLsbD 0",
+        "a11R0": "a11R.getLsbD 0",
+        "a12L0": "a12L.getLsbD 0",
+        "a12R0": "a12R.getLsbD 0",
+        "a13L0": "a13L.getLsbD 0",
+        "a14L0": "a14L.getLsbD 0"
+      },
+      "model_id": "sha256_r14_r15_coupled_b0",
+      "mus_drop_witnesses": {
+        "a11L0": {
+          "a11L0": true,
+          "a11R0": false,
+          "a12L0": true,
+          "a12R0": true,
+          "a13L0": true,
+          "a14L0": false
+        },
+        "a11R0": {
+          "a11L0": false,
+          "a11R0": true,
+          "a12L0": true,
+          "a12R0": false,
+          "a13L0": true,
+          "a14L0": false
+        },
+        "a14L0": {
+          "a11L0": false,
+          "a11R0": false,
+          "a12L0": true,
+          "a12R0": true,
+          "a13L0": true,
+          "a14L0": true
+        }
+      },
+      "mus_drop_witnesses_count": 3,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.125,
+      "orbit_size": 1,
+      "practical_use": "Inject into CH18V20 / SHAMAN joint R14+R15 CNF to unit-propagate A14[0] directly from (A11[0], A12[0], A13[0]) \u2014 also usable as a 1-cycle C99 pre-filter before evaluating R15. Clause: (a11L0 \u2228 a11R0 \u2228 a14L0) \u2014 C99 0-FN guard: `if (!(a11L0 || a11R0 || a14L0)) continue;` (kills 12.50% per site, orbit=1, BCP unit-props=3/3).",
+      "pruning_score": 0.18125,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_sha256_r14_r15_coupled_b0_01",
+      "title": "R14+R15 Cross-Round Bit-0 Maj/S0 Coupling Obstruction",
+      "witness_label": "R14+R15 coupled bit-0 across 585 verified 39R cores",
+      "witness_total": 585
+    },
+    {
+      "bcp_triggers": 3,
+      "c99_filter": "if (!(!a11L0 || !a11R0 || !a14L0)) continue;",
+      "clause_len": 3,
+      "clause_literals": [
+        {
+          "pol": false,
+          "var": "a11L0"
+        },
+        {
+          "pol": false,
+          "var": "a11R0"
+        },
+        {
+          "pol": false,
+          "var": "a14L0"
+        }
+      ],
+      "cnf_clause": "\u00aca11L0 \u2228 \u00aca11R0 \u2228 \u00aca14L0",
+      "fn_count": 0,
+      "frontier": "sha256",
+      "group": "SHA-256 R14+R15 Coupled (dW14=dW15=0)",
+      "lean_params": [
+        {
+          "name": "a14L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a13L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a12L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a11L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a10L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a14R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a13R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a12R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a11R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a10R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e14L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e13L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e12L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e11L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e10L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e14R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e13R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e12R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e11R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e10R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "k14",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "w14",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "k15",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "w15",
+          "type": "BitVec 32"
+        }
+      ],
+      "lean_var_map": {
+        "a11L0": "a11L.getLsbD 0",
+        "a11R0": "a11R.getLsbD 0",
+        "a12L0": "a12L.getLsbD 0",
+        "a12R0": "a12R.getLsbD 0",
+        "a13L0": "a13L.getLsbD 0",
+        "a14L0": "a14L.getLsbD 0"
+      },
+      "model_id": "sha256_r14_r15_coupled_b0",
+      "mus_drop_witnesses": {
+        "~a11L0": {
+          "a11L0": false,
+          "a11R0": true,
+          "a12L0": false,
+          "a12R0": false,
+          "a13L0": false,
+          "a14L0": true
+        },
+        "~a11R0": {
+          "a11L0": true,
+          "a11R0": false,
+          "a12L0": false,
+          "a12R0": true,
+          "a13L0": false,
+          "a14L0": true
+        },
+        "~a14L0": {
+          "a11L0": true,
+          "a11R0": true,
+          "a12L0": false,
+          "a12R0": false,
+          "a13L0": false,
+          "a14L0": false
+        }
+      },
+      "mus_drop_witnesses_count": 3,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.125,
+      "orbit_size": 1,
+      "practical_use": "Inject into CH18V20 / SHAMAN joint R14+R15 CNF to unit-propagate A14[0] directly from (A11[0], A12[0], A13[0]) \u2014 also usable as a 1-cycle C99 pre-filter before evaluating R15. Clause: (\u00aca11L0 \u2228 \u00aca11R0 \u2228 \u00aca14L0) \u2014 C99 0-FN guard: `if (!(!a11L0 || !a11R0 || !a14L0)) continue;` (kills 12.50% per site, orbit=1, BCP unit-props=3/3).",
+      "pruning_score": 0.18125,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_sha256_r14_r15_coupled_b0_02",
+      "title": "R14+R15 Cross-Round Bit-0 Maj/S0 Coupling Obstruction",
+      "witness_label": "R14+R15 coupled bit-0 across 585 verified 39R cores",
+      "witness_total": 585
+    },
+    {
+      "bcp_triggers": 4,
+      "c99_filter": "if (!(a11L0 || a12L0 || a12R0 || a14L0)) continue;",
+      "clause_len": 4,
+      "clause_literals": [
+        {
+          "pol": true,
+          "var": "a11L0"
+        },
+        {
+          "pol": true,
+          "var": "a12L0"
+        },
+        {
+          "pol": true,
+          "var": "a12R0"
+        },
+        {
+          "pol": true,
+          "var": "a14L0"
+        }
+      ],
+      "cnf_clause": "a11L0 \u2228 a12L0 \u2228 a12R0 \u2228 a14L0",
+      "fn_count": 0,
+      "frontier": "sha256",
+      "group": "SHA-256 R14+R15 Coupled (dW14=dW15=0)",
+      "lean_params": [
+        {
+          "name": "a14L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a13L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a12L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a11L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a10L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a14R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a13R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a12R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a11R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a10R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e14L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e13L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e12L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e11L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e10L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e14R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e13R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e12R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e11R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e10R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "k14",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "w14",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "k15",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "w15",
+          "type": "BitVec 32"
+        }
+      ],
+      "lean_var_map": {
+        "a11L0": "a11L.getLsbD 0",
+        "a11R0": "a11R.getLsbD 0",
+        "a12L0": "a12L.getLsbD 0",
+        "a12R0": "a12R.getLsbD 0",
+        "a13L0": "a13L.getLsbD 0",
+        "a14L0": "a14L.getLsbD 0"
+      },
+      "model_id": "sha256_r14_r15_coupled_b0",
+      "mus_drop_witnesses": {
+        "a11L0": {
+          "a11L0": true,
+          "a11R0": true,
+          "a12L0": false,
+          "a12R0": false,
+          "a13L0": true,
+          "a14L0": false
+        },
+        "a12L0": {
+          "a11L0": false,
+          "a11R0": true,
+          "a12L0": true,
+          "a12R0": false,
+          "a13L0": true,
+          "a14L0": false
+        },
+        "a12R0": {
+          "a11L0": false,
+          "a11R0": true,
+          "a12L0": false,
+          "a12R0": true,
+          "a13L0": false,
+          "a14L0": false
+        },
+        "a14L0": {
+          "a11L0": false,
+          "a11R0": true,
+          "a12L0": false,
+          "a12R0": false,
+          "a13L0": false,
+          "a14L0": true
+        }
+      },
+      "mus_drop_witnesses_count": 4,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.0625,
+      "orbit_size": 1,
+      "practical_use": "Inject into CH18V20 / SHAMAN joint R14+R15 CNF to unit-propagate A14[0] directly from (A11[0], A12[0], A13[0]) \u2014 also usable as a 1-cycle C99 pre-filter before evaluating R15. Clause: (a11L0 \u2228 a12L0 \u2228 a12R0 \u2228 a14L0) \u2014 C99 0-FN guard: `if (!(a11L0 || a12L0 || a12R0 || a14L0)) continue;` (kills 6.25% per site, orbit=1, BCP unit-props=4/4).",
+      "pruning_score": 0.095238,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_sha256_r14_r15_coupled_b0_03",
+      "title": "R14+R15 Cross-Round Bit-0 Maj/S0 Coupling Obstruction",
+      "witness_label": "R14+R15 coupled bit-0 across 585 verified 39R cores",
+      "witness_total": 585
+    },
+    {
+      "bcp_triggers": 4,
+      "c99_filter": "if (!(a11L0 || a12R0 || a13L0 || a14L0)) continue;",
+      "clause_len": 4,
+      "clause_literals": [
+        {
+          "pol": true,
+          "var": "a11L0"
+        },
+        {
+          "pol": true,
+          "var": "a12R0"
+        },
+        {
+          "pol": true,
+          "var": "a13L0"
+        },
+        {
+          "pol": true,
+          "var": "a14L0"
+        }
+      ],
+      "cnf_clause": "a11L0 \u2228 a12R0 \u2228 a13L0 \u2228 a14L0",
+      "fn_count": 0,
+      "frontier": "sha256",
+      "group": "SHA-256 R14+R15 Coupled (dW14=dW15=0)",
+      "lean_params": [
+        {
+          "name": "a14L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a13L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a12L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a11L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a10L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a14R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a13R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a12R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a11R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a10R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e14L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e13L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e12L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e11L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e10L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e14R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e13R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e12R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e11R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e10R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "k14",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "w14",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "k15",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "w15",
+          "type": "BitVec 32"
+        }
+      ],
+      "lean_var_map": {
+        "a11L0": "a11L.getLsbD 0",
+        "a11R0": "a11R.getLsbD 0",
+        "a12L0": "a12L.getLsbD 0",
+        "a12R0": "a12R.getLsbD 0",
+        "a13L0": "a13L.getLsbD 0",
+        "a14L0": "a14L.getLsbD 0"
+      },
+      "model_id": "sha256_r14_r15_coupled_b0",
+      "mus_drop_witnesses": {
+        "a11L0": {
+          "a11L0": true,
+          "a11R0": true,
+          "a12L0": false,
+          "a12R0": false,
+          "a13L0": false,
+          "a14L0": false
+        },
+        "a12R0": {
+          "a11L0": false,
+          "a11R0": true,
+          "a12L0": false,
+          "a12R0": true,
+          "a13L0": false,
+          "a14L0": false
+        },
+        "a13L0": {
+          "a11L0": false,
+          "a11R0": true,
+          "a12L0": true,
+          "a12R0": false,
+          "a13L0": true,
+          "a14L0": false
+        },
+        "a14L0": {
+          "a11L0": false,
+          "a11R0": true,
+          "a12L0": false,
+          "a12R0": false,
+          "a13L0": false,
+          "a14L0": true
+        }
+      },
+      "mus_drop_witnesses_count": 4,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.0625,
+      "orbit_size": 1,
+      "practical_use": "Inject into CH18V20 / SHAMAN joint R14+R15 CNF to unit-propagate A14[0] directly from (A11[0], A12[0], A13[0]) \u2014 also usable as a 1-cycle C99 pre-filter before evaluating R15. Clause: (a11L0 \u2228 a12R0 \u2228 a13L0 \u2228 a14L0) \u2014 C99 0-FN guard: `if (!(a11L0 || a12R0 || a13L0 || a14L0)) continue;` (kills 6.25% per site, orbit=1, BCP unit-props=4/4).",
+      "pruning_score": 0.095238,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_sha256_r14_r15_coupled_b0_04",
+      "title": "R14+R15 Cross-Round Bit-0 Maj/S0 Coupling Obstruction",
+      "witness_label": "R14+R15 coupled bit-0 across 585 verified 39R cores",
+      "witness_total": 585
+    },
+    {
+      "bcp_triggers": 3,
+      "c99_filter": "if (!(e11L0 || e11R0 || e13L0 || !xe10_0)) continue;",
+      "clause_len": 4,
+      "clause_literals": [
+        {
+          "pol": true,
+          "var": "e11L0"
+        },
+        {
+          "pol": true,
+          "var": "e11R0"
+        },
+        {
+          "pol": true,
+          "var": "e13L0"
+        },
+        {
+          "pol": false,
+          "var": "xe10_0"
+        }
+      ],
+      "cnf_clause": "e11L0 \u2228 e11R0 \u2228 e13L0 \u2228 \u00acxe10_0",
+      "fn_count": 0,
+      "frontier": "sha256",
+      "group": "SHA-256 R14 T1 Ch/S1 Coupling (dW14=0)",
+      "lean_params": [
+        {
+          "name": "a10L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a10R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e10L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e10R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e13L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e12L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e11L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e13R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e12R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e11R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "k14",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "w14",
+          "type": "BitVec 32"
+        }
+      ],
+      "lean_var_map": {
+        "e11L0": "e11L.getLsbD 0",
+        "e11R0": "e11R.getLsbD 0",
+        "e12L0": "e12L.getLsbD 0",
+        "e12R0": "e12R.getLsbD 0",
+        "e13L0": "e13L.getLsbD 0",
+        "xe10_0": "(e10L.getLsbD 0 ^^ e10R.getLsbD 0)"
+      },
+      "model_id": "sha256_r14_ch_b0",
+      "mus_drop_witnesses": {
+        "e11L0": {
+          "e11L0": true,
+          "e11R0": false,
+          "e12L0": true,
+          "e12R0": false,
+          "e13L0": false,
+          "xe10_0": true
+        },
+        "e11R0": {
+          "e11L0": false,
+          "e11R0": true,
+          "e12L0": true,
+          "e12R0": false,
+          "e13L0": false,
+          "xe10_0": true
+        },
+        "e13L0": {
+          "e11L0": false,
+          "e11R0": false,
+          "e12L0": true,
+          "e12R0": false,
+          "e13L0": true,
+          "xe10_0": true
+        },
+        "~xe10_0": {
+          "e11L0": false,
+          "e11R0": false,
+          "e12L0": true,
+          "e12R0": false,
+          "e13L0": false,
+          "xe10_0": false
+        }
+      },
+      "mus_drop_witnesses_count": 4,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.0625,
+      "orbit_size": 1,
+      "practical_use": "Inject into CH18V20 / SHAMAN R14 CNF to couple e13L[0] directly to (e12L/R[0], e11L/R[0], xE10[0]) without waiting for the T1 adder tree. Clause: (e11L0 \u2228 e11R0 \u2228 e13L0 \u2228 \u00acxe10_0) \u2014 C99 0-FN guard: `if (!(e11L0 || e11R0 || e13L0 || !xe10_0)) continue;` (kills 6.25% per site, orbit=1, BCP unit-props=3/4).",
+      "pruning_score": 0.08631,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_sha256_r14_ch_b0_01",
+      "title": "R14 (dW14=0) Ch/S1 Bit-0 Differential Coupling Obstruction",
+      "witness_label": "R14 T1/Ch bit-0 across 585 verified 39R cores",
+      "witness_total": 585
+    },
+    {
+      "bcp_triggers": 3,
+      "c99_filter": "if (!(e11L0 || !e11R0 || e13L0 || xe10_0)) continue;",
+      "clause_len": 4,
+      "clause_literals": [
+        {
+          "pol": true,
+          "var": "e11L0"
+        },
+        {
+          "pol": false,
+          "var": "e11R0"
+        },
+        {
+          "pol": true,
+          "var": "e13L0"
+        },
+        {
+          "pol": true,
+          "var": "xe10_0"
+        }
+      ],
+      "cnf_clause": "e11L0 \u2228 \u00ace11R0 \u2228 e13L0 \u2228 xe10_0",
+      "fn_count": 0,
+      "frontier": "sha256",
+      "group": "SHA-256 R14 T1 Ch/S1 Coupling (dW14=0)",
+      "lean_params": [
+        {
+          "name": "a10L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a10R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e10L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e10R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e13L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e12L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e11L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e13R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e12R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e11R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "k14",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "w14",
+          "type": "BitVec 32"
+        }
+      ],
+      "lean_var_map": {
+        "e11L0": "e11L.getLsbD 0",
+        "e11R0": "e11R.getLsbD 0",
+        "e12L0": "e12L.getLsbD 0",
+        "e12R0": "e12R.getLsbD 0",
+        "e13L0": "e13L.getLsbD 0",
+        "xe10_0": "(e10L.getLsbD 0 ^^ e10R.getLsbD 0)"
+      },
+      "model_id": "sha256_r14_ch_b0",
+      "mus_drop_witnesses": {
+        "e11L0": {
+          "e11L0": true,
+          "e11R0": true,
+          "e12L0": true,
+          "e12R0": true,
+          "e13L0": false,
+          "xe10_0": false
+        },
+        "e13L0": {
+          "e11L0": false,
+          "e11R0": true,
+          "e12L0": true,
+          "e12R0": true,
+          "e13L0": true,
+          "xe10_0": false
+        },
+        "xe10_0": {
+          "e11L0": false,
+          "e11R0": true,
+          "e12L0": true,
+          "e12R0": true,
+          "e13L0": false,
+          "xe10_0": true
+        },
+        "~e11R0": {
+          "e11L0": false,
+          "e11R0": false,
+          "e12L0": true,
+          "e12R0": true,
+          "e13L0": false,
+          "xe10_0": false
+        }
+      },
+      "mus_drop_witnesses_count": 4,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.0625,
+      "orbit_size": 1,
+      "practical_use": "Inject into CH18V20 / SHAMAN R14 CNF to couple e13L[0] directly to (e12L/R[0], e11L/R[0], xE10[0]) without waiting for the T1 adder tree. Clause: (e11L0 \u2228 \u00ace11R0 \u2228 e13L0 \u2228 xe10_0) \u2014 C99 0-FN guard: `if (!(e11L0 || !e11R0 || e13L0 || xe10_0)) continue;` (kills 6.25% per site, orbit=1, BCP unit-props=3/4).",
+      "pruning_score": 0.08631,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_sha256_r14_ch_b0_02",
+      "title": "R14 (dW14=0) Ch/S1 Bit-0 Differential Coupling Obstruction",
+      "witness_label": "R14 T1/Ch bit-0 across 585 verified 39R cores",
+      "witness_total": 585
+    },
+    {
+      "bcp_triggers": 3,
+      "c99_filter": "if (!(e12L0 || e12R0 || !e13L0 || !xe10_0)) continue;",
+      "clause_len": 4,
+      "clause_literals": [
+        {
+          "pol": true,
+          "var": "e12L0"
+        },
+        {
+          "pol": true,
+          "var": "e12R0"
+        },
+        {
+          "pol": false,
+          "var": "e13L0"
+        },
+        {
+          "pol": false,
+          "var": "xe10_0"
+        }
+      ],
+      "cnf_clause": "e12L0 \u2228 e12R0 \u2228 \u00ace13L0 \u2228 \u00acxe10_0",
+      "fn_count": 0,
+      "frontier": "sha256",
+      "group": "SHA-256 R14 T1 Ch/S1 Coupling (dW14=0)",
+      "lean_params": [
+        {
+          "name": "a10L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a10R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e10L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e10R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e13L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e12L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e11L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e13R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e12R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "e11R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "k14",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "w14",
+          "type": "BitVec 32"
+        }
+      ],
+      "lean_var_map": {
+        "e11L0": "e11L.getLsbD 0",
+        "e11R0": "e11R.getLsbD 0",
+        "e12L0": "e12L.getLsbD 0",
+        "e12R0": "e12R.getLsbD 0",
+        "e13L0": "e13L.getLsbD 0",
+        "xe10_0": "(e10L.getLsbD 0 ^^ e10R.getLsbD 0)"
+      },
+      "model_id": "sha256_r14_ch_b0",
+      "mus_drop_witnesses": {
+        "e12L0": {
+          "e11L0": true,
+          "e11R0": false,
+          "e12L0": true,
+          "e12R0": false,
+          "e13L0": true,
+          "xe10_0": true
+        },
+        "e12R0": {
+          "e11L0": true,
+          "e11R0": false,
+          "e12L0": false,
+          "e12R0": true,
+          "e13L0": true,
+          "xe10_0": true
+        },
+        "~e13L0": {
+          "e11L0": true,
+          "e11R0": false,
+          "e12L0": false,
+          "e12R0": false,
+          "e13L0": false,
+          "xe10_0": true
+        },
+        "~xe10_0": {
+          "e11L0": true,
+          "e11R0": false,
+          "e12L0": false,
+          "e12R0": false,
+          "e13L0": true,
+          "xe10_0": false
+        }
+      },
+      "mus_drop_witnesses_count": 4,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.0625,
+      "orbit_size": 1,
+      "practical_use": "Inject into CH18V20 / SHAMAN R14 CNF to couple e13L[0] directly to (e12L/R[0], e11L/R[0], xE10[0]) without waiting for the T1 adder tree. Clause: (e12L0 \u2228 e12R0 \u2228 \u00ace13L0 \u2228 \u00acxe10_0) \u2014 C99 0-FN guard: `if (!(e12L0 || e12R0 || !e13L0 || !xe10_0)) continue;` (kills 6.25% per site, orbit=1, BCP unit-props=3/4).",
+      "pruning_score": 0.08631,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_sha256_r14_ch_b0_03",
+      "title": "R14 (dW14=0) Ch/S1 Bit-0 Differential Coupling Obstruction",
+      "witness_label": "R14 T1/Ch bit-0 across 585 verified 39R cores",
+      "witness_total": 585
+    },
+    {
+      "bcp_triggers": 4,
+      "c99_filter": "if (!(kL0 || !sL0 || sL1 || !sR1)) continue;",
+      "clause_len": 4,
+      "clause_literals": [
+        {
+          "pol": true,
+          "var": "kL0"
+        },
+        {
+          "pol": false,
+          "var": "sL0"
+        },
+        {
+          "pol": true,
+          "var": "sL1"
+        },
+        {
+          "pol": false,
+          "var": "sR1"
+        }
+      ],
+      "cnf_clause": "kL0 \u2228 \u00acsL0 \u2228 sL1 \u2228 \u00acsR1",
+      "fn_count": 0,
+      "frontier": "sha256",
+      "group": "SHA-256 R11+R12 (dW11 = -ds0(W12))",
+      "lean_params": [
+        {
+          "name": "w11L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "w11R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "w12L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "w12R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "i",
+          "type": "Nat"
+        }
+      ],
+      "lean_var_map": {
+        "kL0": "BitVec.carry i w11L (s0_32 w12L) false",
+        "kR0": "BitVec.carry i w11R (s0_32 w12R) false",
+        "sL0": "(s0_32 w12L).getLsbD i",
+        "sL1": "(s0_32 w12L).getLsbD (i + 1)",
+        "sR0": "(s0_32 w12R).getLsbD i",
+        "sR1": "(s0_32 w12R).getLsbD (i + 1)",
+        "wL0": "w11L.getLsbD i",
+        "wL1": "w11L.getLsbD (i + 1)",
+        "wR0": "w11R.getLsbD i",
+        "wR1": "w11R.getLsbD (i + 1)"
+      },
+      "model_id": "sha256_r11_r12_w_carry",
+      "mus_drop_witnesses": {
+        "kL0": {
+          "kL0": true,
+          "kR0": false,
+          "sL0": true,
+          "sL1": false,
+          "sR0": false,
+          "sR1": true,
+          "wL0": false,
+          "wL1": false,
+          "wR0": false,
+          "wR1": false
+        },
+        "sL1": {
+          "kL0": false,
+          "kR0": false,
+          "sL0": true,
+          "sL1": true,
+          "sR0": true,
+          "sR1": true,
+          "wL0": false,
+          "wL1": false,
+          "wR0": false,
+          "wR1": false
+        },
+        "~sL0": {
+          "kL0": false,
+          "kR0": true,
+          "sL0": false,
+          "sL1": false,
+          "sR0": true,
+          "sR1": true,
+          "wL0": false,
+          "wL1": true,
+          "wR0": false,
+          "wR1": true
+        },
+        "~sR1": {
+          "kL0": false,
+          "kR0": false,
+          "sL0": true,
+          "sL1": false,
+          "sR0": true,
+          "sR1": false,
+          "wL0": false,
+          "wL1": true,
+          "wR0": false,
+          "wR1": true
+        }
+      },
+      "mus_drop_witnesses_count": 4,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.0625,
+      "orbit_size": 2,
+      "practical_use": "Inject at bits i=0,1 of R11/R12 in K31-NAF5 CNF (and as a C99 early-abort in Stage-5 W12 enumeration): kills inconsistent (W11[i], s0(W12)[i..i+1], carry) triples immediately. Clause: (kL0 \u2228 \u00acsL0 \u2228 sL1 \u2228 \u00acsR1) \u2014 C99 0-FN guard: `if (!(kL0 || !sL0 || sL1 || !sR1)) continue;` (kills 6.25% per site, orbit=2, BCP unit-props=4/4).",
+      "pruning_score": 0.190476,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_sha256_r11_r12_w_carry_01",
+      "title": "R11+R12 Schedule Carry-Transfer Obstruction (dW11 = -ds0(W12))",
+      "witness_label": "R11+R12 (dW11=-ds0(W12)) sites across 585 verified 39R cores",
+      "witness_total": 1170
+    },
+    {
+      "bcp_triggers": 4,
+      "c99_filter": "if (!(kL0 || !sL0 || !sL1 || sR1)) continue;",
+      "clause_len": 4,
+      "clause_literals": [
+        {
+          "pol": true,
+          "var": "kL0"
+        },
+        {
+          "pol": false,
+          "var": "sL0"
+        },
+        {
+          "pol": false,
+          "var": "sL1"
+        },
+        {
+          "pol": true,
+          "var": "sR1"
+        }
+      ],
+      "cnf_clause": "kL0 \u2228 \u00acsL0 \u2228 \u00acsL1 \u2228 sR1",
+      "fn_count": 0,
+      "frontier": "sha256",
+      "group": "SHA-256 R11+R12 (dW11 = -ds0(W12))",
+      "lean_params": [
+        {
+          "name": "w11L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "w11R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "w12L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "w12R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "i",
+          "type": "Nat"
+        }
+      ],
+      "lean_var_map": {
+        "kL0": "BitVec.carry i w11L (s0_32 w12L) false",
+        "kR0": "BitVec.carry i w11R (s0_32 w12R) false",
+        "sL0": "(s0_32 w12L).getLsbD i",
+        "sL1": "(s0_32 w12L).getLsbD (i + 1)",
+        "sR0": "(s0_32 w12R).getLsbD i",
+        "sR1": "(s0_32 w12R).getLsbD (i + 1)",
+        "wL0": "w11L.getLsbD i",
+        "wL1": "w11L.getLsbD (i + 1)",
+        "wR0": "w11R.getLsbD i",
+        "wR1": "w11R.getLsbD (i + 1)"
+      },
+      "model_id": "sha256_r11_r12_w_carry",
+      "mus_drop_witnesses": {
+        "kL0": {
+          "kL0": true,
+          "kR0": false,
+          "sL0": true,
+          "sL1": true,
+          "sR0": false,
+          "sR1": false,
+          "wL0": false,
+          "wL1": true,
+          "wR0": false,
+          "wR1": true
+        },
+        "sR1": {
+          "kL0": false,
+          "kR0": false,
+          "sL0": true,
+          "sL1": true,
+          "sR0": true,
+          "sR1": true,
+          "wL0": false,
+          "wL1": false,
+          "wR0": false,
+          "wR1": false
+        },
+        "~sL0": {
+          "kL0": false,
+          "kR0": true,
+          "sL0": false,
+          "sL1": true,
+          "sR0": true,
+          "sR1": false,
+          "wL0": false,
+          "wL1": false,
+          "wR0": false,
+          "wR1": false
+        },
+        "~sL1": {
+          "kL0": false,
+          "kR0": false,
+          "sL0": true,
+          "sL1": false,
+          "sR0": true,
+          "sR1": false,
+          "wL0": false,
+          "wL1": true,
+          "wR0": false,
+          "wR1": true
+        }
+      },
+      "mus_drop_witnesses_count": 4,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.0625,
+      "orbit_size": 2,
+      "practical_use": "Inject at bits i=0,1 of R11/R12 in K31-NAF5 CNF (and as a C99 early-abort in Stage-5 W12 enumeration): kills inconsistent (W11[i], s0(W12)[i..i+1], carry) triples immediately. Clause: (kL0 \u2228 \u00acsL0 \u2228 \u00acsL1 \u2228 sR1) \u2014 C99 0-FN guard: `if (!(kL0 || !sL0 || !sL1 || sR1)) continue;` (kills 6.25% per site, orbit=2, BCP unit-props=4/4).",
+      "pruning_score": 0.190476,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_sha256_r11_r12_w_carry_02",
+      "title": "R11+R12 Schedule Carry-Transfer Obstruction (dW11 = -ds0(W12))",
+      "witness_label": "R11+R12 (dW11=-ds0(W12)) sites across 585 verified 39R cores",
+      "witness_total": 1170
+    },
+    {
+      "bcp_triggers": 4,
+      "c99_filter": "if (!(!kR0 || !sL0 || sL1 || !sR1)) continue;",
+      "clause_len": 4,
+      "clause_literals": [
+        {
+          "pol": false,
+          "var": "kR0"
+        },
+        {
+          "pol": false,
+          "var": "sL0"
+        },
+        {
+          "pol": true,
+          "var": "sL1"
+        },
+        {
+          "pol": false,
+          "var": "sR1"
+        }
+      ],
+      "cnf_clause": "\u00ackR0 \u2228 \u00acsL0 \u2228 sL1 \u2228 \u00acsR1",
+      "fn_count": 0,
+      "frontier": "sha256",
+      "group": "SHA-256 R11+R12 (dW11 = -ds0(W12))",
+      "lean_params": [
+        {
+          "name": "w11L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "w11R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "w12L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "w12R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "i",
+          "type": "Nat"
+        }
+      ],
+      "lean_var_map": {
+        "kL0": "BitVec.carry i w11L (s0_32 w12L) false",
+        "kR0": "BitVec.carry i w11R (s0_32 w12R) false",
+        "sL0": "(s0_32 w12L).getLsbD i",
+        "sL1": "(s0_32 w12L).getLsbD (i + 1)",
+        "sR0": "(s0_32 w12R).getLsbD i",
+        "sR1": "(s0_32 w12R).getLsbD (i + 1)",
+        "wL0": "w11L.getLsbD i",
+        "wL1": "w11L.getLsbD (i + 1)",
+        "wR0": "w11R.getLsbD i",
+        "wR1": "w11R.getLsbD (i + 1)"
+      },
+      "model_id": "sha256_r11_r12_w_carry",
+      "mus_drop_witnesses": {
+        "sL1": {
+          "kL0": true,
+          "kR0": true,
+          "sL0": true,
+          "sL1": true,
+          "sR0": true,
+          "sR1": true,
+          "wL0": false,
+          "wL1": true,
+          "wR0": false,
+          "wR1": true
+        },
+        "~kR0": {
+          "kL0": true,
+          "kR0": false,
+          "sL0": true,
+          "sL1": false,
+          "sR0": false,
+          "sR1": true,
+          "wL0": false,
+          "wL1": false,
+          "wR0": false,
+          "wR1": false
+        },
+        "~sL0": {
+          "kL0": false,
+          "kR0": true,
+          "sL0": false,
+          "sL1": false,
+          "sR0": true,
+          "sR1": true,
+          "wL0": false,
+          "wL1": true,
+          "wR0": false,
+          "wR1": true
+        },
+        "~sR1": {
+          "kL0": true,
+          "kR0": true,
+          "sL0": true,
+          "sL1": false,
+          "sR0": true,
+          "sR1": false,
+          "wL0": false,
+          "wL1": false,
+          "wR0": false,
+          "wR1": false
+        }
+      },
+      "mus_drop_witnesses_count": 4,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.0625,
+      "orbit_size": 2,
+      "practical_use": "Inject at bits i=0,1 of R11/R12 in K31-NAF5 CNF (and as a C99 early-abort in Stage-5 W12 enumeration): kills inconsistent (W11[i], s0(W12)[i..i+1], carry) triples immediately. Clause: (\u00ackR0 \u2228 \u00acsL0 \u2228 sL1 \u2228 \u00acsR1) \u2014 C99 0-FN guard: `if (!(!kR0 || !sL0 || sL1 || !sR1)) continue;` (kills 6.25% per site, orbit=2, BCP unit-props=4/4).",
+      "pruning_score": 0.190476,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_sha256_r11_r12_w_carry_03",
+      "title": "R11+R12 Schedule Carry-Transfer Obstruction (dW11 = -ds0(W12))",
+      "witness_label": "R11+R12 (dW11=-ds0(W12)) sites across 585 verified 39R cores",
+      "witness_total": 1170
+    },
+    {
+      "bcp_triggers": 4,
+      "c99_filter": "if (!(a10L0 || a11L0 || a9R0 || !dmaj0)) continue;",
+      "clause_len": 4,
+      "clause_literals": [
+        {
+          "pol": true,
+          "var": "a10L0"
+        },
+        {
+          "pol": true,
+          "var": "a11L0"
+        },
+        {
+          "pol": true,
+          "var": "a9R0"
+        },
+        {
+          "pol": false,
+          "var": "dmaj0"
+        }
+      ],
+      "cnf_clause": "a10L0 \u2228 a11L0 \u2228 a9R0 \u2228 \u00acdmaj0",
+      "fn_count": 0,
+      "frontier": "sha256",
+      "group": "SHA-256 R12 Maj Lock (xA11[0]=0, xA10[0]=1)",
+      "lean_params": [
+        {
+          "name": "a11L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a10L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a9L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a11R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a10R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a9R",
+          "type": "BitVec 32"
+        }
+      ],
+      "lean_var_map": {
+        "a10L0": "a10L.getLsbD 0",
+        "a11L0": "a11L.getLsbD 0",
+        "a9L0": "a9L.getLsbD 0",
+        "a9R0": "a9R.getLsbD 0",
+        "dmaj0": "((maj32 a11L a10L a9L).getLsbD 0 ^^ (maj32 a11R a10R a9R).getLsbD 0)"
+      },
+      "model_id": "sha256_r12_maj_xa11_0",
+      "mus_drop_witnesses": {
+        "a10L0": {
+          "a10L0": true,
+          "a11L0": false,
+          "a9L0": true,
+          "a9R0": false,
+          "dmaj0": true
+        },
+        "a11L0": {
+          "a10L0": false,
+          "a11L0": true,
+          "a9L0": false,
+          "a9R0": false,
+          "dmaj0": true
+        },
+        "a9R0": {
+          "a10L0": false,
+          "a11L0": false,
+          "a9L0": true,
+          "a9R0": true,
+          "dmaj0": true
+        },
+        "~dmaj0": {
+          "a10L0": false,
+          "a11L0": false,
+          "a9L0": true,
+          "a9R0": false,
+          "dmaj0": false
+        }
+      },
+      "mus_drop_witnesses_count": 4,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.0625,
+      "orbit_size": 32,
+      "practical_use": "Inject into Stage-4 / R12 CNF (and universal SHA-256 Maj differential encoders wherever xA=0, xB=1): propagates dMaj12[0] = (dA12^dE12^dS0(A11))[0] in 1 BCP step. Clause: (a10L0 \u2228 a11L0 \u2228 a9R0 \u2228 \u00acdmaj0) \u2014 C99 0-FN guard: `if (!(a10L0 || a11L0 || a9R0 || !dmaj0)) continue;` (kills 6.25% per site, orbit=32, BCP unit-props=4/4).",
+      "pruning_score": 3.047619,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_sha256_r12_maj_xa11_0_01",
+      "title": "R12 Dominant-Branch Bit-0 Maj Differential Lock (xA11[0]=0, xA10[0]=1)",
+      "witness_label": "R12 (xA11[0]=0, xA10[0]=1) branch across 585 verified 39R cores",
+      "witness_total": 488
+    },
+    {
+      "bcp_triggers": 4,
+      "c99_filter": "if (!(a10L0 || a11L0 || !a9R0 || dmaj0)) continue;",
+      "clause_len": 4,
+      "clause_literals": [
+        {
+          "pol": true,
+          "var": "a10L0"
+        },
+        {
+          "pol": true,
+          "var": "a11L0"
+        },
+        {
+          "pol": false,
+          "var": "a9R0"
+        },
+        {
+          "pol": true,
+          "var": "dmaj0"
+        }
+      ],
+      "cnf_clause": "a10L0 \u2228 a11L0 \u2228 \u00aca9R0 \u2228 dmaj0",
+      "fn_count": 0,
+      "frontier": "sha256",
+      "group": "SHA-256 R12 Maj Lock (xA11[0]=0, xA10[0]=1)",
+      "lean_params": [
+        {
+          "name": "a11L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a10L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a9L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a11R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a10R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a9R",
+          "type": "BitVec 32"
+        }
+      ],
+      "lean_var_map": {
+        "a10L0": "a10L.getLsbD 0",
+        "a11L0": "a11L.getLsbD 0",
+        "a9L0": "a9L.getLsbD 0",
+        "a9R0": "a9R.getLsbD 0",
+        "dmaj0": "((maj32 a11L a10L a9L).getLsbD 0 ^^ (maj32 a11R a10R a9R).getLsbD 0)"
+      },
+      "model_id": "sha256_r12_maj_xa11_0",
+      "mus_drop_witnesses": {
+        "a10L0": {
+          "a10L0": true,
+          "a11L0": false,
+          "a9L0": false,
+          "a9R0": true,
+          "dmaj0": false
+        },
+        "a11L0": {
+          "a10L0": false,
+          "a11L0": true,
+          "a9L0": true,
+          "a9R0": true,
+          "dmaj0": false
+        },
+        "dmaj0": {
+          "a10L0": false,
+          "a11L0": false,
+          "a9L0": false,
+          "a9R0": true,
+          "dmaj0": true
+        },
+        "~a9R0": {
+          "a10L0": false,
+          "a11L0": false,
+          "a9L0": false,
+          "a9R0": false,
+          "dmaj0": false
+        }
+      },
+      "mus_drop_witnesses_count": 4,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.0625,
+      "orbit_size": 32,
+      "practical_use": "Inject into Stage-4 / R12 CNF (and universal SHA-256 Maj differential encoders wherever xA=0, xB=1): propagates dMaj12[0] = (dA12^dE12^dS0(A11))[0] in 1 BCP step. Clause: (a10L0 \u2228 a11L0 \u2228 \u00aca9R0 \u2228 dmaj0) \u2014 C99 0-FN guard: `if (!(a10L0 || a11L0 || !a9R0 || dmaj0)) continue;` (kills 6.25% per site, orbit=32, BCP unit-props=4/4).",
+      "pruning_score": 3.047619,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_sha256_r12_maj_xa11_0_02",
+      "title": "R12 Dominant-Branch Bit-0 Maj Differential Lock (xA11[0]=0, xA10[0]=1)",
+      "witness_label": "R12 (xA11[0]=0, xA10[0]=1) branch across 585 verified 39R cores",
+      "witness_total": 488
+    },
+    {
+      "bcp_triggers": 4,
+      "c99_filter": "if (!(a10L0 || !a11L0 || a9L0 || dmaj0)) continue;",
+      "clause_len": 4,
+      "clause_literals": [
+        {
+          "pol": true,
+          "var": "a10L0"
+        },
+        {
+          "pol": false,
+          "var": "a11L0"
+        },
+        {
+          "pol": true,
+          "var": "a9L0"
+        },
+        {
+          "pol": true,
+          "var": "dmaj0"
+        }
+      ],
+      "cnf_clause": "a10L0 \u2228 \u00aca11L0 \u2228 a9L0 \u2228 dmaj0",
+      "fn_count": 0,
+      "frontier": "sha256",
+      "group": "SHA-256 R12 Maj Lock (xA11[0]=0, xA10[0]=1)",
+      "lean_params": [
+        {
+          "name": "a11L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a10L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a9L",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a11R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a10R",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "a9R",
+          "type": "BitVec 32"
+        }
+      ],
+      "lean_var_map": {
+        "a10L0": "a10L.getLsbD 0",
+        "a11L0": "a11L.getLsbD 0",
+        "a9L0": "a9L.getLsbD 0",
+        "a9R0": "a9R.getLsbD 0",
+        "dmaj0": "((maj32 a11L a10L a9L).getLsbD 0 ^^ (maj32 a11R a10R a9R).getLsbD 0)"
+      },
+      "model_id": "sha256_r12_maj_xa11_0",
+      "mus_drop_witnesses": {
+        "a10L0": {
+          "a10L0": true,
+          "a11L0": true,
+          "a9L0": false,
+          "a9R0": true,
+          "dmaj0": false
+        },
+        "a9L0": {
+          "a10L0": false,
+          "a11L0": true,
+          "a9L0": true,
+          "a9R0": true,
+          "dmaj0": false
+        },
+        "dmaj0": {
+          "a10L0": false,
+          "a11L0": true,
+          "a9L0": false,
+          "a9R0": true,
+          "dmaj0": true
+        },
+        "~a11L0": {
+          "a10L0": false,
+          "a11L0": false,
+          "a9L0": false,
+          "a9R0": false,
+          "dmaj0": false
+        }
+      },
+      "mus_drop_witnesses_count": 4,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.0625,
+      "orbit_size": 32,
+      "practical_use": "Inject into Stage-4 / R12 CNF (and universal SHA-256 Maj differential encoders wherever xA=0, xB=1): propagates dMaj12[0] = (dA12^dE12^dS0(A11))[0] in 1 BCP step. Clause: (a10L0 \u2228 \u00aca11L0 \u2228 a9L0 \u2228 dmaj0) \u2014 C99 0-FN guard: `if (!(a10L0 || !a11L0 || a9L0 || dmaj0)) continue;` (kills 6.25% per site, orbit=32, BCP unit-props=4/4).",
+      "pruning_score": 3.047619,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_sha256_r12_maj_xa11_0_03",
+      "title": "R12 Dominant-Branch Bit-0 Maj Differential Lock (xA11[0]=0, xA10[0]=1)",
+      "witness_label": "R12 (xA11[0]=0, xA10[0]=1) branch across 585 verified 39R cores",
+      "witness_total": 488
+    },
+    {
+      "bcp_triggers": 4,
+      "c99_filter": "if (!(d0 || kR0 || tL1 || !tR1)) continue;",
+      "clause_len": 4,
+      "clause_literals": [
+        {
+          "pol": true,
+          "var": "d0"
+        },
+        {
+          "pol": true,
+          "var": "kR0"
+        },
+        {
+          "pol": true,
+          "var": "tL1"
+        },
+        {
+          "pol": false,
+          "var": "tR1"
+        }
+      ],
+      "cnf_clause": "d0 \u2228 kR0 \u2228 tL1 \u2228 \u00actR1",
+      "fn_count": 0,
+      "frontier": "sha256",
+      "group": "SHA-256 R15 MSB Carry-Flip (29\u219230)",
+      "lean_params": [
+        {
+          "name": "dL",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "dR",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "tL",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "tR",
+          "type": "BitVec 32"
+        }
+      ],
+      "lean_var_map": {
+        "d0": "dL.getLsbD 29",
+        "d1": "dL.getLsbD 30",
+        "kL0": "BitVec.carry 29 dL tL false",
+        "kR0": "BitVec.carry 29 dR tR false",
+        "tL0": "tL.getLsbD 29",
+        "tL1": "tL.getLsbD 30",
+        "tR0": "tR.getLsbD 29",
+        "tR1": "tR.getLsbD 30"
+      },
+      "model_id": "sha256_r15_msb29_30",
+      "mus_drop_witnesses": {
+        "d0": {
+          "d0": true,
+          "d1": true,
+          "kL0": false,
+          "kR0": false,
+          "tL0": false,
+          "tL1": false,
+          "tR0": true,
+          "tR1": true
+        },
+        "kR0": {
+          "d0": false,
+          "d1": true,
+          "kL0": false,
+          "kR0": true,
+          "tL0": true,
+          "tL1": false,
+          "tR0": true,
+          "tR1": true
+        },
+        "tL1": {
+          "d0": false,
+          "d1": false,
+          "kL0": false,
+          "kR0": false,
+          "tL0": true,
+          "tL1": true,
+          "tR0": false,
+          "tR1": true
+        },
+        "~tR1": {
+          "d0": false,
+          "d1": true,
+          "kL0": false,
+          "kR0": false,
+          "tL0": true,
+          "tL1": false,
+          "tR0": false,
+          "tR1": false
+        }
+      },
+      "mus_drop_witnesses_count": 4,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.0625,
+      "orbit_size": 1,
+      "practical_use": "Inject into CH18V20 / SHAMAN R15 CNF at bit 29\u219230 to force exact T1_15 carry-absorption across the MSB boundary without waiting for adder propagation from bit 0. Clause: (d0 \u2228 kR0 \u2228 tL1 \u2228 \u00actR1) \u2014 C99 0-FN guard: `if (!(d0 || kR0 || tL1 || !tR1)) continue;` (kills 6.25% per site, orbit=1, BCP unit-props=4/4).",
+      "pruning_score": 0.095238,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_sha256_r15_msb29_30_01",
+      "title": "R15 (xE15=2^29, dE15=-2^29) Bits 29\u219230 Carry-Flip Obstruction",
+      "witness_label": "R15 MSB bits 29\u219230 across 585 verified 39R cores",
+      "witness_total": 585
+    },
+    {
+      "bcp_triggers": 4,
+      "c99_filter": "if (!(d0 || kR0 || !tL1 || tR1)) continue;",
+      "clause_len": 4,
+      "clause_literals": [
+        {
+          "pol": true,
+          "var": "d0"
+        },
+        {
+          "pol": true,
+          "var": "kR0"
+        },
+        {
+          "pol": false,
+          "var": "tL1"
+        },
+        {
+          "pol": true,
+          "var": "tR1"
+        }
+      ],
+      "cnf_clause": "d0 \u2228 kR0 \u2228 \u00actL1 \u2228 tR1",
+      "fn_count": 0,
+      "frontier": "sha256",
+      "group": "SHA-256 R15 MSB Carry-Flip (29\u219230)",
+      "lean_params": [
+        {
+          "name": "dL",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "dR",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "tL",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "tR",
+          "type": "BitVec 32"
+        }
+      ],
+      "lean_var_map": {
+        "d0": "dL.getLsbD 29",
+        "d1": "dL.getLsbD 30",
+        "kL0": "BitVec.carry 29 dL tL false",
+        "kR0": "BitVec.carry 29 dR tR false",
+        "tL0": "tL.getLsbD 29",
+        "tL1": "tL.getLsbD 30",
+        "tR0": "tR.getLsbD 29",
+        "tR1": "tR.getLsbD 30"
+      },
+      "model_id": "sha256_r15_msb29_30",
+      "mus_drop_witnesses": {
+        "d0": {
+          "d0": true,
+          "d1": false,
+          "kL0": false,
+          "kR0": false,
+          "tL0": false,
+          "tL1": true,
+          "tR0": true,
+          "tR1": false
+        },
+        "kR0": {
+          "d0": false,
+          "d1": false,
+          "kL0": false,
+          "kR0": true,
+          "tL0": true,
+          "tL1": true,
+          "tR0": true,
+          "tR1": false
+        },
+        "tR1": {
+          "d0": false,
+          "d1": false,
+          "kL0": false,
+          "kR0": false,
+          "tL0": true,
+          "tL1": true,
+          "tR0": false,
+          "tR1": true
+        },
+        "~tL1": {
+          "d0": false,
+          "d1": true,
+          "kL0": false,
+          "kR0": false,
+          "tL0": true,
+          "tL1": false,
+          "tR0": false,
+          "tR1": false
+        }
+      },
+      "mus_drop_witnesses_count": 4,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.0625,
+      "orbit_size": 1,
+      "practical_use": "Inject into CH18V20 / SHAMAN R15 CNF at bit 29\u219230 to force exact T1_15 carry-absorption across the MSB boundary without waiting for adder propagation from bit 0. Clause: (d0 \u2228 kR0 \u2228 \u00actL1 \u2228 tR1) \u2014 C99 0-FN guard: `if (!(d0 || kR0 || !tL1 || tR1)) continue;` (kills 6.25% per site, orbit=1, BCP unit-props=4/4).",
+      "pruning_score": 0.095238,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_sha256_r15_msb29_30_02",
+      "title": "R15 (xE15=2^29, dE15=-2^29) Bits 29\u219230 Carry-Flip Obstruction",
+      "witness_label": "R15 MSB bits 29\u219230 across 585 verified 39R cores",
+      "witness_total": 585
+    },
+    {
+      "bcp_triggers": 4,
+      "c99_filter": "if (!(d0 || tL1 || tR0 || !tR1)) continue;",
+      "clause_len": 4,
+      "clause_literals": [
+        {
+          "pol": true,
+          "var": "d0"
+        },
+        {
+          "pol": true,
+          "var": "tL1"
+        },
+        {
+          "pol": true,
+          "var": "tR0"
+        },
+        {
+          "pol": false,
+          "var": "tR1"
+        }
+      ],
+      "cnf_clause": "d0 \u2228 tL1 \u2228 tR0 \u2228 \u00actR1",
+      "fn_count": 0,
+      "frontier": "sha256",
+      "group": "SHA-256 R15 MSB Carry-Flip (29\u219230)",
+      "lean_params": [
+        {
+          "name": "dL",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "dR",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "tL",
+          "type": "BitVec 32"
+        },
+        {
+          "name": "tR",
+          "type": "BitVec 32"
+        }
+      ],
+      "lean_var_map": {
+        "d0": "dL.getLsbD 29",
+        "d1": "dL.getLsbD 30",
+        "kL0": "BitVec.carry 29 dL tL false",
+        "kR0": "BitVec.carry 29 dR tR false",
+        "tL0": "tL.getLsbD 29",
+        "tL1": "tL.getLsbD 30",
+        "tR0": "tR.getLsbD 29",
+        "tR1": "tR.getLsbD 30"
+      },
+      "model_id": "sha256_r15_msb29_30",
+      "mus_drop_witnesses": {
+        "d0": {
+          "d0": true,
+          "d1": true,
+          "kL0": false,
+          "kR0": true,
+          "tL0": false,
+          "tL1": false,
+          "tR0": false,
+          "tR1": true
+        },
+        "tL1": {
+          "d0": false,
+          "d1": false,
+          "kL0": false,
+          "kR0": false,
+          "tL0": true,
+          "tL1": true,
+          "tR0": false,
+          "tR1": true
+        },
+        "tR0": {
+          "d0": false,
+          "d1": true,
+          "kL0": false,
+          "kR0": true,
+          "tL0": true,
+          "tL1": false,
+          "tR0": true,
+          "tR1": true
+        },
+        "~tR1": {
+          "d0": false,
+          "d1": true,
+          "kL0": false,
+          "kR0": false,
+          "tL0": true,
+          "tL1": false,
+          "tR0": false,
+          "tR1": false
+        }
+      },
+      "mus_drop_witnesses_count": 4,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.0625,
+      "orbit_size": 1,
+      "practical_use": "Inject into CH18V20 / SHAMAN R15 CNF at bit 29\u219230 to force exact T1_15 carry-absorption across the MSB boundary without waiting for adder propagation from bit 0. Clause: (d0 \u2228 tL1 \u2228 tR0 \u2228 \u00actR1) \u2014 C99 0-FN guard: `if (!(d0 || tL1 || tR0 || !tR1)) continue;` (kills 6.25% per site, orbit=1, BCP unit-props=4/4).",
+      "pruning_score": 0.095238,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_sha256_r15_msb29_30_03",
+      "title": "R15 (xE15=2^29, dE15=-2^29) Bits 29\u219230 Carry-Flip Obstruction",
+      "witness_label": "R15 MSB bits 29\u219230 across 585 verified 39R cores",
+      "witness_total": 585
+    }
+  ],
+  "sha3_clauses": [
+    {
+      "bcp_triggers": 4,
+      "c99_filter": "if (!(dx0 || dx1 || dx2 || !dy0)) continue;",
+      "clause_len": 4,
+      "clause_literals": [
+        {
+          "pol": true,
+          "var": "dx0"
+        },
+        {
+          "pol": true,
+          "var": "dx1"
+        },
+        {
+          "pol": true,
+          "var": "dx2"
+        },
+        {
+          "pol": false,
+          "var": "dy0"
+        }
+      ],
+      "cnf_clause": "dx0 \u2228 dx1 \u2228 dx2 \u2228 \u00acdy0",
+      "fn_count": 0,
+      "frontier": "sha3",
+      "group": "SHA-3 chi_5 DDT=0 Minimal Prime Implicants",
+      "lean_params": [
+        {
+          "name": "a",
+          "type": "BitVec 5"
+        },
+        {
+          "name": "dx",
+          "type": "BitVec 5"
+        },
+        {
+          "name": "dy",
+          "type": "BitVec 5"
+        }
+      ],
+      "lean_var_map": {
+        "a0": "a.getLsbD 0",
+        "a1": "a.getLsbD 1",
+        "a2": "a.getLsbD 2",
+        "a3": "a.getLsbD 3",
+        "a4": "a.getLsbD 4",
+        "dx0": "dx.getLsbD 0",
+        "dx1": "dx.getLsbD 1",
+        "dx2": "dx.getLsbD 2",
+        "dx3": "dx.getLsbD 3",
+        "dx4": "dx.getLsbD 4",
+        "dy0": "dy.getLsbD 0",
+        "dy1": "dy.getLsbD 1",
+        "dy2": "dy.getLsbD 2",
+        "dy3": "dy.getLsbD 3",
+        "dy4": "dy.getLsbD 4"
+      },
+      "model_id": "sha3_chi5_ddt_mus",
+      "mus_drop_witnesses": {
+        "dx0": {
+          "a0": true,
+          "a1": false,
+          "a2": false,
+          "a3": true,
+          "a4": false,
+          "dx0": true,
+          "dx1": false,
+          "dx2": false,
+          "dx3": false,
+          "dx4": false,
+          "dy0": true,
+          "dy1": false,
+          "dy2": false,
+          "dy3": true,
+          "dy4": false
+        },
+        "dx1": {
+          "a0": true,
+          "a1": false,
+          "a2": true,
+          "a3": true,
+          "a4": false,
+          "dx0": false,
+          "dx1": true,
+          "dx2": false,
+          "dx3": true,
+          "dx4": false,
+          "dy0": true,
+          "dy1": true,
+          "dy2": false,
+          "dy3": true,
+          "dy4": false
+        },
+        "dx2": {
+          "a0": true,
+          "a1": false,
+          "a2": true,
+          "a3": true,
+          "a4": false,
+          "dx0": false,
+          "dx1": false,
+          "dx2": true,
+          "dx3": true,
+          "dx4": false,
+          "dy0": true,
+          "dy1": false,
+          "dy2": true,
+          "dy3": true,
+          "dy4": false
+        },
+        "~dy0": {
+          "a0": true,
+          "a1": false,
+          "a2": false,
+          "a3": true,
+          "a4": false,
+          "dx0": false,
+          "dx1": false,
+          "dx2": false,
+          "dx3": true,
+          "dx4": false,
+          "dy0": false,
+          "dy1": true,
+          "dy2": false,
+          "dy3": true,
+          "dy4": false
+        }
+      },
+      "mus_drop_witnesses_count": 4,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.0625,
+      "orbit_size": 5,
+      "practical_use": "Inject all 5 cyclic mod-5 shifts of this clause per active 5-bit row in SHA-3 r=6/r=7 differential SAT solvers (and C99 v4 DDT pruning) to kill DDT=0 transitions immediately via unit propagation. Clause: (dx0 \u2228 dx1 \u2228 dx2 \u2228 \u00acdy0) \u2014 C99 0-FN guard: `if (!(dx0 || dx1 || dx2 || !dy0)) continue;` (kills 6.25% per site, orbit=5, BCP unit-props=4/4).",
+      "pruning_score": 0.47619,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_sha3_chi5_ddt_mus_01",
+      "title": "SHA-3 chi_5 Exact DDT=0 Forbidden Differential Pattern",
+      "witness_label": "exhaustive 32x32=1024 (a, dx) pairs of chi_5",
+      "witness_total": 1024
+    },
+    {
+      "bcp_triggers": 4,
+      "c99_filter": "if (!(dx0 || dx2 || !dy0 || dy1)) continue;",
+      "clause_len": 4,
+      "clause_literals": [
+        {
+          "pol": true,
+          "var": "dx0"
+        },
+        {
+          "pol": true,
+          "var": "dx2"
+        },
+        {
+          "pol": false,
+          "var": "dy0"
+        },
+        {
+          "pol": true,
+          "var": "dy1"
+        }
+      ],
+      "cnf_clause": "dx0 \u2228 dx2 \u2228 \u00acdy0 \u2228 dy1",
+      "fn_count": 0,
+      "frontier": "sha3",
+      "group": "SHA-3 chi_5 DDT=0 Minimal Prime Implicants",
+      "lean_params": [
+        {
+          "name": "a",
+          "type": "BitVec 5"
+        },
+        {
+          "name": "dx",
+          "type": "BitVec 5"
+        },
+        {
+          "name": "dy",
+          "type": "BitVec 5"
+        }
+      ],
+      "lean_var_map": {
+        "a0": "a.getLsbD 0",
+        "a1": "a.getLsbD 1",
+        "a2": "a.getLsbD 2",
+        "a3": "a.getLsbD 3",
+        "a4": "a.getLsbD 4",
+        "dx0": "dx.getLsbD 0",
+        "dx1": "dx.getLsbD 1",
+        "dx2": "dx.getLsbD 2",
+        "dx3": "dx.getLsbD 3",
+        "dx4": "dx.getLsbD 4",
+        "dy0": "dy.getLsbD 0",
+        "dy1": "dy.getLsbD 1",
+        "dy2": "dy.getLsbD 2",
+        "dy3": "dy.getLsbD 3",
+        "dy4": "dy.getLsbD 4"
+      },
+      "model_id": "sha3_chi5_ddt_mus",
+      "mus_drop_witnesses": {
+        "dx0": {
+          "a0": false,
+          "a1": false,
+          "a2": true,
+          "a3": false,
+          "a4": false,
+          "dx0": true,
+          "dx1": false,
+          "dx2": false,
+          "dx3": true,
+          "dx4": false,
+          "dy0": true,
+          "dy1": false,
+          "dy2": false,
+          "dy3": false,
+          "dy4": false
+        },
+        "dx2": {
+          "a0": false,
+          "a1": false,
+          "a2": true,
+          "a3": false,
+          "a4": false,
+          "dx0": false,
+          "dx1": false,
+          "dx2": true,
+          "dx3": false,
+          "dx4": false,
+          "dy0": true,
+          "dy1": false,
+          "dy2": true,
+          "dy3": false,
+          "dy4": false
+        },
+        "dy1": {
+          "a0": false,
+          "a1": false,
+          "a2": true,
+          "a3": false,
+          "a4": false,
+          "dx0": false,
+          "dx1": true,
+          "dx2": false,
+          "dx3": false,
+          "dx4": false,
+          "dy0": true,
+          "dy1": true,
+          "dy2": false,
+          "dy3": false,
+          "dy4": true
+        },
+        "~dy0": {
+          "a0": false,
+          "a1": false,
+          "a2": true,
+          "a3": false,
+          "a4": false,
+          "dx0": false,
+          "dx1": false,
+          "dx2": false,
+          "dx3": false,
+          "dx4": false,
+          "dy0": false,
+          "dy1": false,
+          "dy2": false,
+          "dy3": false,
+          "dy4": false
+        }
+      },
+      "mus_drop_witnesses_count": 4,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.0625,
+      "orbit_size": 5,
+      "practical_use": "Inject all 5 cyclic mod-5 shifts of this clause per active 5-bit row in SHA-3 r=6/r=7 differential SAT solvers (and C99 v4 DDT pruning) to kill DDT=0 transitions immediately via unit propagation. Clause: (dx0 \u2228 dx2 \u2228 \u00acdy0 \u2228 dy1) \u2014 C99 0-FN guard: `if (!(dx0 || dx2 || !dy0 || dy1)) continue;` (kills 6.25% per site, orbit=5, BCP unit-props=4/4).",
+      "pruning_score": 0.47619,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_sha3_chi5_ddt_mus_02",
+      "title": "SHA-3 chi_5 Exact DDT=0 Forbidden Differential Pattern",
+      "witness_label": "exhaustive 32x32=1024 (a, dx) pairs of chi_5",
+      "witness_total": 1024
+    },
+    {
+      "bcp_triggers": 4,
+      "c99_filter": "if (!(!dx0 || dx1 || dx2 || dy0)) continue;",
+      "clause_len": 4,
+      "clause_literals": [
+        {
+          "pol": false,
+          "var": "dx0"
+        },
+        {
+          "pol": true,
+          "var": "dx1"
+        },
+        {
+          "pol": true,
+          "var": "dx2"
+        },
+        {
+          "pol": true,
+          "var": "dy0"
+        }
+      ],
+      "cnf_clause": "\u00acdx0 \u2228 dx1 \u2228 dx2 \u2228 dy0",
+      "fn_count": 0,
+      "frontier": "sha3",
+      "group": "SHA-3 chi_5 DDT=0 Minimal Prime Implicants",
+      "lean_params": [
+        {
+          "name": "a",
+          "type": "BitVec 5"
+        },
+        {
+          "name": "dx",
+          "type": "BitVec 5"
+        },
+        {
+          "name": "dy",
+          "type": "BitVec 5"
+        }
+      ],
+      "lean_var_map": {
+        "a0": "a.getLsbD 0",
+        "a1": "a.getLsbD 1",
+        "a2": "a.getLsbD 2",
+        "a3": "a.getLsbD 3",
+        "a4": "a.getLsbD 4",
+        "dx0": "dx.getLsbD 0",
+        "dx1": "dx.getLsbD 1",
+        "dx2": "dx.getLsbD 2",
+        "dx3": "dx.getLsbD 3",
+        "dx4": "dx.getLsbD 4",
+        "dy0": "dy.getLsbD 0",
+        "dy1": "dy.getLsbD 1",
+        "dy2": "dy.getLsbD 2",
+        "dy3": "dy.getLsbD 3",
+        "dy4": "dy.getLsbD 4"
+      },
+      "model_id": "sha3_chi5_ddt_mus",
+      "mus_drop_witnesses": {
+        "dx1": {
+          "a0": false,
+          "a1": false,
+          "a2": true,
+          "a3": true,
+          "a4": false,
+          "dx0": true,
+          "dx1": true,
+          "dx2": false,
+          "dx3": false,
+          "dx4": false,
+          "dy0": false,
+          "dy1": true,
+          "dy2": false,
+          "dy3": true,
+          "dy4": false
+        },
+        "dx2": {
+          "a0": false,
+          "a1": false,
+          "a2": true,
+          "a3": true,
+          "a4": false,
+          "dx0": true,
+          "dx1": false,
+          "dx2": true,
+          "dx3": false,
+          "dx4": false,
+          "dy0": false,
+          "dy1": true,
+          "dy2": true,
+          "dy3": true,
+          "dy4": false
+        },
+        "dy0": {
+          "a0": false,
+          "a1": false,
+          "a2": false,
+          "a3": true,
+          "a4": false,
+          "dx0": true,
+          "dx1": false,
+          "dx2": false,
+          "dx3": false,
+          "dx4": false,
+          "dy0": true,
+          "dy1": false,
+          "dy2": false,
+          "dy3": true,
+          "dy4": false
+        },
+        "~dx0": {
+          "a0": false,
+          "a1": false,
+          "a2": false,
+          "a3": true,
+          "a4": false,
+          "dx0": false,
+          "dx1": false,
+          "dx2": false,
+          "dx3": true,
+          "dx4": false,
+          "dy0": false,
+          "dy1": true,
+          "dy2": false,
+          "dy3": true,
+          "dy4": false
+        }
+      },
+      "mus_drop_witnesses_count": 4,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.0625,
+      "orbit_size": 5,
+      "practical_use": "Inject all 5 cyclic mod-5 shifts of this clause per active 5-bit row in SHA-3 r=6/r=7 differential SAT solvers (and C99 v4 DDT pruning) to kill DDT=0 transitions immediately via unit propagation. Clause: (\u00acdx0 \u2228 dx1 \u2228 dx2 \u2228 dy0) \u2014 C99 0-FN guard: `if (!(!dx0 || dx1 || dx2 || dy0)) continue;` (kills 6.25% per site, orbit=5, BCP unit-props=4/4).",
+      "pruning_score": 0.47619,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_sha3_chi5_ddt_mus_03",
+      "title": "SHA-3 chi_5 Exact DDT=0 Forbidden Differential Pattern",
+      "witness_label": "exhaustive 32x32=1024 (a, dx) pairs of chi_5",
+      "witness_total": 1024
+    },
+    {
+      "bcp_triggers": 4,
+      "c99_filter": "if (!(!dx0 || dx2 || dy0 || dy1)) continue;",
+      "clause_len": 4,
+      "clause_literals": [
+        {
+          "pol": false,
+          "var": "dx0"
+        },
+        {
+          "pol": true,
+          "var": "dx2"
+        },
+        {
+          "pol": true,
+          "var": "dy0"
+        },
+        {
+          "pol": true,
+          "var": "dy1"
+        }
+      ],
+      "cnf_clause": "\u00acdx0 \u2228 dx2 \u2228 dy0 \u2228 dy1",
+      "fn_count": 0,
+      "frontier": "sha3",
+      "group": "SHA-3 chi_5 DDT=0 Minimal Prime Implicants",
+      "lean_params": [
+        {
+          "name": "a",
+          "type": "BitVec 5"
+        },
+        {
+          "name": "dx",
+          "type": "BitVec 5"
+        },
+        {
+          "name": "dy",
+          "type": "BitVec 5"
+        }
+      ],
+      "lean_var_map": {
+        "a0": "a.getLsbD 0",
+        "a1": "a.getLsbD 1",
+        "a2": "a.getLsbD 2",
+        "a3": "a.getLsbD 3",
+        "a4": "a.getLsbD 4",
+        "dx0": "dx.getLsbD 0",
+        "dx1": "dx.getLsbD 1",
+        "dx2": "dx.getLsbD 2",
+        "dx3": "dx.getLsbD 3",
+        "dx4": "dx.getLsbD 4",
+        "dy0": "dy.getLsbD 0",
+        "dy1": "dy.getLsbD 1",
+        "dy2": "dy.getLsbD 2",
+        "dy3": "dy.getLsbD 3",
+        "dy4": "dy.getLsbD 4"
+      },
+      "model_id": "sha3_chi5_ddt_mus",
+      "mus_drop_witnesses": {
+        "dx2": {
+          "a0": false,
+          "a1": false,
+          "a2": true,
+          "a3": false,
+          "a4": false,
+          "dx0": true,
+          "dx1": true,
+          "dx2": true,
+          "dx3": true,
+          "dx4": false,
+          "dy0": false,
+          "dy1": false,
+          "dy2": true,
+          "dy3": false,
+          "dy4": false
+        },
+        "dy0": {
+          "a0": false,
+          "a1": false,
+          "a2": true,
+          "a3": false,
+          "a4": false,
+          "dx0": true,
+          "dx1": false,
+          "dx2": false,
+          "dx3": true,
+          "dx4": false,
+          "dy0": true,
+          "dy1": false,
+          "dy2": false,
+          "dy3": false,
+          "dy4": false
+        },
+        "dy1": {
+          "a0": false,
+          "a1": false,
+          "a2": true,
+          "a3": false,
+          "a4": false,
+          "dx0": true,
+          "dx1": true,
+          "dx2": false,
+          "dx3": true,
+          "dx4": false,
+          "dy0": false,
+          "dy1": true,
+          "dy2": false,
+          "dy3": false,
+          "dy4": false
+        },
+        "~dx0": {
+          "a0": false,
+          "a1": false,
+          "a2": true,
+          "a3": false,
+          "a4": false,
+          "dx0": false,
+          "dx1": false,
+          "dx2": false,
+          "dx3": false,
+          "dx4": false,
+          "dy0": false,
+          "dy1": false,
+          "dy2": false,
+          "dy3": false,
+          "dy4": false
+        }
+      },
+      "mus_drop_witnesses_count": 4,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.0625,
+      "orbit_size": 5,
+      "practical_use": "Inject all 5 cyclic mod-5 shifts of this clause per active 5-bit row in SHA-3 r=6/r=7 differential SAT solvers (and C99 v4 DDT pruning) to kill DDT=0 transitions immediately via unit propagation. Clause: (\u00acdx0 \u2228 dx2 \u2228 dy0 \u2228 dy1) \u2014 C99 0-FN guard: `if (!(!dx0 || dx2 || dy0 || dy1)) continue;` (kills 6.25% per site, orbit=5, BCP unit-props=4/4).",
+      "pruning_score": 0.47619,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_sha3_chi5_ddt_mus_04",
+      "title": "SHA-3 chi_5 Exact DDT=0 Forbidden Differential Pattern",
+      "witness_label": "exhaustive 32x32=1024 (a, dx) pairs of chi_5",
+      "witness_total": 1024
+    },
+    {
+      "bcp_triggers": 3,
+      "c99_filter": "if (!(a2 || !dx0 || dx2 || dy0)) continue;",
+      "clause_len": 4,
+      "clause_literals": [
+        {
+          "pol": true,
+          "var": "a2"
+        },
+        {
+          "pol": false,
+          "var": "dx0"
+        },
+        {
+          "pol": true,
+          "var": "dx2"
+        },
+        {
+          "pol": true,
+          "var": "dy0"
+        }
+      ],
+      "cnf_clause": "a2 \u2228 \u00acdx0 \u2228 dx2 \u2228 dy0",
+      "fn_count": 0,
+      "frontier": "sha3",
+      "group": "SHA-3 chi_5 Affine-Coset Linearization (R0+R1)",
+      "lean_params": [
+        {
+          "name": "a",
+          "type": "BitVec 5"
+        },
+        {
+          "name": "dx",
+          "type": "BitVec 5"
+        },
+        {
+          "name": "i",
+          "type": "Nat"
+        }
+      ],
+      "lean_var_map": {
+        "a0": "a.getLsbD (i % 5)",
+        "a1": "a.getLsbD ((i + 1) % 5)",
+        "a2": "a.getLsbD ((i + 2) % 5)",
+        "dx0": "dx.getLsbD (i % 5)",
+        "dx1": "dx.getLsbD ((i + 1) % 5)",
+        "dx2": "dx.getLsbD ((i + 2) % 5)",
+        "dy0": "(chi5 a ^^^ chi5 (a ^^^ dx)).getLsbD (i % 5)"
+      },
+      "model_id": "sha3_chi5_affine_coset",
+      "mus_drop_witnesses": {
+        "a2": {
+          "a0": false,
+          "a1": false,
+          "a2": true,
+          "dx0": true,
+          "dx1": true,
+          "dx2": false,
+          "dy0": false
+        },
+        "dx2": {
+          "a0": true,
+          "a1": false,
+          "a2": false,
+          "dx0": true,
+          "dx1": false,
+          "dx2": true,
+          "dy0": false
+        },
+        "dy0": {
+          "a0": false,
+          "a1": false,
+          "a2": false,
+          "dx0": true,
+          "dx1": false,
+          "dx2": false,
+          "dy0": true
+        },
+        "~dx0": {
+          "a0": true,
+          "a1": false,
+          "a2": false,
+          "dx0": false,
+          "dx1": true,
+          "dx2": false,
+          "dy0": false
+        }
+      },
+      "mus_drop_witnesses_count": 4,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.0625,
+      "orbit_size": 5,
+      "practical_use": "Inject at every (round, lane, bit i) of SHA-3 R0+R1 joint SAT/GF(2) models (5 cyclic shifts x 25 rows = 125 sites per round!) to extract linear equations on state bits a[i+1], a[i+2] directly from (dx, dy). Clause: (a2 \u2228 \u00acdx0 \u2228 dx2 \u2228 dy0) \u2014 C99 0-FN guard: `if (!(a2 || !dx0 || dx2 || dy0)) continue;` (kills 6.25% per site, orbit=5, BCP unit-props=3/4).",
+      "pruning_score": 0.431548,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_sha3_chi5_affine_coset_01",
+      "title": "SHA-3 chi_5 State-to-Differential Affine-Coset Lock",
+      "witness_label": "exhaustive 5x1024=5120 (shift, a, dx) triples of chi_5",
+      "witness_total": 5120
+    },
+    {
+      "bcp_triggers": 3,
+      "c99_filter": "if (!(!a1 || !dx0 || dx1 || dy0)) continue;",
+      "clause_len": 4,
+      "clause_literals": [
+        {
+          "pol": false,
+          "var": "a1"
+        },
+        {
+          "pol": false,
+          "var": "dx0"
+        },
+        {
+          "pol": true,
+          "var": "dx1"
+        },
+        {
+          "pol": true,
+          "var": "dy0"
+        }
+      ],
+      "cnf_clause": "\u00aca1 \u2228 \u00acdx0 \u2228 dx1 \u2228 dy0",
+      "fn_count": 0,
+      "frontier": "sha3",
+      "group": "SHA-3 chi_5 Affine-Coset Linearization (R0+R1)",
+      "lean_params": [
+        {
+          "name": "a",
+          "type": "BitVec 5"
+        },
+        {
+          "name": "dx",
+          "type": "BitVec 5"
+        },
+        {
+          "name": "i",
+          "type": "Nat"
+        }
+      ],
+      "lean_var_map": {
+        "a0": "a.getLsbD (i % 5)",
+        "a1": "a.getLsbD ((i + 1) % 5)",
+        "a2": "a.getLsbD ((i + 2) % 5)",
+        "dx0": "dx.getLsbD (i % 5)",
+        "dx1": "dx.getLsbD ((i + 1) % 5)",
+        "dx2": "dx.getLsbD ((i + 2) % 5)",
+        "dy0": "(chi5 a ^^^ chi5 (a ^^^ dx)).getLsbD (i % 5)"
+      },
+      "model_id": "sha3_chi5_affine_coset",
+      "mus_drop_witnesses": {
+        "dx1": {
+          "a0": true,
+          "a1": true,
+          "a2": true,
+          "dx0": true,
+          "dx1": true,
+          "dx2": false,
+          "dy0": false
+        },
+        "dy0": {
+          "a0": false,
+          "a1": true,
+          "a2": true,
+          "dx0": true,
+          "dx1": false,
+          "dx2": false,
+          "dy0": true
+        },
+        "~a1": {
+          "a0": false,
+          "a1": false,
+          "a2": true,
+          "dx0": true,
+          "dx1": false,
+          "dx2": true,
+          "dy0": false
+        },
+        "~dx0": {
+          "a0": true,
+          "a1": true,
+          "a2": true,
+          "dx0": false,
+          "dx1": false,
+          "dx2": true,
+          "dy0": false
+        }
+      },
+      "mus_drop_witnesses_count": 4,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.0625,
+      "orbit_size": 5,
+      "practical_use": "Inject at every (round, lane, bit i) of SHA-3 R0+R1 joint SAT/GF(2) models (5 cyclic shifts x 25 rows = 125 sites per round!) to extract linear equations on state bits a[i+1], a[i+2] directly from (dx, dy). Clause: (\u00aca1 \u2228 \u00acdx0 \u2228 dx1 \u2228 dy0) \u2014 C99 0-FN guard: `if (!(!a1 || !dx0 || dx1 || dy0)) continue;` (kills 6.25% per site, orbit=5, BCP unit-props=3/4).",
+      "pruning_score": 0.431548,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_sha3_chi5_affine_coset_02",
+      "title": "SHA-3 chi_5 State-to-Differential Affine-Coset Lock",
+      "witness_label": "exhaustive 5x1024=5120 (shift, a, dx) triples of chi_5",
+      "witness_total": 5120
+    },
+    {
+      "bcp_triggers": 5,
+      "c99_filter": "if (!(a1 || a2 || !dx0 || !dx1 || dy0)) continue;",
+      "clause_len": 5,
+      "clause_literals": [
+        {
+          "pol": true,
+          "var": "a1"
+        },
+        {
+          "pol": true,
+          "var": "a2"
+        },
+        {
+          "pol": false,
+          "var": "dx0"
+        },
+        {
+          "pol": false,
+          "var": "dx1"
+        },
+        {
+          "pol": true,
+          "var": "dy0"
+        }
+      ],
+      "cnf_clause": "a1 \u2228 a2 \u2228 \u00acdx0 \u2228 \u00acdx1 \u2228 dy0",
+      "fn_count": 0,
+      "frontier": "sha3",
+      "group": "SHA-3 chi_5 Affine-Coset Linearization (R0+R1)",
+      "lean_params": [
+        {
+          "name": "a",
+          "type": "BitVec 5"
+        },
+        {
+          "name": "dx",
+          "type": "BitVec 5"
+        },
+        {
+          "name": "i",
+          "type": "Nat"
+        }
+      ],
+      "lean_var_map": {
+        "a0": "a.getLsbD (i % 5)",
+        "a1": "a.getLsbD ((i + 1) % 5)",
+        "a2": "a.getLsbD ((i + 2) % 5)",
+        "dx0": "dx.getLsbD (i % 5)",
+        "dx1": "dx.getLsbD ((i + 1) % 5)",
+        "dx2": "dx.getLsbD ((i + 2) % 5)",
+        "dy0": "(chi5 a ^^^ chi5 (a ^^^ dx)).getLsbD (i % 5)"
+      },
+      "model_id": "sha3_chi5_affine_coset",
+      "mus_drop_witnesses": {
+        "a1": {
+          "a0": true,
+          "a1": true,
+          "a2": false,
+          "dx0": true,
+          "dx1": true,
+          "dx2": true,
+          "dy0": false
+        },
+        "a2": {
+          "a0": false,
+          "a1": false,
+          "a2": true,
+          "dx0": true,
+          "dx1": true,
+          "dx2": true,
+          "dy0": false
+        },
+        "dy0": {
+          "a0": false,
+          "a1": false,
+          "a2": false,
+          "dx0": true,
+          "dx1": true,
+          "dx2": true,
+          "dy0": true
+        },
+        "~dx0": {
+          "a0": true,
+          "a1": false,
+          "a2": false,
+          "dx0": false,
+          "dx1": true,
+          "dx2": true,
+          "dy0": false
+        },
+        "~dx1": {
+          "a0": true,
+          "a1": false,
+          "a2": false,
+          "dx0": true,
+          "dx1": false,
+          "dx2": true,
+          "dy0": false
+        }
+      },
+      "mus_drop_witnesses_count": 5,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.03125,
+      "orbit_size": 5,
+      "practical_use": "Inject at every (round, lane, bit i) of SHA-3 R0+R1 joint SAT/GF(2) models (5 cyclic shifts x 25 rows = 125 sites per round!) to extract linear equations on state bits a[i+1], a[i+2] directly from (dx, dy). Clause: (a1 \u2228 a2 \u2228 \u00acdx0 \u2228 \u00acdx1 \u2228 dy0) \u2014 C99 0-FN guard: `if (!(a1 || a2 || !dx0 || !dx1 || dy0)) continue;` (kills 3.12% per site, orbit=5, BCP unit-props=5/5).",
+      "pruning_score": 0.24858,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_sha3_chi5_affine_coset_03",
+      "title": "SHA-3 chi_5 State-to-Differential Affine-Coset Lock",
+      "witness_label": "exhaustive 5x1024=5120 (shift, a, dx) triples of chi_5",
+      "witness_total": 5120
+    },
+    {
+      "bcp_triggers": 5,
+      "c99_filter": "if (!(a1 || !dx0 || dx1 || !dx2 || !dy0)) continue;",
+      "clause_len": 5,
+      "clause_literals": [
+        {
+          "pol": true,
+          "var": "a1"
+        },
+        {
+          "pol": false,
+          "var": "dx0"
+        },
+        {
+          "pol": true,
+          "var": "dx1"
+        },
+        {
+          "pol": false,
+          "var": "dx2"
+        },
+        {
+          "pol": false,
+          "var": "dy0"
+        }
+      ],
+      "cnf_clause": "a1 \u2228 \u00acdx0 \u2228 dx1 \u2228 \u00acdx2 \u2228 \u00acdy0",
+      "fn_count": 0,
+      "frontier": "sha3",
+      "group": "SHA-3 chi_5 Affine-Coset Linearization (R0+R1)",
+      "lean_params": [
+        {
+          "name": "a",
+          "type": "BitVec 5"
+        },
+        {
+          "name": "dx",
+          "type": "BitVec 5"
+        },
+        {
+          "name": "i",
+          "type": "Nat"
+        }
+      ],
+      "lean_var_map": {
+        "a0": "a.getLsbD (i % 5)",
+        "a1": "a.getLsbD ((i + 1) % 5)",
+        "a2": "a.getLsbD ((i + 2) % 5)",
+        "dx0": "dx.getLsbD (i % 5)",
+        "dx1": "dx.getLsbD ((i + 1) % 5)",
+        "dx2": "dx.getLsbD ((i + 2) % 5)",
+        "dy0": "(chi5 a ^^^ chi5 (a ^^^ dx)).getLsbD (i % 5)"
+      },
+      "model_id": "sha3_chi5_affine_coset",
+      "mus_drop_witnesses": {
+        "a1": {
+          "a0": false,
+          "a1": true,
+          "a2": true,
+          "dx0": true,
+          "dx1": false,
+          "dx2": true,
+          "dy0": true
+        },
+        "dx1": {
+          "a0": false,
+          "a1": false,
+          "a2": false,
+          "dx0": true,
+          "dx1": true,
+          "dx2": true,
+          "dy0": true
+        },
+        "~dx0": {
+          "a0": true,
+          "a1": false,
+          "a2": true,
+          "dx0": false,
+          "dx1": false,
+          "dx2": true,
+          "dy0": true
+        },
+        "~dx2": {
+          "a0": false,
+          "a1": false,
+          "a2": false,
+          "dx0": true,
+          "dx1": false,
+          "dx2": false,
+          "dy0": true
+        },
+        "~dy0": {
+          "a0": false,
+          "a1": false,
+          "a2": true,
+          "dx0": true,
+          "dx1": false,
+          "dx2": true,
+          "dy0": false
+        }
+      },
+      "mus_drop_witnesses_count": 5,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.03125,
+      "orbit_size": 5,
+      "practical_use": "Inject at every (round, lane, bit i) of SHA-3 R0+R1 joint SAT/GF(2) models (5 cyclic shifts x 25 rows = 125 sites per round!) to extract linear equations on state bits a[i+1], a[i+2] directly from (dx, dy). Clause: (a1 \u2228 \u00acdx0 \u2228 dx1 \u2228 \u00acdx2 \u2228 \u00acdy0) \u2014 C99 0-FN guard: `if (!(a1 || !dx0 || dx1 || !dx2 || !dy0)) continue;` (kills 3.12% per site, orbit=5, BCP unit-props=5/5).",
+      "pruning_score": 0.24858,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_sha3_chi5_affine_coset_04",
+      "title": "SHA-3 chi_5 State-to-Differential Affine-Coset Lock",
+      "witness_label": "exhaustive 5x1024=5120 (shift, a, dx) triples of chi_5",
+      "witness_total": 5120
+    },
+    {
+      "bcp_triggers": 4,
+      "c99_filter": "if (!(dx0 || dx4 || !p3 || q3)) continue;",
+      "clause_len": 4,
+      "clause_literals": [
+        {
+          "pol": true,
+          "var": "dx0"
+        },
+        {
+          "pol": true,
+          "var": "dx4"
+        },
+        {
+          "pol": false,
+          "var": "p3"
+        },
+        {
+          "pol": true,
+          "var": "q3"
+        }
+      ],
+      "cnf_clause": "dx0 \u2228 dx4 \u2228 \u00acp3 \u2228 q3",
+      "fn_count": 0,
+      "frontier": "sha3",
+      "group": "SHA-3 2-Row ker(theta) + chi_5 Coupling",
+      "lean_params": [
+        {
+          "name": "a",
+          "type": "BitVec 5"
+        },
+        {
+          "name": "b",
+          "type": "BitVec 5"
+        },
+        {
+          "name": "dx",
+          "type": "BitVec 5"
+        }
+      ],
+      "lean_var_map": {
+        "a0": "a.getLsbD 0",
+        "a1": "a.getLsbD 1",
+        "a2": "a.getLsbD 2",
+        "a3": "a.getLsbD 3",
+        "a4": "a.getLsbD 4",
+        "b0": "b.getLsbD 0",
+        "b1": "b.getLsbD 1",
+        "b2": "b.getLsbD 2",
+        "b3": "b.getLsbD 3",
+        "b4": "b.getLsbD 4",
+        "dx0": "dx.getLsbD 0",
+        "dx1": "dx.getLsbD 1",
+        "dx2": "dx.getLsbD 2",
+        "dx3": "dx.getLsbD 3",
+        "dx4": "dx.getLsbD 4",
+        "p0": "(chi5 a ^^^ chi5 (a ^^^ dx)).getLsbD 0",
+        "p1": "(chi5 a ^^^ chi5 (a ^^^ dx)).getLsbD 1",
+        "p2": "(chi5 a ^^^ chi5 (a ^^^ dx)).getLsbD 2",
+        "p3": "(chi5 a ^^^ chi5 (a ^^^ dx)).getLsbD 3",
+        "p4": "(chi5 a ^^^ chi5 (a ^^^ dx)).getLsbD 4",
+        "q0": "(chi5 b ^^^ chi5 (b ^^^ dx)).getLsbD 0",
+        "q1": "(chi5 b ^^^ chi5 (b ^^^ dx)).getLsbD 1",
+        "q2": "(chi5 b ^^^ chi5 (b ^^^ dx)).getLsbD 2",
+        "q3": "(chi5 b ^^^ chi5 (b ^^^ dx)).getLsbD 3",
+        "q4": "(chi5 b ^^^ chi5 (b ^^^ dx)).getLsbD 4"
+      },
+      "model_id": "sha3_ker_theta_2row_chi5",
+      "mus_drop_witnesses": {
+        "dx0": {
+          "a0": true,
+          "a1": false,
+          "a2": false,
+          "a3": true,
+          "a4": true,
+          "b0": false,
+          "b1": false,
+          "b2": true,
+          "b3": false,
+          "b4": false,
+          "dx0": true,
+          "dx1": false,
+          "dx2": true,
+          "dx3": true,
+          "dx4": false,
+          "p0": false,
+          "p1": true,
+          "p2": false,
+          "p3": true,
+          "p4": false,
+          "q0": false,
+          "q1": true,
+          "q2": true,
+          "q3": false,
+          "q4": false
+        },
+        "dx4": {
+          "a0": false,
+          "a1": true,
+          "a2": true,
+          "a3": false,
+          "a4": true,
+          "b0": true,
+          "b1": true,
+          "b2": true,
+          "b3": false,
+          "b4": false,
+          "dx0": false,
+          "dx1": false,
+          "dx2": true,
+          "dx3": true,
+          "dx4": true,
+          "p0": false,
+          "p1": true,
+          "p2": false,
+          "p3": true,
+          "p4": true,
+          "q0": false,
+          "q1": true,
+          "q2": true,
+          "q3": false,
+          "q4": true
+        },
+        "q3": {
+          "a0": false,
+          "a1": true,
+          "a2": false,
+          "a3": true,
+          "a4": false,
+          "b0": true,
+          "b1": true,
+          "b2": true,
+          "b3": false,
+          "b4": false,
+          "dx0": false,
+          "dx1": false,
+          "dx2": true,
+          "dx3": true,
+          "dx4": false,
+          "p0": false,
+          "p1": true,
+          "p2": true,
+          "p3": true,
+          "p4": false,
+          "q0": false,
+          "q1": true,
+          "q2": true,
+          "q3": true,
+          "q4": false
+        },
+        "~p3": {
+          "a0": false,
+          "a1": true,
+          "a2": true,
+          "a3": true,
+          "a4": true,
+          "b0": true,
+          "b1": true,
+          "b2": true,
+          "b3": true,
+          "b4": false,
+          "dx0": false,
+          "dx1": false,
+          "dx2": true,
+          "dx3": false,
+          "dx4": false,
+          "p0": false,
+          "p1": true,
+          "p2": true,
+          "p3": false,
+          "p4": false,
+          "q0": false,
+          "q1": true,
+          "q2": true,
+          "q3": false,
+          "q4": false
+        }
+      },
+      "mus_drop_witnesses_count": 4,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.0625,
+      "orbit_size": 5,
+      "practical_use": "Inject on every 2-row ker(theta) column-parity pair in SHA-3 r=6/r=7 R0/R1 differential search: enforces cross-row output parity coupling (e.g. detecting when chi_5 MUST break ker(theta) and trigger \u03b8 diffusion!). Clause: (dx0 \u2228 dx4 \u2228 \u00acp3 \u2228 q3) \u2014 C99 0-FN guard: `if (!(dx0 || dx4 || !p3 || q3)) continue;` (kills 6.25% per site, orbit=5, BCP unit-props=4/4).",
+      "pruning_score": 0.47619,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_sha3_ker_theta_2row_chi5_01",
+      "title": "SHA-3 2-Row ker(theta) Joint Output Obstruction (dx0 = dx1)",
+      "witness_label": "exhaustive all reachable (dx, dy0, dy1) 2-row ker(theta) triples",
+      "witness_total": 3857
+    },
+    {
+      "bcp_triggers": 5,
+      "c99_filter": "if (!(dx2 || dx3 || p0 || p1 || !q0)) continue;",
+      "clause_len": 5,
+      "clause_literals": [
+        {
+          "pol": true,
+          "var": "dx2"
+        },
+        {
+          "pol": true,
+          "var": "dx3"
+        },
+        {
+          "pol": true,
+          "var": "p0"
+        },
+        {
+          "pol": true,
+          "var": "p1"
+        },
+        {
+          "pol": false,
+          "var": "q0"
+        }
+      ],
+      "cnf_clause": "dx2 \u2228 dx3 \u2228 p0 \u2228 p1 \u2228 \u00acq0",
+      "fn_count": 0,
+      "frontier": "sha3",
+      "group": "SHA-3 2-Row ker(theta) + chi_5 Coupling",
+      "lean_params": [
+        {
+          "name": "a",
+          "type": "BitVec 5"
+        },
+        {
+          "name": "b",
+          "type": "BitVec 5"
+        },
+        {
+          "name": "dx",
+          "type": "BitVec 5"
+        }
+      ],
+      "lean_var_map": {
+        "a0": "a.getLsbD 0",
+        "a1": "a.getLsbD 1",
+        "a2": "a.getLsbD 2",
+        "a3": "a.getLsbD 3",
+        "a4": "a.getLsbD 4",
+        "b0": "b.getLsbD 0",
+        "b1": "b.getLsbD 1",
+        "b2": "b.getLsbD 2",
+        "b3": "b.getLsbD 3",
+        "b4": "b.getLsbD 4",
+        "dx0": "dx.getLsbD 0",
+        "dx1": "dx.getLsbD 1",
+        "dx2": "dx.getLsbD 2",
+        "dx3": "dx.getLsbD 3",
+        "dx4": "dx.getLsbD 4",
+        "p0": "(chi5 a ^^^ chi5 (a ^^^ dx)).getLsbD 0",
+        "p1": "(chi5 a ^^^ chi5 (a ^^^ dx)).getLsbD 1",
+        "p2": "(chi5 a ^^^ chi5 (a ^^^ dx)).getLsbD 2",
+        "p3": "(chi5 a ^^^ chi5 (a ^^^ dx)).getLsbD 3",
+        "p4": "(chi5 a ^^^ chi5 (a ^^^ dx)).getLsbD 4",
+        "q0": "(chi5 b ^^^ chi5 (b ^^^ dx)).getLsbD 0",
+        "q1": "(chi5 b ^^^ chi5 (b ^^^ dx)).getLsbD 1",
+        "q2": "(chi5 b ^^^ chi5 (b ^^^ dx)).getLsbD 2",
+        "q3": "(chi5 b ^^^ chi5 (b ^^^ dx)).getLsbD 3",
+        "q4": "(chi5 b ^^^ chi5 (b ^^^ dx)).getLsbD 4"
+      },
+      "model_id": "sha3_ker_theta_2row_chi5",
+      "mus_drop_witnesses": {
+        "dx2": {
+          "a0": true,
+          "a1": true,
+          "a2": true,
+          "a3": false,
+          "a4": true,
+          "b0": false,
+          "b1": false,
+          "b2": false,
+          "b3": false,
+          "b4": false,
+          "dx0": false,
+          "dx1": false,
+          "dx2": true,
+          "dx3": false,
+          "dx4": true,
+          "p0": false,
+          "p1": false,
+          "p2": false,
+          "p3": true,
+          "p4": true,
+          "q0": true,
+          "q1": false,
+          "q2": false,
+          "q3": false,
+          "q4": true
+        },
+        "dx3": {
+          "a0": false,
+          "a1": true,
+          "a2": false,
+          "a3": false,
+          "a4": false,
+          "b0": true,
+          "b1": false,
+          "b2": true,
+          "b3": false,
+          "b4": false,
+          "dx0": false,
+          "dx1": true,
+          "dx2": false,
+          "dx3": true,
+          "dx4": true,
+          "p0": false,
+          "p1": false,
+          "p2": false,
+          "p3": true,
+          "p4": false,
+          "q0": true,
+          "q1": true,
+          "q2": false,
+          "q3": false,
+          "q4": true
+        },
+        "p0": {
+          "a0": true,
+          "a1": true,
+          "a2": false,
+          "a3": true,
+          "a4": false,
+          "b0": false,
+          "b1": false,
+          "b2": true,
+          "b3": true,
+          "b4": false,
+          "dx0": true,
+          "dx1": false,
+          "dx2": false,
+          "dx3": false,
+          "dx4": true,
+          "p0": true,
+          "p1": false,
+          "p2": false,
+          "p3": true,
+          "p4": false,
+          "q0": true,
+          "q1": false,
+          "q2": false,
+          "q3": false,
+          "q4": true
+        },
+        "p1": {
+          "a0": false,
+          "a1": true,
+          "a2": true,
+          "a3": true,
+          "a4": true,
+          "b0": false,
+          "b1": false,
+          "b2": false,
+          "b3": true,
+          "b4": false,
+          "dx0": true,
+          "dx1": true,
+          "dx2": false,
+          "dx3": false,
+          "dx4": true,
+          "p0": false,
+          "p1": true,
+          "p2": false,
+          "p3": true,
+          "p4": false,
+          "q0": true,
+          "q1": true,
+          "q2": false,
+          "q3": false,
+          "q4": true
+        },
+        "~q0": {
+          "a0": true,
+          "a1": true,
+          "a2": true,
+          "a3": true,
+          "a4": true,
+          "b0": false,
+          "b1": false,
+          "b2": false,
+          "b3": true,
+          "b4": false,
+          "dx0": false,
+          "dx1": false,
+          "dx2": false,
+          "dx3": false,
+          "dx4": true,
+          "p0": false,
+          "p1": false,
+          "p2": false,
+          "p3": true,
+          "p4": true,
+          "q0": false,
+          "q1": false,
+          "q2": false,
+          "q3": false,
+          "q4": true
+        }
+      },
+      "mus_drop_witnesses_count": 5,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.03125,
+      "orbit_size": 5,
+      "practical_use": "Inject on every 2-row ker(theta) column-parity pair in SHA-3 r=6/r=7 R0/R1 differential search: enforces cross-row output parity coupling (e.g. detecting when chi_5 MUST break ker(theta) and trigger \u03b8 diffusion!). Clause: (dx2 \u2228 dx3 \u2228 p0 \u2228 p1 \u2228 \u00acq0) \u2014 C99 0-FN guard: `if (!(dx2 || dx3 || p0 || p1 || !q0)) continue;` (kills 3.12% per site, orbit=5, BCP unit-props=5/5).",
+      "pruning_score": 0.24858,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_sha3_ker_theta_2row_chi5_02",
+      "title": "SHA-3 2-Row ker(theta) Joint Output Obstruction (dx0 = dx1)",
+      "witness_label": "exhaustive all reachable (dx, dy0, dy1) 2-row ker(theta) triples",
+      "witness_total": 3857
+    },
+    {
+      "bcp_triggers": 4,
+      "c99_filter": "if (!(dx2 || dx3 || p0 || !q0 || q1)) continue;",
+      "clause_len": 5,
+      "clause_literals": [
+        {
+          "pol": true,
+          "var": "dx2"
+        },
+        {
+          "pol": true,
+          "var": "dx3"
+        },
+        {
+          "pol": true,
+          "var": "p0"
+        },
+        {
+          "pol": false,
+          "var": "q0"
+        },
+        {
+          "pol": true,
+          "var": "q1"
+        }
+      ],
+      "cnf_clause": "dx2 \u2228 dx3 \u2228 p0 \u2228 \u00acq0 \u2228 q1",
+      "fn_count": 0,
+      "frontier": "sha3",
+      "group": "SHA-3 2-Row ker(theta) + chi_5 Coupling",
+      "lean_params": [
+        {
+          "name": "a",
+          "type": "BitVec 5"
+        },
+        {
+          "name": "b",
+          "type": "BitVec 5"
+        },
+        {
+          "name": "dx",
+          "type": "BitVec 5"
+        }
+      ],
+      "lean_var_map": {
+        "a0": "a.getLsbD 0",
+        "a1": "a.getLsbD 1",
+        "a2": "a.getLsbD 2",
+        "a3": "a.getLsbD 3",
+        "a4": "a.getLsbD 4",
+        "b0": "b.getLsbD 0",
+        "b1": "b.getLsbD 1",
+        "b2": "b.getLsbD 2",
+        "b3": "b.getLsbD 3",
+        "b4": "b.getLsbD 4",
+        "dx0": "dx.getLsbD 0",
+        "dx1": "dx.getLsbD 1",
+        "dx2": "dx.getLsbD 2",
+        "dx3": "dx.getLsbD 3",
+        "dx4": "dx.getLsbD 4",
+        "p0": "(chi5 a ^^^ chi5 (a ^^^ dx)).getLsbD 0",
+        "p1": "(chi5 a ^^^ chi5 (a ^^^ dx)).getLsbD 1",
+        "p2": "(chi5 a ^^^ chi5 (a ^^^ dx)).getLsbD 2",
+        "p3": "(chi5 a ^^^ chi5 (a ^^^ dx)).getLsbD 3",
+        "p4": "(chi5 a ^^^ chi5 (a ^^^ dx)).getLsbD 4",
+        "q0": "(chi5 b ^^^ chi5 (b ^^^ dx)).getLsbD 0",
+        "q1": "(chi5 b ^^^ chi5 (b ^^^ dx)).getLsbD 1",
+        "q2": "(chi5 b ^^^ chi5 (b ^^^ dx)).getLsbD 2",
+        "q3": "(chi5 b ^^^ chi5 (b ^^^ dx)).getLsbD 3",
+        "q4": "(chi5 b ^^^ chi5 (b ^^^ dx)).getLsbD 4"
+      },
+      "model_id": "sha3_ker_theta_2row_chi5",
+      "mus_drop_witnesses": {
+        "dx2": {
+          "a0": false,
+          "a1": false,
+          "a2": false,
+          "a3": false,
+          "a4": false,
+          "b0": true,
+          "b1": true,
+          "b2": false,
+          "b3": true,
+          "b4": false,
+          "dx0": false,
+          "dx1": true,
+          "dx2": true,
+          "dx3": false,
+          "dx4": true,
+          "p0": false,
+          "p1": true,
+          "p2": false,
+          "p3": false,
+          "p4": false,
+          "q0": true,
+          "q1": false,
+          "q2": true,
+          "q3": true,
+          "q4": true
+        },
+        "dx3": {
+          "a0": true,
+          "a1": false,
+          "a2": true,
+          "a3": false,
+          "a4": false,
+          "b0": false,
+          "b1": false,
+          "b2": false,
+          "b3": true,
+          "b4": false,
+          "dx0": true,
+          "dx1": true,
+          "dx2": false,
+          "dx3": true,
+          "dx4": true,
+          "p0": false,
+          "p1": true,
+          "p2": false,
+          "p3": false,
+          "p4": false,
+          "q0": true,
+          "q1": false,
+          "q2": true,
+          "q3": true,
+          "q4": true
+        },
+        "p0": {
+          "a0": true,
+          "a1": true,
+          "a2": true,
+          "a3": true,
+          "a4": true,
+          "b0": true,
+          "b1": false,
+          "b2": false,
+          "b3": false,
+          "b4": false,
+          "dx0": true,
+          "dx1": false,
+          "dx2": false,
+          "dx3": false,
+          "dx4": true,
+          "p0": true,
+          "p1": false,
+          "p2": false,
+          "p3": false,
+          "p4": false,
+          "q0": true,
+          "q1": false,
+          "q2": true,
+          "q3": true,
+          "q4": true
+        },
+        "q1": {
+          "a0": false,
+          "a1": true,
+          "a2": false,
+          "a3": true,
+          "a4": true,
+          "b0": true,
+          "b1": true,
+          "b2": true,
+          "b3": false,
+          "b4": false,
+          "dx0": false,
+          "dx1": true,
+          "dx2": false,
+          "dx3": false,
+          "dx4": true,
+          "p0": false,
+          "p1": true,
+          "p2": false,
+          "p3": false,
+          "p4": false,
+          "q0": true,
+          "q1": true,
+          "q2": true,
+          "q3": true,
+          "q4": true
+        },
+        "~q0": {
+          "a0": false,
+          "a1": true,
+          "a2": true,
+          "a3": true,
+          "a4": true,
+          "b0": true,
+          "b1": false,
+          "b2": false,
+          "b3": false,
+          "b4": false,
+          "dx0": false,
+          "dx1": false,
+          "dx2": false,
+          "dx3": false,
+          "dx4": true,
+          "p0": false,
+          "p1": false,
+          "p2": false,
+          "p3": false,
+          "p4": true,
+          "q0": false,
+          "q1": false,
+          "q2": true,
+          "q3": true,
+          "q4": true
+        }
+      },
+      "mus_drop_witnesses_count": 5,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.03125,
+      "orbit_size": 5,
+      "practical_use": "Inject on every 2-row ker(theta) column-parity pair in SHA-3 r=6/r=7 R0/R1 differential search: enforces cross-row output parity coupling (e.g. detecting when chi_5 MUST break ker(theta) and trigger \u03b8 diffusion!). Clause: (dx2 \u2228 dx3 \u2228 p0 \u2228 \u00acq0 \u2228 q1) \u2014 C99 0-FN guard: `if (!(dx2 || dx3 || p0 || !q0 || q1)) continue;` (kills 3.12% per site, orbit=5, BCP unit-props=4/5).",
+      "pruning_score": 0.227273,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_sha3_ker_theta_2row_chi5_03",
+      "title": "SHA-3 2-Row ker(theta) Joint Output Obstruction (dx0 = dx1)",
+      "witness_label": "exhaustive all reachable (dx, dy0, dy1) 2-row ker(theta) triples",
+      "witness_total": 3857
+    },
+    {
+      "bcp_triggers": 5,
+      "c99_filter": "if (!(dy0 || dy1 || dy2 || dy3 || dy4)) continue;",
+      "clause_len": 5,
+      "clause_literals": [
+        {
+          "pol": true,
+          "var": "dy0"
+        },
+        {
+          "pol": true,
+          "var": "dy1"
+        },
+        {
+          "pol": true,
+          "var": "dy2"
+        },
+        {
+          "pol": true,
+          "var": "dy3"
+        },
+        {
+          "pol": true,
+          "var": "dy4"
+        }
+      ],
+      "cnf_clause": "dy0 \u2228 dy1 \u2228 dy2 \u2228 dy3 \u2228 dy4",
+      "fn_count": 0,
+      "frontier": "sha3",
+      "group": "SHA-3 R1 Row-Packing (dx = 0x1f)",
+      "lean_params": [
+        {
+          "name": "a",
+          "type": "BitVec 5"
+        }
+      ],
+      "lean_var_map": {
+        "a0": "a.getLsbD 0",
+        "a1": "a.getLsbD 1",
+        "a2": "a.getLsbD 2",
+        "a3": "a.getLsbD 3",
+        "a4": "a.getLsbD 4",
+        "dy0": "(chi5 a ^^^ chi5 (a ^^^ 0x1f#5)).getLsbD 0",
+        "dy1": "(chi5 a ^^^ chi5 (a ^^^ 0x1f#5)).getLsbD 1",
+        "dy2": "(chi5 a ^^^ chi5 (a ^^^ 0x1f#5)).getLsbD 2",
+        "dy3": "(chi5 a ^^^ chi5 (a ^^^ 0x1f#5)).getLsbD 3",
+        "dy4": "(chi5 a ^^^ chi5 (a ^^^ 0x1f#5)).getLsbD 4"
+      },
+      "model_id": "sha3_chi5_dx1f_rowpack",
+      "mus_drop_witnesses": {
+        "dy0": {
+          "a0": true,
+          "a1": false,
+          "a2": false,
+          "a3": true,
+          "a4": false,
+          "dy0": true,
+          "dy1": false,
+          "dy2": false,
+          "dy3": false,
+          "dy4": false
+        },
+        "dy1": {
+          "a0": true,
+          "a1": false,
+          "a2": true,
+          "a3": true,
+          "a4": false,
+          "dy0": false,
+          "dy1": true,
+          "dy2": false,
+          "dy3": false,
+          "dy4": false
+        },
+        "dy2": {
+          "a0": true,
+          "a1": false,
+          "a2": true,
+          "a3": false,
+          "a4": false,
+          "dy0": false,
+          "dy1": false,
+          "dy2": true,
+          "dy3": false,
+          "dy4": false
+        },
+        "dy3": {
+          "a0": true,
+          "a1": false,
+          "a2": true,
+          "a3": false,
+          "a4": true,
+          "dy0": false,
+          "dy1": false,
+          "dy2": false,
+          "dy3": true,
+          "dy4": false
+        },
+        "dy4": {
+          "a0": false,
+          "a1": false,
+          "a2": true,
+          "a3": false,
+          "a4": true,
+          "dy0": false,
+          "dy1": false,
+          "dy2": false,
+          "dy3": false,
+          "dy4": true
+        }
+      },
+      "mus_drop_witnesses_count": 5,
+      "mus_minimal": true,
+      "naive_kill_frac": 0.03125,
+      "orbit_size": 5,
+      "practical_use": "Inject whenever a SHA-3 R1/R2 row has full 5-bit activity dx = 0x1f (kills forbidden dy bit combinations instantly in SAT/C99 row-packing DP). Clause: (dy0 \u2228 dy1 \u2228 dy2 \u2228 dy3 \u2228 dy4) \u2014 C99 0-FN guard: `if (!(dy0 || dy1 || dy2 || dy3 || dy4)) continue;` (kills 3.12% per site, orbit=5, BCP unit-props=5/5).",
+      "pruning_score": 0.24858,
+      "sat_check_unsat": true,
+      "theorem_name": "mus_sha3_chi5_dx1f_rowpack_01",
+      "title": "SHA-3 chi_5 Full-Row (dx = 0x1f) Output Obstruction",
+      "witness_label": "exhaustive 32/32 inputs of chi_5(a) ^ chi_5(a ^ 0x1f)",
+      "witness_total": 32
+    }
+  ]
+}

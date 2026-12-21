@@ -29,6 +29,7 @@ W45_UNIT = Path(os.environ.get("W45_UNIT_BIN", str(ROOT / "build" / "test_fiber_
 
 W45_SO = PLUGIN_DIR / "libfiber_sha256_w45_v65.so"
 B3_SO = PLUGIN_DIR / "libfiber_blake3_r3_h78.so"
+B3_G0G4_SO = PLUGIN_DIR / "libfiber_blake3_g0g4.so"
 FUSE_SO = PLUGIN_DIR / "libfiber_fuse_sfs_mitm.so"
 
 sys.path.insert(0, str(ROOT / "tools"))
@@ -500,6 +501,132 @@ class TestFiberPluginsAndFixes(unittest.TestCase):
             )
             self.assertEqual(r_43.returncode, 0, r_43.stdout + r_43.stderr)
             self.assertIn("faults=0", r_43.stdout)
+
+    def test_plugin_blake3_g0g4_abi_and_cuts(self):
+        self.assertTrue(B3_G0G4_SO.is_file(), f"missing {B3_G0G4_SO}")
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+
+            # Synthetic 4-word R0_Col G1 CNF (role=cut) with intentionally mismatched c2A != c2B -> alg_cuts=1.
+            def write_g1_cnf(path: Path, role: str, m2: int, m3: int) -> None:
+                nv = 0
+                clauses: list[list[int]] = []
+                wvars: dict[str, list[int]] = {}
+                vals = {"cv1": B3REF.IV[1], "cv5": B3REF.IV[5], "m2": m2, "m3": m3}
+                for nm, val in vals.items():
+                    vs = list(range(nv + 1, nv + 33))
+                    nv += 32
+                    wvars[nm] = vs
+                    for b, v in enumerate(vs):
+                        clauses.append([v if ((val >> b) & 1) else -v])
+                hdr = ["c fiber_meta flags 10"]
+                for nm, vs in wvars.items():
+                    hdr.append(f"c fiber_trunk {nm} " + " ".join(str(x) for x in vs) + f" role={role}")
+                hdr.append("c fiber_trigger 0 cv1 cv5 m2 m3")
+                hdr.append(f"p cnf {nv} {len(clauses)}")
+                path.write_text("\n".join(hdr + [" ".join(str(x) for x in cl) + " 0" for cl in clauses]) + "\n")
+
+            # 1) role=cut -> exact algebraic G1 c2A != c2B cut (alg_cuts=1, faults=0, rej_inv=0).
+            cnf_cut = tdp / "g0g4_g1_cut.cnf"
+            write_g1_cnf(cnf_cut, "cut", 0x12345678, 0x9ABCDEF0)
+            r_alg = subprocess.run(
+                [
+                    str(SHAMAN), "-q",
+                    "--fiber-plugin", str(B3_G0G4_SO),
+                    "--fiber-max-cut-lits", "128",
+                    "--fiber-args", "flags=10,max_cut_lits=128",
+                    "--time=10", str(cnf_cut),
+                ],
+                capture_output=True, text=True, timeout=20,
+            )
+            self.assertEqual(r_alg.returncode, 0, r_alg.stdout + r_alg.stderr)
+            self.assertIn("alg_cuts=1", r_alg.stdout)
+            self.assertIn("faults=0", r_alg.stdout)
+            self.assertIn("rej_inv=0", r_alg.stdout)
+
+            # 2) role=free -> cleanly downgraded to forgettable diversity kick (alg_cuts=0, kicks=1).
+            cnf_free = tdp / "g0g4_g1_free.cnf"
+            write_g1_cnf(cnf_free, "free", 0x12345678, 0x9ABCDEF0)
+            r_free = subprocess.run(
+                [
+                    str(SHAMAN), "-q",
+                    "--fiber-plugin", str(B3_G0G4_SO),
+                    "--fiber-max-cut-lits", "128",
+                    "--fiber-args", "flags=10,max_cut_lits=128",
+                    "--time=10", str(cnf_free),
+                ],
+                capture_output=True, text=True, timeout=20,
+            )
+            self.assertEqual(r_free.returncode, 0, r_free.stdout + r_free.stderr)
+            self.assertIn("alg_cuts=0", r_free.stdout)
+            self.assertIn("kicks=1", r_free.stdout)
+            self.assertIn("faults=0", r_free.stdout)
+
+            # 3) Theorem 14 t0 trigger (r1_c2_c2 bit19 == bit20) -> 2-lit forgettable kick (kicks=1, faults=0).
+            cnf_t0 = tdp / "g0g4_t0_s10.cnf"
+            vs = list(range(1, 33))
+            cls_t0 = [[v if ((0x00180000 >> b) & 1) else -v] for b, v in enumerate(vs)]
+            hdr_t0 = [
+                "c fiber_meta flags 10",
+                "c fiber_trunk r1_c2_c2 " + " ".join(str(x) for x in vs) + " role=free",
+                "c fiber_trigger 0 r1_c2_c2",
+                f"p cnf 32 {len(cls_t0)}",
+            ]
+            cnf_t0.write_text("\n".join(hdr_t0 + [" ".join(str(x) for x in cl) + " 0" for cl in cls_t0]) + "\n")
+            r_t0 = subprocess.run(
+                [
+                    str(SHAMAN), "-q",
+                    "--fiber-plugin", str(B3_G0G4_SO),
+                    "--fiber-args", "flags=10",
+                    "--time=10", str(cnf_t0),
+                ],
+                capture_output=True, text=True, timeout=20,
+            )
+            self.assertEqual(r_t0.returncode, 0, r_t0.stdout + r_t0.stderr)
+            self.assertIn("kicks=1", r_t0.stdout)
+            self.assertIn("faults=0", r_t0.stdout)
+
+            # 4) Verify blake3_shaman_fiber loads libfiber_blake3_g0g4.so cleanly with Blake3ShaProp.
+            r1_cnf = tdp / "b3_r1_g0g4.cnf"
+            subprocess.run(
+                [
+                    sys.executable, str(ROOT / "blake3" / "gen_blake3_cnf.py"),
+                    "--mode", "collide", "--rounds", "1", "--len1", "64", "--len2", "64",
+                    "--trunc-bits", "256", "--out", str(r1_cnf),
+                ],
+                check=True, capture_output=True, text=True, timeout=30,
+            )
+            raw_r1 = r1_cnf.read_text().splitlines()
+            p_idx = next(i for i, ln in enumerate(raw_r1) if ln.startswith("p cnf "))
+            extra_hdr = [
+                "c fiber_meta flags 10",
+                "c fiber_trunk r1_c2_c2 " + " ".join(str(v) for v in range(1, 33)) + " role=free",
+                "c fiber_trigger 0 r1_c2_c2",
+            ]
+            r1_cnf.write_text("\n".join(raw_r1[:p_idx] + extra_hdr + raw_r1[p_idx:]) + "\n")
+            r_b3f = subprocess.run(
+                [
+                    str(B3_FIBER), "--quiet", "--fiber-plugin", str(B3_G0G4_SO),
+                    "--fiber-args", "flags=10",
+                    "--time=5", str(r1_cnf),
+                ],
+                capture_output=True, text=True, timeout=20,
+            )
+            self.assertIn(r_b3f.returncode, (0, 10), r_b3f.stdout + r_b3f.stderr)
+            self.assertIn("faults=0", r_b3f.stderr)
+            self.assertIn("rej_inv=0", r_b3f.stderr)
+
+            # 5) Invalid max_cut_lits cleanly rejected (rc=2).
+            r_bad = subprocess.run(
+                [
+                    str(SHAMAN), "-q",
+                    "--fiber-plugin", str(B3_G0G4_SO),
+                    "--fiber-args", "max_cut_lits=0",
+                    str(cnf_t0),
+                ],
+                capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(r_bad.returncode, 2, r_bad.stdout + r_bad.stderr)
 
 
 if __name__ == "__main__":

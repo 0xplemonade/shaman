@@ -5,8 +5,8 @@
 Build targets (from repo root):
 ```bash
 make plugins            # demo plugins (toy_planted_sat, blake3_slide_demo)
-make plugins-prod       # 4 production plugins (w45_v65, w79_voltron, blake3_r3_h78, fuse_sfs_mitm)
-make plugins-all        # all 6 plugins
+make plugins-prod       # 5 production plugins (w45_v65, w79_voltron, blake3_r3_h78, blake3_g0g4, fuse_sfs_mitm)
+make plugins-all        # all 7 plugins
 make test-fiber-plugins # builds blake3_shaman_fiber + runs KAT/soundness/regression suite
 ```
 
@@ -14,7 +14,8 @@ make test-fiber-plugins # builds blake3_shaman_fiber + runs KAT/soundness/regres
 
 | Plugin | Build Artifact | Purpose | Measured Result (Prior Verified Runs) |
 |---|---|---|---|
-| `fiber_sha256_w79_voltron.cpp` (+ `closer_v7p5_embed.{c,h}`) | `build/libfiber_sha256_w79_voltron.so` | Closed-loop Wave-79 `< 75g` R=39 Voltron closer (`M1` `ok26`, `M2` `F3_r13`, `M3` `F2_ac+M9_u2`, `M4` `d12==0`-guarded `b18` gap-jump, `M5` exact 4-state `(bw, c10)` `T=0` Inverse-MITM) + `alg_block_dead=1` `cap6` dedup | **`2.78×–4.70×`** unique `cap6/min` vs external `shaman P1_R1` (`120s` `CH18V18` A/B); **`199.4×`** Stage-5 `m4pass` kill; `kat190324 = 124/124` wins & `124/124` `full39`; `0` ASan/UBSan/LSan errors |
+| `fiber_sha256_w79_voltron.cpp` (+ `closer_v7p5_embed.{c,h}`) | `build/libfiber_sha256_w79_voltron.so` | Closed-loop Wave-79/81 `< 75g` R=39 Voltron closer (`M1` `ok26`, `M2` `F3_r13`, `M3` `F2_ac+M9_u2`, `M4` `d12==0`-guarded `b18` gap-jump, `M5` exact 4-state `(bw, c10)` `T=0` Inverse-MITM, **Wave-81 `zeffScreen` + `zeroRunScreen` + `F3_ac+R11+b31`**) + `alg_block_dead=1` `cap6` dedup | **`2.78×–4.70×`** unique `cap6/min` vs external `shaman P1_R1`; **`199.4×`** Stage-5 `m4pass` kill; **`736/736` (`100%`)** dead `<75g` `d706f2323d` S4 kill (`0.17 ns/call` `zeffScreen`); `kat190324 = 124/124` wins & `124/124` `full39`; `0` FN & `0` ASan/UBSan/LSan errors |
+| `fiber_blake3_g0g4.c` | `build/libfiber_blake3_g0g4.so` | Portable C99 BLAKE3 `r=3` `hw2_k15_j3` (`z2 = 0x80080000`) `G0<->G4` coupled Tier-0/1 oracle (`t0` Theorem-14 `s10`, `t1` `r0_c0_c2`, `t2` `R0_D6`, `t3` `R1_D4`, `t4` exact algebraic `R0_Col G1 c2A == c2B`, `t5` early `R0_Col G0`) | Lifted matched `2T` real-IV `6/8` runs from **`1/4` baseline → `4/4` SAT** (`12.45–19.02s`); `0` invalid cuts, `0` faults; `-std=c99 -O3 -Wall -Wextra -Werror` |
 | `fiber_sha256_w45_v65.cpp` (+ `closer_v65_embed.{c,h}`) | `build/libfiber_sha256_w45_v65.so` | Closed-loop Wave-45 Stage-A + thread-safe embedded S46 `closer_v65` (`--allow-carried-w12=1`) + tiered `6D_goldmine` auto-storm | **`50.34×` exact** (`50.0×` rounded) `caps/min-cpu` (`39.52` vs `0.79`), **`44.79×`** distinct trunks/min-cpu, `1.19%` probe CPU overhead, `kat190324 = 124/124` wins / `72/72` `full39` |
 | `fiber_blake3_r3_h78.cpp` | `build/libfiber_blake3_r3_h78.so` | BLAKE3 `r=3` `{2,3,11,13}` oracle: H78 `4mask` `(a1, a2)` collapse + H89 `G1/G4` separation + H16b `0fff_1001` `m[3]` lock | `B1`: **`2.82×`** vs pre-pinned (`1.45×` vs plain); `B3` hard `m11,m13`-FREE `2T`: `SAT 36.50s` vs `UNK 90.24s` (**`>2.47×`**); `25/25` Release + ASan gates |
 | `fiber_fuse_sfs_mitm.cpp` | `build/libfiber_fuse_sfs_mitm.so` | Generalized `FUSE-R` (`41R`/`42R`/`43R`/`44R`) SFS base-core verifier (`C1..C5+S1_A+S1_B`) + backward `s1^{-1}` Rao-Blackwellized fertility scorer | `41R`: `1,876/1,876` exact replay (`415.7 t1/s`); `42R`: `3,539/3,539` exact replay (`514.3 t1/s`); `0` overlap w/ published witnesses |
@@ -65,6 +66,15 @@ build/shaman --fiber-plugin build/libfiber_sha256_w45_v65.so \
 
 **Caveats:** Keeping CaDiCaL alive across SAT models drove the `50.34×` throughput gain, at the cost of lower `A15` diversity (`uniq_a15 = 3` across `89` distinct trunks in a `152 s` run); consider periodic randomized restarts or an `A15` diversity cap on long fleet runs. Pair `tier >= 2` survivors logged to `goldmine_ledger` with pinned `6D_goldmine` workers for guaranteed `M=30/60/300` depth.
 
+### BLAKE3 `r=3` `G0<->G4` Coupled Plugin (`libfiber_blake3_g0g4.so`)
+```bash
+make plugins-prod
+make -C blake3 build/blake3_shaman_fiber
+blake3/build/blake3_shaman_fiber --fiber-plugin build/libfiber_blake3_g0g4.so \
+  --fiber-args="flags=10,main_c2=1,max_cut_lits=128" --threads=2 --share=2 instance.cnf
+```
+Only exact `R0_Col G1 c2A != c2B` (with all four words `role=cut`) emits `SHAMAN_CUT_ALGEBRAIC`; all empirical masks (`t0..t3, t5`) emit forgettable `SHAMAN_CUT_DIVERSITY_KICK` clauses. Level-0 constants (`vars[b] <= 0`) are skipped automatically.
+
 ### BLAKE3 `r=3` H78 Workflow (`blake3/build/blake3_shaman_fiber`)
 ```bash
 make -C blake3 build/blake3_shaman_fiber
@@ -80,4 +90,5 @@ Hard `r=3` CNFs require `Blake3ShaProp` carry-DP inside `blake3_shaman_fiber` (r
 - **Lamb (`@lamb356`)** — Cube-and-Scan async architecture critique, `|S12|` Superconductor law, Goldilocks DNA laws, and 4-bit `E15` LNS collapse.
 - **`@omergoldz` (Omer Goldzweig)** — `{2, 3, 11, 13}` 3-round BLAKE3 collision skeleton (zero external prefixes or witnesses are embedded or reused).
 - **Devon Jonte (`devonjonte/hash-collision-frontier`)** — 3-state signed-modular BLAKE3 abstraction, exact `adp` scorers, guardrails, and decoupling lineage.
+- **`Zz-Crypt`** — SHA-3-256 `r=6` (`PR #1963`).
 - **AIMind** (`FUSE-27` 40R SFS), **Li–Liu–Wang** (EUROCRYPT 2024, 39-step SFS), and **Mendel–Nad–Schläffer** (EUROCRYPT 2013, 38-step SFS).

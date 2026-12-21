@@ -31,7 +31,7 @@ build/shaman: $(OBJ) $(CADICAL)/build/libcadical.a
 
 plugins: build/libfiber_toy_planted_sat.so build/libfiber_blake3_slide_demo.so
 
-plugins-prod: build/libfiber_sha256_w45_v65.so build/libfiber_sha256_w79_voltron.so build/libfiber_blake3_r3_h78.so build/libfiber_fuse_sfs_mitm.so
+plugins-prod: build/libfiber_sha256_w45_v65.so build/libfiber_sha256_w79_voltron.so build/libfiber_blake3_r3_h78.so build/libfiber_blake3_g0g4.so build/libfiber_fuse_sfs_mitm.so
 
 plugins-all: plugins plugins-prod
 
@@ -62,6 +62,10 @@ build/libfiber_sha256_w79_voltron.so: plugins/fiber_sha256_w79_voltron.cpp build
 build/libfiber_blake3_r3_h78.so: plugins/fiber_blake3_r3_h78.cpp src/shaman_fiber_oracle.h
 	@mkdir -p build
 	$(CXX) -O2 -std=c++17 -fPIC -shared -Wall -Wextra -Werror -Isrc $< -o $@
+
+build/libfiber_blake3_g0g4.so: plugins/fiber_blake3_g0g4.c src/shaman_fiber_oracle.h
+	@mkdir -p build
+	$(CC) -O3 -std=c99 -fPIC -shared -Wall -Wextra -Werror -Isrc $< -o $@
 
 build/libfiber_fuse_sfs_mitm.so: plugins/fiber_fuse_sfs_mitm.cpp src/shaman_fiber_oracle.h
 	@mkdir -p build

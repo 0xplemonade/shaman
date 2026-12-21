@@ -57,6 +57,9 @@ typedef struct {
     int gapjump;
     int mitm4;
     int mitm4_d12_nonzero;
+    /* Wave-81 Lean-4-proved 0-FN multiplier toggles (default 1 via --voltron=1) */
+    int f3_ac_r11_b31;
+    int zeff_screen;
     uint64_t lim_el11_per_w16;
     uint64_t lim_el10_per_el11;
     uint64_t lim_el9_per_el10;
@@ -93,6 +96,8 @@ typedef struct {
     uint64_t f2acm9_calls, f2acm9_kills, f2u2_calls, f2u2_kills;
     uint64_t gapjump_checks, gapjump_kills;
     uint64_t mitm4_calls, mitm4_pass, mitm4_d12_z, mitm4_d12_nz_hits, mitm4_xw_uniq;
+    uint64_t f3ac_calls, f3ac_kills;
+    uint64_t zeff_calls, zeff_kills;
     uint64_t w61b_fail, dw12_fail, dp12_ht_collisions;
     uint64_t uniq_w17, uniq_ge20;
     CloserV75Win first_win;
@@ -103,6 +108,24 @@ int closer_v7p5_lib_init(void);
 
 /* Run built-in Voltron kernel self-test (returns 0 on PASS). */
 int closer_v7p5_lib_selftest_voltron(void);
+
+/* Wave-81 pure-C99 Lean-4-proved 0-FN Stage-4/5/6 screens (thread-safe, zero heap):
+ *   - v75_true_active_mask: exact active E8L mask (el10 ^ er10) across ALL 32 bits
+ *     (no bit-31 exception; |Im(dW[18])| = 2^popcount(el10 ^ er10)).
+ *   - v75_zeff_screen: 0.17 ns/call E9-free screen for dW[18] == T using rhs11 = dCh(E10,E9,E8) - T;
+ *     0-FN whenever ctz(xE9) >= min(c9, 31) (pass c9 = 32 when dE9 == 0).
+ *   - v75_zero_run_screen: 3-instruction screen for fixed (xe10, rbase, target).
+ *   - v75_f3_ac_r11_b31_check: iterative arc-consistency across (R13, R12, B10, R11, dS1(E9), dS1(E10))
+ *     + exact bit-31 A6/dE9[31] coupling. Note: rhs_r11_s4 MUST be (dE11 - dW11), NOT subtracting dS1(E10).
+ *   Credits: Lamb (@lamb356), Dariia Porechna (@dariolina, Yukon ef0e26f8-c821-488c-9326-8eaf0b223028),
+ *   CyberAxe (@Jbenisek). */
+uint32_t v75_true_active_mask(uint32_t el10, uint32_t er10);
+int v75_zeff_screen(uint32_t el10, uint32_t er10, int c9, uint32_t rhs11);
+int v75_zero_run_screen(uint32_t xe10, uint32_t rbase, uint32_t target);
+int v75_f3_ac_r11_b31_check(uint32_t el11, uint32_t er11, uint32_t e12l, uint32_t e12r,
+                            uint32_t rhs_r13, uint32_t rhs_r12, uint32_t rhs_r11_s4,
+                            uint32_t de9_lo31, uint32_t dE10, uint32_t k_a6,
+                            int a7_31_xor_top, int use_r11, int use_ac, int use_b31);
 
 /* Opaque reusable per-thread scratch context. */
 typedef struct CloserV75Handle CloserV75Handle;
