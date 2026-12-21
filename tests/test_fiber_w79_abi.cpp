@@ -191,6 +191,75 @@ int main(int argc, char **argv) {
   assert(s1 == SHAMAN_FIBER_PROMOTE && k1 == 64 && k2 == 0);
 
   // 7) 2-thread concurrent Tier-2 stress on a fresh ctx (min_he11=1, req_odd=0 for kat190324's hwE11=12, ctz11=7 wins!)
+  //    Also verify req_odd=0 does NOT reject even-dE11 (b0b0) trunks when AL8..AR10 are present,
+  //    while req_odd=1 (default) still rejects them with a cap6 drop.
+  {
+    static const char *b0_names[23] = {
+        "AL14", "AR14", "AL15", "AR15", "AL16", "AR16",
+        "AL17", "EL15", "ER15", "EL16", "ER16", "EL17", "ER17", "WL17",
+        "S17G", "EL12", "ER12",
+        "AL8", "AR8", "AL9", "AR9", "AL10", "AR10"
+    };
+    ShamanTrunkWord b0_words[23]{};
+    int32_t nv = 1;
+    for (int i = 0; i < 23; i++) {
+      b0_words[i].name = b0_names[i];
+      b0_words[i].role = (i < 6) ? SHAMAN_TRUNK_ROLE_CUT : SHAMAN_TRUNK_ROLE_FREE;
+      for (int b = 0; b < 32; b++) b0_words[i].vars[b] = nv++;
+    }
+    const char *bmkeys[5] = {"hw_a14_min", "hw_a14_max", "xa14_msb1", "max_he12", "min_e12_00"};
+    const char *bmvals[5] = {"1", "3", "1", "32", "0"};
+    ShamanTrunkSchema b0_schema{};
+    b0_schema.words = b0_words;
+    b0_schema.n_words = 23;
+    b0_schema.meta_keys = bmkeys;
+    b0_schema.meta_vals = bmvals;
+    b0_schema.n_meta = 5;
+    uint32_t bkm[23], bvb[23];
+    std::memset(bkm, 0, sizeof(bkm));
+    std::memset(bvb, 0, sizeof(bvb));
+    for (int i = 0; i < 14; i++) set_word(bkm, bvb, i, a07_k10[i]);
+    set_word(bkm, bvb, 14, a07_gbits);
+    set_word(bkm, bvb, 15, 0xFFFFFFFFu);
+    set_word(bkm, bvb, 16, 0xFFFFFFFEu);
+    // AL8=0, AR8=0x80000000, AL9=AR9=0, AL10=0, AR10=2 => hw_xA10=1 (passes hw_xA10),
+    // dS0_A10=S0(2)=0x80100800, dmaj10=0 => dE11=0x7feff800 (ctz=11, even b0b0!).
+    set_word(bkm, bvb, 17, 0x00000000u);
+    set_word(bkm, bvb, 18, 0x80000000u);
+    set_word(bkm, bvb, 19, 0x00000000u);
+    set_word(bkm, bvb, 20, 0x00000000u);
+    set_word(bkm, bvb, 21, 0x00000000u);
+    set_word(bkm, bvb, 22, 0x00000002u);
+    ShamanTrunkState bst{};
+    bst.n_words = 23; bst.known_mask = bkm; bst.val_bits = bvb; bst.trigger_id = UINT32_MAX;
+    auto check_b0b0 = [&](int req_odd_val, std::string &stats_out) -> ShamanFiberStatus {
+      std::string sp = std::string(out_dir) + "/b0b0_req_odd_" + std::to_string(req_odd_val) + ".json";
+      std::remove(sp.c_str());
+      std::string bargs = "voltron=1,rr=1,max_secs=2.0,max_he12=32,min_he11=1,req_odd="
+                          + std::to_string(req_odd_val) + ",block_mode=cap6,use_w17_lock=0,stats_file=" + sp;
+      void *bctx = pl->init(&b0_schema, bargs.c_str());
+      assert(bctx != nullptr);
+      std::vector<int32_t> bcb(2048, 0);
+      ShamanCutOut bco{};
+      bco.lits = bcb.data(); bco.cap = (uint32_t) bcb.size();
+      ShamanFiberSurvivor bsv{};
+      double bf = 0.0; uint64_t bth = 0;
+      ShamanFiberStatus bs = pl->tier1_trunk_check(bctx, &bst, &bf, &bth, &bco, &bsv);
+      pl->tier2_cancel(bctx);
+      pl->shutdown(bctx);
+      std::ifstream bsf(sp);
+      stats_out.assign((std::istreambuf_iterator<char>(bsf)), std::istreambuf_iterator<char>());
+      return bs;
+    };
+    std::string st_odd, st_b0;
+    ShamanFiberStatus bs_odd = check_b0b0(1, st_odd);
+    ShamanFiberStatus bs_b0  = check_b0b0(0, st_b0);
+    std::printf("[UNIT-W79] b0b0 even-dE11 req_odd=1->%d (expect DROP) req_odd=0->%d (expect PROMOTE)\n",
+                (int) bs_odd, (int) bs_b0);
+    assert(bs_odd == SHAMAN_FIBER_DROP && st_odd.find("\"dna_fail\": 1") != std::string::npos);
+    assert(bs_b0 == SHAMAN_FIBER_PROMOTE && st_b0.find("\"dna_fail\": 0") != std::string::npos);
+  }
+
   std::string args2 = "voltron=1,rr=1,max_secs=10.0,max_he12=22,min_he11=1,req_odd=0,"
                       "block_mode=cap6,block_on=s2,m_s2=1,use_w17_lock=0";
   void *ctx2 = pl->init(&schema, args2.c_str());

@@ -55,6 +55,14 @@ build/closer_v7p5_embed.o: plugins/closer_v7p5_embed.c plugins/closer_v7p5_embed
 	@mkdir -p build
 	$(CC) -O3 -std=c11 -D_POSIX_C_SOURCE=200809L -fPIC -Wall -Wextra -Werror -Iplugins -c $< -o $@
 
+build/closer_v7p8_wave84.o: plugins/closer_v7p8_wave84.c plugins/closer_v7p8_wave84.h plugins/r10_c9_dp64.h include/s3_exact_128_u64x2.h
+	@mkdir -p build
+	$(CC) -O3 -std=c11 -D_POSIX_C_SOURCE=200809L -fPIC -Wall -Wextra -Werror -Iinclude -Iplugins -c $< -o $@
+
+build/test_closer_v7p8: tests/test_closer_v7p8.c build/closer_v7p8_wave84.o plugins/closer_v7p8_wave84.h plugins/r10_c9_dp64.h include/s3_exact_128_u64x2.h
+	@mkdir -p build
+	$(CC) -O2 -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -Iinclude -Iplugins -o $@ tests/test_closer_v7p8.c build/closer_v7p8_wave84.o -lpthread -lm
+
 build/libfiber_sha256_w79_voltron.so: plugins/fiber_sha256_w79_voltron.cpp build/closer_v7p5_embed.o src/shaman_fiber_oracle.h plugins/closer_v7p5_embed.h plugins/r10_c9_dp64.h
 	@mkdir -p build
 	$(CXX) -O3 -std=c++17 -fPIC -shared -Wall -Wextra -Werror -Isrc -Iplugins plugins/fiber_sha256_w79_voltron.cpp build/closer_v7p5_embed.o -lpthread -lm -o $@
@@ -119,6 +127,10 @@ build/test_lean4_guard_pack_v2: tests/test_lean4_guard_pack_v2.c include/lean4_0
 	@mkdir -p build
 	$(CC) -std=c99 -O3 -Wall -Wextra -Werror -pedantic -Iinclude -o $@ tests/test_lean4_guard_pack_v2.c
 
+build/test_s3_exact_128: tests/test_s3_exact_128.c include/s3_exact_128_u64x2.h
+	@mkdir -p build
+	$(CC) -std=c99 -O2 -Wall -Wextra -Wpedantic -Werror -Iinclude -o $@ tests/test_s3_exact_128.c
+
 # Propagator unit test using a stub CaDiCaL interface (no CaDiCaL build required).
 PROP_SRC = src/shaprop.cpp src/wordwise.cpp src/wavefront_mcao.cpp src/seismic_optics.cpp \
            src/carry_knife.cpp src/bangbang_switch.cpp src/ew_adder.cpp src/model.cpp src/pairtab.cpp
@@ -136,16 +148,18 @@ build/audit: tools/audit.cpp src/model.cpp src/pairtab.cpp src/model.hpp src/pai
 test-tools:
 	python3 -O -B tests/test_defensive_regressions.py -v
 
-test: build/test_pairtab build/test_ew_adder build/test_ww_v2 build/test_neural_heuristics build/test_lean4_guard_pack build/test_lean4_guard_pack_v2 test-wordwise test-ww-prop test-tools
+test: build/test_pairtab build/test_ew_adder build/test_ww_v2 build/test_neural_heuristics build/test_lean4_guard_pack build/test_lean4_guard_pack_v2 build/test_s3_exact_128 build/test_closer_v7p8 test-wordwise test-ww-prop test-tools
 	build/test_pairtab
 	build/test_ew_adder
 	build/test_ww_v2
 	build/test_neural_heuristics
 	build/test_lean4_guard_pack
 	build/test_lean4_guard_pack_v2
+	build/test_s3_exact_128
+	build/test_closer_v7p8
 
 .PHONY: all plugins plugins-prod plugins-all test test-wordwise test-ww-prop test-tools test-fiber-plugins clean
 
 clean:
-	rm -f build/*.o build/shaman build/libfiber_*.so build/test_pairtab build/test_ew_adder build/test_ww_v2 build/test_neural_heuristics build/test_lean4_guard_pack build/test_lean4_guard_pack_v2 build/test_wordwise build/test_ww_prop build/test_fiber_w45_abi build/test_fiber_w79_abi build/audit
+	rm -f build/*.o build/shaman build/libfiber_*.so build/test_pairtab build/test_ew_adder build/test_ww_v2 build/test_neural_heuristics build/test_lean4_guard_pack build/test_lean4_guard_pack_v2 build/test_s3_exact_128 build/test_closer_v7p8 build/test_wordwise build/test_ww_prop build/test_fiber_w45_abi build/test_fiber_w79_abi build/audit
 	rm -rf build/base

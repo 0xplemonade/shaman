@@ -685,7 +685,7 @@ bool verify_w79_dna(const W79Ctx *ctx, const uint32_t *vb, uint32_t n_words,
       uint32_t dS0_A10 = S0(AR10) - S0(AL10);
       uint32_t dmaj10 = maj32(AR10, AR9, AR8) - maj32(AL10, AL9, AL8);
       uint32_t dE11 = 0u - (dS0_A10 + dmaj10);
-      if (ctz32(dE11) != 0) { *why_out = "dE11_even"; return false; }
+      if (ctx->probe_req_odd && ctz32(dE11) != 0) { *why_out = "dE11_even"; return false; }
     }
   }
   if (ctx->idx_AL11 >= 0 && ctx->idx_AR11 >= 0) {

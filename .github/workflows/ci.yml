@@ -92,7 +92,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Verify Python syntax, CH18V20/V21/V22 builders, 405-clause bank, wrapper tests & heuristic presets JSON
+      - name: Verify Python syntax, CH18V20/V21/V22/V31 builders, 405-clause bank, wrapper tests & heuristic presets JSON
         run: |
           python3 -m py_compile tools/*.py tools/sha256/*.py blake3/*.py keccak/*.py heuristics/*.py ml/*.py tests/test_pairspec.py tests/test_wrappers.py
           python3 tools/sha256/build_ch18v20_r14elim.py --help >/dev/null
@@ -101,6 +101,8 @@ jobs:
           python3 tools/sha256/build_ch18v21.py --selftest
           python3 tools/sha256/build_ch18v22_goldilocks.py --help >/dev/null
           python3 tools/sha256/build_ch18v22_goldilocks.py --selftest
+          python3 tools/sha256/build_ch18v31_b0b0_wave84.py --help >/dev/null
+          python3 tools/sha256/build_ch18v31_b0b0_wave84.py --selftest
           python3 - <<'PY'
           import json
           from pathlib import Path
@@ -158,3 +160,10 @@ jobs:
           cnt=$(objdump -d build/shaman | grep -cE '\t(v[a-z0-9]+|vp[a-z0-9]+)[ \t]+.*(%ymm|%zmm)' || true)
           echo "generic/shaman AVX(ymm/zmm) instructions: $cnt"
           test "$cnt" -eq 0
+          gcc -std=c99 -O2 -march=x86-64 -Wall -Wextra -Wpedantic -Werror -Iinclude -o build/test_s3_exact_128_generic tests/test_s3_exact_128.c
+          ./build/test_s3_exact_128_generic
+          cnt_s3=$(objdump -d build/test_s3_exact_128_generic | grep -cE '\t(v[a-z0-9]+|vp[a-z0-9]+)[ \t]+.*(%ymm|%zmm)' || true)
+          echo "generic/test_s3_exact_128 AVX(ymm/zmm) instructions: $cnt_s3"
+          test "$cnt_s3" -eq 0
+          gcc -std=c99 -O2 -march=x86-64 -DS3E128_ENABLE_SEED72=0 -Wall -Wextra -Wpedantic -Werror -Iinclude -o build/test_s3_exact_128_0b tests/test_s3_exact_128.c
+          ./build/test_s3_exact_128_0b
