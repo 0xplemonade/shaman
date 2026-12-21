@@ -974,6 +974,12 @@ typedef struct {
     uint64_t f3_calls, f3_kills, f3_ns;
     uint64_t f3ac_calls, f3ac_kills, f3ac_ns;
     uint64_t zeff_calls, zeff_kills;
+    uint64_t v76_b0_calls, v76_b0_kills;
+    uint64_t v76_ctz_calls, v76_ctz_kills;
+    uint64_t v76_dp8_calls, v76_dp8_kills, v76_dw18_0_hits;
+    uint64_t v76_xe10_ctz0, v76_xe10_hw_ge20, v76_xe10_hw_ge22;
+    uint64_t v76_xe10_hw_hist[33];
+    int      v76_max_hw_e10;
     uint64_t f2acm9_calls, f2acm9_kills, f2u2_calls, f2u2_kills, f2ac_ns;
     uint64_t f1_checks, f1_kills;
     uint64_t gapjump_checks, gapjump_kills;
@@ -1067,6 +1073,11 @@ static _Thread_local int g_mitm4 = 1;
 static _Thread_local int g_mitm4_d12_nonzero = 1;
 static _Thread_local int g_f3_ac_r11_b31 = 1;
 static _Thread_local int g_zeff_screen = 1;
+static _Thread_local int g_v76_b0_parity = 1;
+static _Thread_local int g_v76_ctz_prefix = 1;
+static _Thread_local int g_v76_r12_r11_dp8 = 1;
+static _Thread_local const char *g_v76_out_dir = NULL;
+static _Thread_local const char *g_v76_tag = NULL;
 
 static _Thread_local FILE *g_s4_fp = NULL;
 static _Thread_local uint64_t g_s4_cnt = 0, g_s4_max = 65536;
@@ -2114,6 +2125,224 @@ int v75_zeff_screen(uint32_t el10, uint32_t er10, int c9, uint32_t rhs11) {
 
 int v75_zero_run_screen(uint32_t xe10, uint32_t rbase, uint32_t target) {
     return v75_zero_run_screen_inline(xe10, rbase, target);
+}
+
+/* ============================================================================
+ * Wave-82 / H238 closer_v7p6_ch18v21: Pure portable C99 (ZERO x86 intrinsics,
+ * ZERO __builtin_*) CH18V21 / H231 Stage-4/5 0-FN gates & 8-state r12R11Dp8!
+ *   - Credits: Lamb (@lamb356), Dariia Porechna (@dariolina, valid Yukon
+ *     ef0e26f8-c821-488c-9326-8eaf0b223028), CyberAxe (@Jbenisek),
+ *     H207 / H213 / H219b / H231.
+ * ============================================================================ */
+static uint8_t V76_DP8_NIB[256][2][16];
+
+static inline uint32_t v76_ctz32_inline(uint32_t x) {
+    if (x == 0u) return 32u;
+    uint32_t n = 0u;
+    if ((x & 0x0000ffffu) == 0u) { n += 16u; x >>= 16; }
+    if ((x & 0x000000ffu) == 0u) { n += 8u;  x >>= 8;  }
+    if ((x & 0x0000000fu) == 0u) { n += 4u;  x >>= 4;  }
+    if ((x & 0x00000003u) == 0u) { n += 2u;  x >>= 2;  }
+    if ((x & 0x00000001u) == 0u) { n += 1u; }
+    return n;
+}
+
+static inline uint32_t v76_popcount32_inline(uint32_t x) {
+    x = x - ((x >> 1) & 0x55555555u);
+    x = (x & 0x33333333u) + ((x >> 2) & 0x33333333u);
+    x = (x + (x >> 4)) & 0x0f0f0f0fu;
+    x = x + (x >> 8);
+    x = x + (x >> 16);
+    return x & 0x3fu;
+}
+
+static inline int v76_b0_parity_ok_inline(uint32_t el10, uint32_t er10,
+                                          uint32_t dE9_full, uint32_t rhs11) {
+    /* When xE10[0] == 0:
+     *   el10[0] == er10[0] == 0 => dCh11[0] = E8R[0] - E8L[0] = 0.
+     *   el10[0] == er10[0] == 1 => dCh11[0] = E9R[0] - E9L[0] = dE9[0] (mod 2).
+     * Unconditionally 0-FN for ALL (el10, er10, dE9_full, rhs11)! */
+    if (((el10 ^ er10) & 1u) != 0u) return 1;
+    return (((rhs11 ^ (el10 & dE9_full)) & 1u) == 0u) ? 1 : 0;
+}
+
+static inline int v76_ctz_prefix_ok_inline(uint32_t xe10, int c9, uint32_t rhs11) {
+    int c10 = (int)v76_ctz32_inline(xe10);
+    int p = c10;
+    if (c9 < p) p = c9;
+    if (p > 31) p = 31;
+    if (p <= 0) return 1;
+    uint32_t mask = (1u << (unsigned)p) - 1u;
+    return ((rhs11 & mask) == 0u) ? 1 : 0;
+}
+
+static inline int v76_zeff_screen_inline(uint32_t el10, uint32_t er10, int c9, uint32_t rhs11) {
+    uint32_t lomask = (c9 >= 31) ? 0x7fffffffu : ((c9 <= 0) ? 0u : ((1u << (unsigned)c9) - 1u));
+    uint32_t z = (((~el10) & (~er10)) | ((~(el10 ^ er10)) & lomask)) & 0x7fffffffu;
+    uint32_t adj = z & ((z << 1) & 0x7ffffffeu);
+    uint32_t diff = rhs11 ^ (rhs11 << 1);
+    return (((diff & adj) == 0u) && !((z & 1u) && (rhs11 & 1u))) ? 1 : 0;
+}
+
+static inline int v76_dp8_step_state(int cfg, int st) {
+    int is31  = (cfg >> 7) & 1;
+    int de9b  = (cfg >> 6) & 1;
+    int nl11  = (cfg >> 5) & 1;
+    int nr11  = (cfg >> 4) & 1;
+    int e10lb = (cfg >> 3) & 1;
+    int e10rb = (cfg >> 2) & 1;
+    int d12b  = (cfg >> 1) & 1;
+    int d11b  = cfg & 1;
+    int nl10  = e10lb ^ 1;
+    int nr10  = e10rb ^ 1;
+    int c9    = (st >> 2) & 1;
+    int br12  = (st >> 1) & 1;
+    int br11  = st & 1;
+    int out   = 0;
+    for (int e9l = 0; e9l < 2; e9l++) {
+        int s9 = e9l + de9b + c9;
+        int e9r = s9 & 1;
+        int nc9 = s9 >> 1;
+        int v12 = (nr11 & e9r) - (nl11 & e9l) - br12;
+        if (((v12 + 2) & 1) != d12b) continue;
+        int nbr12 = (v12 < 0) ? 1 : 0;
+        int base11 = (e10rb & e9r) - (e10lb & e9l) - br11;
+        for (int e8l = 0; e8l < 2; e8l++) {
+            int e8r = e8l ^ is31;
+            int v11 = base11 + (nr10 & e8r) - (nl10 & e8l);
+            if (((v11 + 2) & 1) != d11b) continue;
+            int nbr11 = (v11 < 0) ? 1 : 0;
+            out |= (1 << ((nc9 << 2) | (nbr12 << 1) | nbr11));
+        }
+    }
+    return out;
+}
+
+static void v76_init_dp8_luts(void) {
+    for (int cfg = 0; cfg < 256; cfg++) {
+        int tr[8];
+        for (int st = 0; st < 8; st++) tr[st] = v76_dp8_step_state(cfg, st);
+        for (int nib = 0; nib < 2; nib++) {
+            for (int v = 0; v < 16; v++) {
+                int out = 0;
+                for (int i = 0; i < 4; i++) {
+                    if ((v >> i) & 1) out |= tr[nib * 4 + i];
+                }
+                V76_DP8_NIB[cfg][nib][v] = (uint8_t)out;
+            }
+        }
+    }
+}
+
+static inline int v76_r12_r11_dp8_ref_inline(uint32_t el11, uint32_t er11,
+                                             uint32_t el10, uint32_t er10,
+                                             uint32_t rhs12, uint32_t rhs11,
+                                             uint32_t dE9_full, uint32_t T) {
+    uint32_t D12 = rhs12 - ((er11 & er10) - (el11 & el10));
+    uint32_t D11 = rhs11 - T;
+    uint32_t nel11 = ~el11, ner11 = ~er11;
+    uint32_t cur = 1u; /* state (c9=0, br12=0, br11=0) */
+    for (int b = 0; b < 32; b++) {
+        int cfg = ((b == 31 ? 1 : 0) << 7)
+                | ((int)((dE9_full >> (unsigned)b) & 1u) << 6)
+                | ((int)((nel11 >> (unsigned)b) & 1u) << 5)
+                | ((int)((ner11 >> (unsigned)b) & 1u) << 4)
+                | ((int)((el10 >> (unsigned)b) & 1u) << 3)
+                | ((int)((er10 >> (unsigned)b) & 1u) << 2)
+                | ((int)((D12 >> (unsigned)b) & 1u) << 1)
+                |  (int)((D11 >> (unsigned)b) & 1u);
+        uint32_t nxt = 0u;
+        for (int st = 0; st < 8; st++) {
+            if ((cur >> (unsigned)st) & 1u) {
+                nxt |= (uint32_t)v76_dp8_step_state(cfg, st);
+            }
+        }
+        cur = nxt;
+        if (cur == 0u) return 0;
+    }
+    return 1;
+}
+
+static inline int v76_r12_r11_dp8_fast_inline(uint32_t el11, uint32_t er11,
+                                              uint32_t el10, uint32_t er10,
+                                              uint32_t rhs12, uint32_t rhs11,
+                                              uint32_t dE9_full, uint32_t T) {
+    uint32_t D12 = rhs12 - ((er11 & er10) - (el11 & el10));
+    uint32_t D11 = rhs11 - T;
+    uint32_t nel11 = ~el11, ner11 = ~er11;
+    uint32_t cur = 1u;
+    for (int b = 0; b < 31; b++) {
+        uint32_t cfg = (((dE9_full >> (unsigned)b) & 1u) << 6)
+                     | (((nel11 >> (unsigned)b) & 1u) << 5)
+                     | (((ner11 >> (unsigned)b) & 1u) << 4)
+                     | (((el10 >> (unsigned)b) & 1u) << 3)
+                     | (((er10 >> (unsigned)b) & 1u) << 2)
+                     | (((D12 >> (unsigned)b) & 1u) << 1)
+                     |  ((D11 >> (unsigned)b) & 1u);
+        cur = (uint32_t)(V76_DP8_NIB[cfg][0][cur & 15u] | V76_DP8_NIB[cfg][1][cur >> 4]);
+        if (cur == 0u) return 0;
+    }
+    {
+        uint32_t cfg = 128u
+                     | (((dE9_full >> 31) & 1u) << 6)
+                     | (((nel11 >> 31) & 1u) << 5)
+                     | (((ner11 >> 31) & 1u) << 4)
+                     | (((el10 >> 31) & 1u) << 3)
+                     | (((er10 >> 31) & 1u) << 2)
+                     | (((D12 >> 31) & 1u) << 1)
+                     |  ((D11 >> 31) & 1u);
+        cur = (uint32_t)(V76_DP8_NIB[cfg][0][cur & 15u] | V76_DP8_NIB[cfg][1][cur >> 4]);
+    }
+    return (cur != 0u) ? 1 : 0;
+}
+
+uint32_t v76_ctz32(uint32_t x) { return v76_ctz32_inline(x); }
+uint32_t v76_popcount32(uint32_t x) { return v76_popcount32_inline(x); }
+int v76_b0_parity_ok(uint32_t el10, uint32_t er10, uint32_t dE9_full, uint32_t rhs11) {
+    return v76_b0_parity_ok_inline(el10, er10, dE9_full, rhs11);
+}
+int v76_ctz_prefix_ok(uint32_t xe10, int c9, uint32_t rhs11) {
+    return v76_ctz_prefix_ok_inline(xe10, c9, rhs11);
+}
+int v76_zeff_screen(uint32_t el10, uint32_t er10, int c9, uint32_t rhs11) {
+    return v76_zeff_screen_inline(el10, er10, c9, rhs11);
+}
+int v76_r12_r11_dp8_ref(uint32_t el11, uint32_t er11, uint32_t el10, uint32_t er10,
+                        uint32_t rhs12, uint32_t rhs11, uint32_t dE9_full, uint32_t T) {
+    return v76_r12_r11_dp8_ref_inline(el11, er11, el10, er10, rhs12, rhs11, dE9_full, T);
+}
+int v76_r12_r11_dp8(uint32_t el11, uint32_t er11, uint32_t el10, uint32_t er10,
+                    uint32_t rhs12, uint32_t rhs11, uint32_t dE9_full, uint32_t T) {
+    if (closer_v7p5_lib_init() != 0) return 1;
+    return v76_r12_r11_dp8_fast_inline(el11, er11, el10, er10, rhs12, rhs11, dE9_full, T);
+}
+int v76_s4_priority_score(uint32_t el10, uint32_t er10) {
+    uint32_t xe10 = el10 ^ er10;
+    int hw = (int)v76_popcount32_inline(xe10);
+    int ctz0 = (xe10 & 1u) ? 100 : 0;
+    return ctz0 + hw;
+}
+int closer_v7p6_check_lut_s5_fwd(uint32_t el11, uint32_t er11, uint32_t el10, uint32_t er10,
+                                 uint32_t rhs12, uint32_t rhs11, uint32_t dE9_full) {
+    if (closer_v7p5_lib_init() != 0) return 1;
+    uint16_t cur = (uint16_t)(1u << 6);
+    for (int b = 0; b < 32; b++) {
+        int cfg = ((b == 31) << 7)
+                | (int)(((dE9_full >> (unsigned)b) & 1u) << 6)
+                | (int)(((el11 >> (unsigned)b) & 1u) << 5)
+                | (int)(((er11 >> (unsigned)b) & 1u) << 4)
+                | (int)(((el10 >> (unsigned)b) & 1u) << 3)
+                | (int)(((er10 >> (unsigned)b) & 1u) << 2)
+                | (int)(((rhs12 >> (unsigned)b) & 1u) << 1)
+                | (int)((rhs11 >> (unsigned)b) & 1u);
+        cur = (uint16_t)(
+            LUT_S5_FWD[cfg][0][cur & 15u] |
+            LUT_S5_FWD[cfg][1][(cur >> 4) & 15u] |
+            LUT_S5_FWD[cfg][2][(cur >> 8) & 15u] |
+            LUT_S5_FWD[cfg][3][cur >> 12]);
+        if (!cur) return 0;
+    }
+    return 1;
 }
 
 /* Wave-81 F3_ac+R11+b31 Stage-4 iterative arc-consistency filter (zero heap, Lean-4 proved 0-FN).
@@ -4531,33 +4760,72 @@ static void run_stage5_inner(CloserCtx *C, uint32_t el10, uint32_t er10, uint32_
     }
     if (g_s4_skip_s5) { return; }
 
-    /* Wave-81 Lean-4-proved 0-FN zeffScreen (0.17 ns/call; kills 100% of dead d706f2323d S4 rows!). */
-    if (g_zeff_screen) {
-        int c9 = dE9_full ? __builtin_ctz(dE9_full) : 32;
-        C->zeff_calls++;
-        if (!v75_zeff_screen_inline(el10, er10, c9, RHS_r11)) {
-            C->zeff_kills++;
-            return;
+    /* Wave-82 / H238 closer_v7p6 telemetry (hw(xE10) & ctz(xE10)==0) + 0-FN gate cascade. */
+    {
+        uint32_t xe10 = el10 ^ er10;
+        int hw10 = (int)v76_popcount32_inline(xe10);
+        int c10 = (int)v76_ctz32_inline(xe10);
+        int c9 = (int)v76_ctz32_inline(dE9_full);
+        C->v76_xe10_hw_hist[hw10]++;
+        if (hw10 > C->v76_max_hw_e10) C->v76_max_hw_e10 = hw10;
+        if (c10 == 0) C->v76_xe10_ctz0++;
+        if (hw10 >= 20) C->v76_xe10_hw_ge20++;
+        if (hw10 >= 22) C->v76_xe10_hw_ge22++;
+
+        /* (a) Exact O(1) bit-0 parity gate (kills 84.04% of dead sub75_dp4_seeds). */
+        if (g_v76_b0_parity) {
+            C->v76_b0_calls++;
+            if (!v76_b0_parity_ok_inline(el10, er10, dE9_full, RHS_r11)) {
+                C->v76_b0_kills++;
+                return;
+            }
+        }
+        /* (b) Exact ctz(xE10) low-prefix freeze + zeffScreen (kills 100% of dead sub75_dp4_seeds/d706). */
+        if (g_v76_ctz_prefix) {
+            C->v76_ctz_calls++;
+            if (!v76_ctz_prefix_ok_inline(xe10, c9, RHS_r11)) {
+                C->v76_ctz_kills++;
+                return;
+            }
+        }
+        if (g_zeff_screen) {
+            C->zeff_calls++;
+            if (!v76_zeff_screen_inline(el10, er10, c9, RHS_r11)) {
+                C->zeff_kills++;
+                return;
+            }
         }
     }
 
-    /* Branchless L1-resident nibble-LUT reach5 forward filter (0 loops, 0 branches!) */
-    uint16_t cur = (uint16_t)(1u << 6); /* ce9=0, cr12=0(i=1), mr11=(1<<1)=2 */
-    for (int b = 0; b < 32; b++) {
-        int cfg = ((b == 31) << 7)
-                | (int)(((dE9_full >> b) & 1u) << 6)
-                | (int)(((EL11 >> b) & 1u) << 5)
-                | (int)(((ER11 >> b) & 1u) << 4)
-                | (int)(((el10 >> b) & 1u) << 3)
-                | (int)(((er10 >> b) & 1u) << 2)
-                | (int)(((RHS_r12 >> b) & 1u) << 1)
-                | (int)((RHS_r11 >> b) & 1u);
-        cur = (uint16_t)(
-            LUT_S5_FWD[cfg][0][cur & 15u] |
-            LUT_S5_FWD[cfg][1][(cur >> 4) & 15u] |
-            LUT_S5_FWD[cfg][2][(cur >> 8) & 15u] |
-            LUT_S5_FWD[cfg][3][cur >> 12]);
-        if (!cur) { C->s5_reach_fail++; return; }
+    /* (c) Exact 8-state r12R11Dp8 Carry-DP (8 KB L1D nibble-LUT, 2 lookups/bit; replaces 32 KB LUT_S5_FWD). */
+    if (g_v76_r12_r11_dp8) {
+        C->v76_dp8_calls++;
+        if (!v76_r12_r11_dp8_fast_inline(EL11, ER11, el10, er10, RHS_r12, RHS_r11, dE9_full, 0u)) {
+            C->v76_dp8_kills++;
+            C->s5_reach_fail++;
+            return;
+        }
+        C->v76_dw18_0_hits++;
+    } else {
+        /* Legacy Wave-81 L1-resident nibble-LUT reach5 forward filter */
+        uint16_t cur = (uint16_t)(1u << 6); /* ce9=0, cr12=0(i=1), mr11=(1<<1)=2 */
+        for (int b = 0; b < 32; b++) {
+            int cfg = ((b == 31) << 7)
+                    | (int)(((dE9_full >> b) & 1u) << 6)
+                    | (int)(((EL11 >> b) & 1u) << 5)
+                    | (int)(((ER11 >> b) & 1u) << 4)
+                    | (int)(((el10 >> b) & 1u) << 3)
+                    | (int)(((er10 >> b) & 1u) << 2)
+                    | (int)(((RHS_r12 >> b) & 1u) << 1)
+                    | (int)((RHS_r11 >> b) & 1u);
+            cur = (uint16_t)(
+                LUT_S5_FWD[cfg][0][cur & 15u] |
+                LUT_S5_FWD[cfg][1][(cur >> 4) & 15u] |
+                LUT_S5_FWD[cfg][2][(cur >> 8) & 15u] |
+                LUT_S5_FWD[cfg][3][cur >> 12]);
+            if (!cur) { C->s5_reach_fail++; return; }
+        }
+        C->v76_dw18_0_hits++;
     }
 
     C->EL10 = el10; C->ER10 = er10;
@@ -7885,6 +8153,7 @@ static int g_closer_v7p5_init_rc = 0;
 
 static void closer_v7p5_do_init_once(void) {
     v75_init_luts();
+    v76_init_dp8_luts();
     init_tables();
     s1d_tables_init();
 #if USE_S3_R8_LUT
@@ -7892,6 +8161,91 @@ static void closer_v7p5_do_init_once(void) {
 #endif
     init_w24_table();
     g_closer_v7p5_init_rc = 0;
+}
+
+static uint64_t v76_xorshift64(uint64_t *s) {
+    uint64_t x = *s;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    *s = x;
+    return x;
+}
+
+int closer_v7p6_selftest(void) {
+    if (closer_v7p5_lib_init() != 0) return -1;
+    uint64_t rng = 0x20261221cafebabeULL;
+    /* 1. Soundness (0-FN) on 200,000 random valid (E11,E10,E9,E8) tuples across b0, ctz, zeff, dp8_ref, dp8_fast, LUT_S5_FWD. */
+    for (int i = 0; i < 200000; i++) {
+        uint32_t el11 = (uint32_t)v76_xorshift64(&rng);
+        uint32_t er11 = (uint32_t)v76_xorshift64(&rng);
+        uint32_t el10 = (uint32_t)v76_xorshift64(&rng);
+        uint32_t er10 = (uint32_t)v76_xorshift64(&rng);
+        uint32_t e9l  = (uint32_t)v76_xorshift64(&rng);
+        uint32_t e9r  = (uint32_t)v76_xorshift64(&rng);
+        uint32_t e8l  = (uint32_t)v76_xorshift64(&rng);
+        uint32_t e8r  = e8l ^ H32;
+        uint32_t T    = (i & 3) ? 0u : (uint32_t)v76_xorshift64(&rng);
+        /* Inject low-bit ctz patterns on half of trials. */
+        if (i & 1) {
+            int c = i & 7;
+            uint32_t m = (c == 0) ? 0u : ((1u << (unsigned)c) - 1u);
+            er10 = (er10 & ~m) | (el10 & m);
+            er11 = (er11 & ~m) | (el11 & m);
+            e9r  = (e9r & ~m) | (e9l & m);
+        }
+        uint32_t dE9 = e9r - e9l;
+        uint32_t rhs12 = ch32(er11, er10, e9r) - ch32(el11, el10, e9l);
+        uint32_t rhs11_dch = ch32(er10, e9r, e8r) - ch32(el10, e9l, e8l);
+        uint32_t rhs11 = rhs11_dch + T;
+        int c9 = (int)v76_ctz32_inline(dE9);
+        if (!v76_b0_parity_ok_inline(el10, er10, dE9, rhs11_dch)) return 1;
+        if (!v76_ctz_prefix_ok_inline(el10 ^ er10, c9, rhs11_dch)) return 2;
+        if (!v76_zeff_screen_inline(el10, er10, c9, rhs11_dch)) return 3;
+        if (!v76_r12_r11_dp8_ref_inline(el11, er11, el10, er10, rhs12, rhs11, dE9, T)) return 4;
+        if (!v76_r12_r11_dp8_fast_inline(el11, er11, el10, er10, rhs12, rhs11, dE9, T)) return 5;
+        if (T == 0u && !closer_v7p6_check_lut_s5_fwd(el11, er11, el10, er10, rhs12, rhs11, dE9)) return 6;
+    }
+    /* 2. Exact equivalence between dp8_fast, dp8_ref, and LUT_S5_FWD on 200,000 arbitrary queries. */
+    for (int i = 0; i < 200000; i++) {
+        uint32_t el11 = (uint32_t)v76_xorshift64(&rng);
+        uint32_t er11 = (uint32_t)v76_xorshift64(&rng);
+        uint32_t el10 = (uint32_t)v76_xorshift64(&rng);
+        uint32_t er10 = (uint32_t)v76_xorshift64(&rng);
+        uint32_t rhs12 = (uint32_t)v76_xorshift64(&rng);
+        uint32_t rhs11 = (uint32_t)v76_xorshift64(&rng);
+        uint32_t dE9   = (uint32_t)v76_xorshift64(&rng);
+        uint32_t T     = (i & 1) ? 0u : (uint32_t)v76_xorshift64(&rng);
+        if ((i & 7) == 0) dE9 = 0u;
+        if ((i & 7) == 1) dE9 = H32;
+        if ((i & 7) == 2) { el10 &= ~0x3fu; er10 = el10; }
+        int r_ref  = v76_r12_r11_dp8_ref_inline(el11, er11, el10, er10, rhs12, rhs11, dE9, T);
+        int r_fast = v76_r12_r11_dp8_fast_inline(el11, er11, el10, er10, rhs12, rhs11, dE9, T);
+        if (r_ref != r_fast) return 7;
+        if (T == 0u) {
+            int r_s5 = closer_v7p6_check_lut_s5_fwd(el11, er11, el10, er10, rhs12, rhs11, dE9);
+            if (r_ref != r_s5) return 8;
+        }
+        /* Whenever dp8 passes at T==0, b0, ctz_prefix, and zeff MUST also pass (0-FN chain consistency). */
+        if (T == 0u && r_fast) {
+            int c9 = (int)v76_ctz32_inline(dE9);
+            if (!v76_b0_parity_ok_inline(el10, er10, dE9, rhs11)) return 9;
+            if (!v76_ctz_prefix_ok_inline(el10 ^ er10, c9, rhs11)) return 10;
+            if (!v76_zeff_screen_inline(el10, er10, c9, rhs11)) return 11;
+        }
+    }
+    /* 3. Verify portable ctz32 and popcount32 against brute-force bit loops on edge cases + 10k random. */
+    uint32_t edges[10] = {0u, 1u, 2u, 3u, 0x80000000u, 0xffffffffu, 0x00010000u, 0x01000000u, 0x55555555u, 0xaaaaaaaau};
+    for (int i = 0; i < 10010; i++) {
+        uint32_t x = (i < 10) ? edges[i] : (uint32_t)v76_xorshift64(&rng);
+        uint32_t bc = 0u, bp = 0u;
+        if (x == 0u) bc = 32u;
+        else { while (((x >> bc) & 1u) == 0u) bc++; }
+        for (int b = 0; b < 32; b++) bp += (x >> (unsigned)b) & 1u;
+        if (v76_ctz32_inline(x) != bc) return 12;
+        if (v76_popcount32_inline(x) != bp) return 13;
+    }
+    return 0;
 }
 
 int closer_v7p5_lib_init(void) {
@@ -7909,7 +8263,12 @@ int closer_v7p5_lib_selftest_voltron(void) {
     g_mitm4_d12_nonzero = 1;
     g_f3_ac_r11_b31 = 1;
     g_zeff_screen = 1;
-    return v75_selftest_voltron();
+    g_v76_b0_parity = 1;
+    g_v76_ctz_prefix = 1;
+    g_v76_r12_r11_dp8 = 1;
+    int rc75 = v75_selftest_voltron();
+    if (rc75 != 0) return rc75;
+    return closer_v7p6_selftest();
 }
 
 struct CloserV75Handle {
@@ -7931,6 +8290,11 @@ void closer_v7p5_handle_destroy(CloserV75Handle *h) {
     free(h->psM0);
     free(h->psM1);
     free(h);
+}
+
+void closer_v7p6_set_io(const char *out_dir, const char *tag) {
+    g_v76_out_dir = out_dir;
+    g_v76_tag = tag;
 }
 
 int closer_v7p5_lib_probe(CloserV75Handle *h,
@@ -7969,8 +8333,8 @@ int closer_v7p5_lib_probe(CloserV75Handle *h,
     C->ext_cancel = p->cancel_fn;
     C->ext_cancel_cookie = p->cancel_cookie;
     C->silent = 1;
-    C->out_dir = NULL;
-    C->tag = "fiber_w79_voltron";
+    C->out_dir = g_v76_out_dir;
+    C->tag = g_v76_tag ? g_v76_tag : "fiber_w79_voltron";
 
     /* Bind per-handle scratch buffers to TLS so zero cross-thread aliasing and zero leaks. */
     g_JA = h->ja;
@@ -7985,6 +8349,9 @@ int closer_v7p5_lib_probe(CloserV75Handle *h,
     g_mitm4_d12_nonzero = p->mitm4_d12_nonzero ? 1 : 0;
     g_f3_ac_r11_b31 = p->f3_ac_r11_b31 ? 1 : 0;
     g_zeff_screen = p->zeff_screen ? 1 : 0;
+    g_v76_b0_parity = p->v76_b0_parity ? 1 : 0;
+    g_v76_ctz_prefix = p->v76_ctz_prefix ? 1 : 0;
+    g_v76_r12_r11_dp8 = p->v76_r12_r11_dp8 ? 1 : 0;
     g_joint_s1 = p->joint_s1 ? 1 : 0;
     g_joint_e8 = p->joint_e8 ? 1 : 0;
     g_w17_lns = p->w17_lns ? 1 : 0;
@@ -8074,6 +8441,18 @@ int closer_v7p5_lib_probe(CloserV75Handle *h,
     out->f3ac_kills = C->f3ac_kills;
     out->zeff_calls = C->zeff_calls;
     out->zeff_kills = C->zeff_kills;
+    out->v76_b0_calls = C->v76_b0_calls;
+    out->v76_b0_kills = C->v76_b0_kills;
+    out->v76_ctz_calls = C->v76_ctz_calls;
+    out->v76_ctz_kills = C->v76_ctz_kills;
+    out->v76_dp8_calls = C->v76_dp8_calls;
+    out->v76_dp8_kills = C->v76_dp8_kills;
+    out->v76_dw18_0_hits = C->v76_dw18_0_hits;
+    out->v76_xe10_ctz0 = C->v76_xe10_ctz0;
+    out->v76_xe10_hw_ge20 = C->v76_xe10_hw_ge20;
+    out->v76_xe10_hw_ge22 = C->v76_xe10_hw_ge22;
+    memcpy(out->v76_xe10_hw_hist, C->v76_xe10_hw_hist, sizeof(out->v76_xe10_hw_hist));
+    out->v76_max_hw_e10 = C->v76_max_hw_e10;
     out->w61b_fail = C->w61b_fail;
     out->dw12_fail = C->w64_dw12_fail;
     out->dp12_ht_collisions = C->w64_dp12_ht_collisions;

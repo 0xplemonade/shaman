@@ -51,16 +51,15 @@ What `shaman`, `shamagic`, `blake3_shaman`, and `trail-rs` have enabled so far:
 
 In plain English, `shaman` lets you pair a standard CDCL SAT solver (stock CaDiCaL 3.1.0) with fast, domain-specific cryptanalysis engines — without rewriting your SAT solver each time a primitive or attack strategy changes:
 
-### 1. SHA-256 `< 75g` R=39 Cap Discovery (`libfiber_sha256_w79_voltron.so` + Wave-81 Screens)
-- **What it does:** Runs a closed-loop search for valid `< 75g` 39-round SHA-256 `CH18V18` / `CH18V20` candidate caps (`cap6 = (AL14..AR16)`). Every time CaDiCaL finds a candidate cap, the embedded thread-safe Wave-79/81 Voltron closer (`plugins/closer_v7p5_embed.{h,c}`) screens it inside the same solver process (~0.2–0.35 ms/cap) using:
+### 1. SHA-256 `< 75g` R=39 Cap Discovery (`libfiber_sha256_w79_voltron.so` + Wave-81/82 `closer_v7p6`)
+- **What it does:** Runs a closed-loop search for valid `< 75g` 39-round SHA-256 `CH18V18` / `CH18V20` / `CH18V21` candidate caps (`cap6 = (AL14..AR16)`). Every time CaDiCaL finds a candidate cap, the embedded thread-safe Wave-79/81/82 Voltron + `closer_v7p6` closer (`plugins/closer_v7p5_embed.{h,c}`) screens it inside the same solver process (~0.2–0.35 ms/cap) using:
   - **M1:** Audited 0-FN `ok26` / `dW11` & `W11L` `ALL_W24` screen,
   - **M2:** `F3_r13` Stage-4 pre-`EL10` 16→6 DP,
   - **M3:** **`F2_ac+M9_u2`** Stage-5 filter (**`199.4×`** `m4pass` reduction on `kat190324`),
   - **M4:** CyberAxe `b=18 -> 25..31` gap-jump (explicitly guarded to **fail open unless Stage-5 `dW[9] == 0` / `d12 == 0`**, per Lamb's Wave-80 GPU catch where `gj_s5=1` on `d12 != 0` dropped `11/11` candidates),
-  - **M5:** Exact zero-dup `d12` + **4-state `(bw, c10)` `T=0` Inverse-MITM**, and
-  - **Wave-81 Lean-4-proved `0`-FN Screens (toggleable via `zeff=0|1`, `f3ac=0|1`, enabled by `voltron=1`):**
-    - **`v75_zeff_screen` & `v75_zero_run_screen`** (`0.17 ns/call`, Lean-4 proved `0` FN across `1.2M` random/adversarial + `585` verified cores + `274` `smoke_s6`, killing **`736/736` (`100%`)** of dead `<75g` `d706f2323d` S4 rows and `79.61%` random at `c9 = 6`), plus exact **`v75_true_active_mask(el10, er10) = el10 ^ er10`** across all 32 bits (no bit-31 exception).
-    - **`v75_f3_ac_r11_b31_check`** (zero-heap iterative arc-consistency across `(R13, R12, B10, R11, dS1(E9), dS1(E10))` + exact bit-31 `A6/dE9[31]` coupling; Lean-4 proved `0` FN across `150k` fuzz + `488` cores + `1,164` `kat` S6, killing `4/4 = 736/736` dead `d706f2323d` S4 rows).
+  - **M5:** Exact zero-dup `d12` + **4-state `(bw, c10)` `T=0` Inverse-MITM**,
+  - **Wave-81 Lean-4-proved `0`-FN Screens (`zeff=0|1`, `f3ac=0|1`):** `v75_zeff_screen`, `v75_zero_run_screen`, `v75_true_active_mask(el10, er10) = el10 ^ er10`, and `v75_f3_ac_r11_b31_check`, and
+  - **Wave-82 `closer_v7p6` Portable C99 `r12R11Dp8` Upgrade (`v76_b0=0|1`, `v76_ctz=0|1`, `v76_dp8=0|1`, all default `1` via `voltron=1`):** Zero-intrinsic C99 `v76_b0_parity_ok` (`84.04%` dead `sub75_dp4_seeds` kill), `v76_ctz_prefix_ok` (`87.32%` cumul.), `v76_zeff_screen` (`100.00%` kill), and 8 KB L1D nibble-LUT exact 8-state `v76_r12_r11_dp8` (**`3.50×` faster** than `LUT_S5_FWD` on dead `sub75_dp4_seeds`: `4.274` vs `14.946 ns`; **`1.50×`** on `sub75_dp4_only`; **`2.95×`** on `d706f2323d`; **`1.29×`** on `kat190324`; standalone `dp8_fast` `68.865 ns` = **`1.43×`** vs `LUT_S5_FWD` & **`6.16×`** vs `dp8_ref`). Verified **`0/585` FN** on full-39R cores, `0` mismatches across `31,765` Stage-4 rows, **`KAT190324 = 124/124` wins / `124/124` `full39`**, and `0` ASan/UBSan/LSan errors.
 - **Why `alg_block_dead=1` matters:** High-LBD `164`-lit forgettable blocking clauses can be evicted by CaDiCaL's `reduce`, causing duplicate caps. Setting `alg_block_dead=1` emits irredundant blocking clauses on the disjoint `role=cut` `cap6` variables (still taint-tracked via `unverified_cuts` so `UNSAT` safely downgrades to `s UNKNOWN`), yielding **`2.78×–4.70×` more unique `cap6/min`** than an external `shaman P1_R1` loop on controlled 120 s `CH18V18` harvests (`1.39` vs `0.50 cap6/min` on Arm 2 `B104_CTZLE2`; `2.35` vs `0.50 cap6/min` on Arm 3 `E202_HWE15LE5`), with **`kat190324 = 124/124` wins and `124/124` `full39`**.
 - **Try it:**
   ```bash
@@ -72,13 +71,19 @@ In plain English, `shaman` lets you pair a standard CDCL SAT solver (stock CaDiC
   ```
   (Also includes [`plugins/libfiber_sha256_w45_v65.so`](plugins/README.md) for Wave-45 `50.34×` `caps/min-cpu` and `libfiber_fuse_sfs_mitm.so` for `41R`/`42R` FUSE SFS base cores.)
 
-### 2. Standalone `CH18V20` 1-Variable `r14_elim` CNF Builder (`tools/sha256/build_ch18v20_r14elim.py`)
-- **What it does:** Generates `q_`-annotated Stage-A DIMACS CNFs for `< 75g` 39-round SHA-256 K31-NAF5 cap hunting with **zero external repo dependencies**. Adding just **1 fresh 32-bit word (`e11L`, mode `r14_elim`)** enforces the Lean-4-proved eliminated Round-14 (`dW[14] == 0`) coupled-A7 identity, lifting `R14` survival from `~0.2%–1.77%` (decoupled `CH18V18`) to **`100%`** (`5/5` live SATs) — **`4.76×` faster** than 2-var `full_qb` (`0.533` vs `0.112` net `R14`-pass caps/min) and **`~13×–89×` faster** than decoupled `CH18V18` on 1T CPU.
+### 2. Standalone `CH18V20` & Wave-82 `CH18V21` CNF Builders (`tools/sha256/build_ch18v20_r14elim.py`, `build_ch18v21.py`)
+- **What they do:** Generate `q_`-annotated Stage-A DIMACS CNFs for `< 75g` 39-round SHA-256 K31-NAF5 cap hunting with **zero external repo dependencies**:
+  - **`build_ch18v20_r14elim.py`** adds just **1 fresh 32-bit word (`e11L`, mode `r14_elim`)** enforcing the eliminated Round-14 (`dW[14] == 0`) coupled-A7 identity, lifting `R14` survival from `~0.2%–1.77%` (`CH18V18`) to **`100%`** (**`4.76×` faster** than 2-var `full_qb`, **`~13×–89×` faster** than decoupled `CH18V18`).
+  - **`build_ch18v21.py`** adds Wave-82 `--b0-parity` (exact `0`-FN bit-0 parity), `--ctz10-zero` (zero-extra-word `xE10[0] == 1`), and `--min-hw-e10 K`. On pinned controlled `2T` A/B (`10` seeds, `30s`):
+    - **`e202_v21_lite`** (`+3` vars / `+18` cls over `CH18V20`): **doubled** `0xffffe202` `R14=OK` SAT yield (`2/10` → **`4/10`**, `0.452` → **`0.897` caps/CPU-min**, **`1.98×`**), raised `ctz(xE10)==0` from `50%` → **`100%` (`4/4`)**, and lifted `s2L` from `16` → **`76` (`4.75×`, `108` with `12s` LNS)**.
+    - **`d2202_v21`** (`0x00002202`, `b0 + ctz10 + hw(xE10)>=20`): `4/10` SAT (`0.940` vs `0.914` caps/CPU-min, `20.50s` vs `26.92s` med), **`4/4` `ctz10=0`**, **`4/4` `hw(xE10)=20`**, lighter `hwA15` (`5,5,5,7` vs `7,7,7,7`). (`e202_v21_hw18` also proved `hwA15=6 + ctz10=0 + hw(xE10)=20` SAT-feasible at `1/6`; `b104_v21_lite` gave `0/10`.)
+    - **Honest `< 75g` strike status:** No full `< 75g` `R0..R38` witness yet, but **`6/6` `dW[18]==0` hits** across `32` `sub75_dp4_only` caps came from `ctz(xE10)==0 && hw(xE10)>=20` (`4` on `x2k_w027` `0x00002202` + `2` on `x2k_w047` `0xffffe202`, `hwA15=9, hwE15=2`) vs `0/1,808` from `ctz(xE10)>=1` (all `6` failed `R10`).
 - **Try it:**
   ```bash
-  python3 tools/sha256/build_ch18v20_r14elim.py --help
-  python3 tools/sha256/build_ch18v20_r14elim.py --selftest
-  python3 tools/sha256/build_ch18v20_r14elim.py --arm e202_eq0 --mode r14_elim --out-dir ./ch18v20_out
+  python3 tools/sha256/build_ch18v21.py --help
+  python3 tools/sha256/build_ch18v21.py --selftest
+  python3 tools/sha256/build_ch18v21.py --arm e202_v21_lite --out-dir ./ch18v21_out
+  python3 tools/sha256/build_ch18v21.py --arm d2202_v21 --out-dir ./ch18v21_out
   python3 tools/sha256/build_ch18v20_r14elim.py --arm e202_ctz14 --mode full_qb --out-dir ./ch18v20_out
   ```
 
@@ -95,11 +100,25 @@ In plain English, `shaman` lets you pair a standard CDCL SAT solver (stock CaDiC
     --fiber-args="flags=10,main_c2=1,max_cut_lits=128" --threads=2 --share=2 b3_r3_instance.cnf
   ```
 
-### 4. Lean-4-Proved Auto-Mined `0`-FN Clause Bank (`data/lean4_mined_0fn_clauses/`)
-- **What it does:** Ships **`107` zero-overlap, pure-kernel Lean-4-proved `0`-FN CNF clauses & 1-cycle C99/GPU early-abort guards** (`47` from H218 + `60` from H224) spanning **SHA-256 `R=39` (`CH18V20` `r14_elim`, `ctz14`, `w16[13]`, Stage-5 `dfs_el9`, `43R` SFS)**, **BLAKE3 `r=3`**, and **SHA-3-256 `r=6`/`r=7` (`polar0`, row-packing, `χ_5⁻¹` DDT=0)**. Drop them into your SAT CNF builder to speed up BCP or paste their `c99_filter` expressions straight into C99/CUDA search loops with zero false negatives.
+### 4. Portable C99 Guard Pack (`include/lean4_0fn_guard_pack.h`) & `247`-Clause Lean-4-Proved `0`-FN Bank (`data/lean4_mined_0fn_clauses/`)
+- **What they do:**
+  - **`include/lean4_0fn_guard_pack.h`** (strict ISO C99, `-std=c99 -O3 -Wall -Wextra -Werror -pedantic`, zero x86 intrinsics, zero heap, CUDA `__host__ __device__` & ARM64 ready) packs the highest-leverage `0`-FN bitwise filters extracted from all `247` Lean-4-proved clauses:
+    - SHA-256 `R=39` `stacked_s4` (`b0` → `zeff_screen` → `r11_dp_exact`): **`1.38 ns/call`**, **`100.00%` kill** on dead `<75g` `sub75_dp4_seeds` (`0/585` FN; `r11_dp_exact` adds `+2,928` kills on `kat_s4`, `23.24%`).
+    - BLAKE3 `R0_C0.c2` `hi9` (**real-IV only**, `0/104` FN, misses `5/16` `freecv`): **`0.36 ns/call`**, **`99.80%` kill**.
+    - SHA-256 `43R` SFS `addxor_exact` (Lipmaa–Moriai IFF): **`1.48 ns/call`**, **`99.9932%` kill** (`0/13` core FN).
+    - SHA-3-256 `χ_5` exact DDT (`128 B` L1 bitmap): **`1.53 ns/call`**, **`69.04%` kill** (`707/1,024`, `0` FN).
+  - **`data/lean4_mined_0fn_clauses/`** ships ALL **`247` zero-overlap cross-wave pure-kernel Lean-4-proved `0`-FN clauses** (`47` H218 + `60` H224 + `70` H233b + `70` H242 = `125` SHA-256 + `58` BLAKE3 + `64` SHA-3; `mined_clauses_master_v1_v4.json`).
+  - **Honest measured A/B SAT injection results** (full tables & caveats in [`data/lean4_mined_0fn_clauses/README.md`](data/lean4_mined_0fn_clauses/README.md)):
+    - **SHA-256 `CH18V20`** (`+186` cl, `10` seeds, `20s`): **`3/10 → 8/10` SAT**, median wall `20.09s → 14.08s` (**`1.43×`** med; `2` both-SAT paired ratio `1.052×`).
+    - **BLAKE3 `r=3` `6/8` real-IV** (`10` seeds, `20s`): `8.64s` → **`6.85s`** (`+546` universal cl, `1.26×`) → **`2.67s`** (`+10` real-IV units, **`3.24×` med / `3.35×` mean**, `10/10` faster).
+    - **SHA-3-256 `r=6` `R0`** (`cadical 1.7.3`, `4×4`, `15s`): conflicts **`646.5 → 48.5` (`13.33×` drop)**, wall `0.0184s → 0.0109s` (**`1.69×`** med).
 - **Try it:**
   ```bash
-  python3 -c 'import json, pathlib; [print(p.name, json.loads(p.read_text())["counts"]) for p in sorted(pathlib.Path("data/lean4_mined_0fn_clauses").glob("*.json"))]'
+  # Build & run the self-contained C99 guard-pack test suite (0 FN, exhaustive chi_5 DDT):
+  make build/test_lean4_guard_pack && ./build/test_lean4_guard_pack
+
+  # Inspect the consolidated 247-clause master bank:
+  python3 -c 'import json; d=json.load(open("data/lean4_mined_0fn_clauses/mined_clauses_master_v1_v4.json")); print(d["counts"])'
   ```
 
 ### 5. SHA-3 / Keccak-$f[1600]$ Differential & Internal-Differential Trails (`keccak_shaman`, `keccak_intdiff_shaman`)
@@ -240,11 +259,12 @@ See **[`docs/HEURISTICS.md`](docs/HEURISTICS.md)** for a complete guide to:
 - `src/` — `shaman` C++17 solver (`pairtab`, `ew_adder`, `model`, `shaprop`, `wordwise`, `wavefront_mcao`, `seismic_optics`, `carry_knife`, `bangbang_switch`, `pincer_*`, `spectral_prior`, `sha_nnue`, `sha_nnue_cf_weights`, `weightcraft_heuristic`, `weightcraft_v2_distilled`, `g4_shm_blackboard`, `automod_v25`, `main`)
 - `ml/` — PyTorch/JAX training, CarryFormer/DualPrior v2 teacher-student distillation, C++17 INT8 header export, and zero-label Energy-GRPO / ReST-EM self-play pipelines (`train_sha_nnue.py`, `distill_nnue_from_carryformer.py`, `weightcraft_net.py`, `dualprior_v2_jax.py`, `weightcraft_v2_student.py`, `distill_weightcraft_v2.py`, `export_weightcraft_v2_hpp.py`, `train_energy_grpo.py`)
 - `patches/` — Optional 438-line `cadical_automod_v25.patch` (`--automod-g3m1`, `--sha-carry-phase`) on top of stock CaDiCaL 3.1.0 (`make SHAMAN_CADICAL_V25=1`)
-- `plugins/` — Fiber Oracle v1 `dlopen` plugins ([`plugins/README.md`](plugins/README.md)): 5 production plugins (`fiber_sha256_w79_voltron.cpp` + `closer_v7p5_embed.{c,h}` with Wave-81 `zeffScreen`/`zeroRunScreen`/`F3_ac+R11+b31`, `fiber_sha256_w45_v65.cpp` + `closer_v65_embed.{c,h}`, `fiber_blake3_r3_h78.cpp`, `fiber_blake3_g0g4.c`, `fiber_fuse_sfs_mitm.cpp`) + 2 ABI demo fixtures (`fiber_toy_planted_sat.cpp`, `fiber_blake3_slide_demo.cpp`)
-- `data/lean4_mined_0fn_clauses/` — `107` zero-overlap, pure-kernel Lean-4-proved `0`-FN auto-mined CNF clauses & C99/GPU guards (`47` H218 + `60` H224) across SHA-256 `R=39`/`43R`, BLAKE3 `r=3`, and SHA-3-256 `r=6`/`r=7`
+- `include/` — `lean4_0fn_guard_pack.h` (portable ISO C99 / CUDA / ARM64 zero-dependency `0`-FN bitwise guard pack extracted from the `247`-clause Lean-4 bank)
+- `plugins/` — Fiber Oracle v1 `dlopen` plugins ([`plugins/README.md`](plugins/README.md)): 5 production plugins (`fiber_sha256_w79_voltron.cpp` + `closer_v7p5_embed.{c,h}` with Wave-81 `zeffScreen`/`F3_ac+R11+b31` & Wave-82 `closer_v7p6` `r12R11Dp8`, `fiber_sha256_w45_v65.cpp` + `closer_v65_embed.{c,h}`, `fiber_blake3_r3_h78.cpp`, `fiber_blake3_g0g4.c`, `fiber_fuse_sfs_mitm.cpp`) + 2 ABI demo fixtures (`fiber_toy_planted_sat.cpp`, `fiber_blake3_slide_demo.cpp`)
+- `data/lean4_mined_0fn_clauses/` — **`247`** zero-overlap cross-wave, pure-kernel Lean-4-proved `0`-FN auto-mined CNF clauses & C99/GPU guards (`47` H218 + `60` H224 + `70` H233b + `70` H242; `mined_clauses_master_v1_v4.json`) across SHA-256 `R=39`/`R=38`/`43R`, BLAKE3 `r=3`, and SHA-3-256 `r=6`/`r=7`
 - `blake3/` — BLAKE3 (`R=1..7`) ARX port (`blake3_shaman`, `blake3_shaman_fiber`, `blake3_diff_opt`, `gen_blake3_cnf.py`, `gen_blake3_diff_cnf.py`, `blake3_ref.py`)
 - `keccak/` — SHA-3 / Keccak-$f[1600]$ IPASIR-UP differential & internal-differential trail solvers (`keccak_shaman`, `keccak_intdiff_shaman`, `keccak_ref.{c,py}`)
-- `tools/` — `shamagic.py` (auto-CNF CLI), `sha256/build_ch18v20_r14elim.py` (standalone Wave-81 `CH18V20` 1-var `r14_elim` CNF builder + `--selftest`), `gen_fuse_core_cnf.py` (FUSE-28/29/R base-core DIMACS CNF generator with `42r_b12` `xe=0xc10c0020` carry fix), `annotate_w79_cnf.py` (Wave-79 `CH18V18` `< 75g` `c fiber_trunk`/`c fiber_meta` annotator), `annotate_w45_cnf.py` (Wave-45 `c fiber_trunk`/`c fiber_meta` annotator), `quotient_cnf.py` (T1-eliminated zero-spine Quotient-4BP CNF builder & selftest), `compact_q4bp_cnf.py` (constant-folded, bit-sharing, column-canceling Quotient-4BP CNF optimizer & H-Flip/`b=29` emitter), `add_wave12_qs_annotations.py` (Wave-12 native `c q_s0`/`c q_s1` GF(2) + `w-elim` `q_deltas` + propositional `D=0` root-closure optimizer), `lift_dc_pruned.py` (standalone unmodified FIPS-180-4 39-round SAT-model lifter for `S89ELIM`/`E6W`/`free32k`/H-Flip CNFs), `sha2_tail_auditor.py` (exact Row-20 spectrum optimizer & causal FIPS-180-4 verifier), `state_only_4bp.py` (schedule-free state-only 4BP CNF builder + full `0..end_step` CV-rewind FIPS-180-4 verifier, contributed by CyberAxe & Kestrel), `crosscheck.py`, `bench_solvers.py`, `sha256_exact_energy.py`, `pairspec.py`, `prune_firststep.py`, `audit.cpp`, `fix_characteristic.py`
+- `tools/` — `shamagic.py` (auto-CNF CLI), `sha256/build_ch18v21.py` (standalone Wave-82 `CH18V21` `e202_v21_lite` / `d2202_v21` / `b104_v21_lite` CNF builder + `--selftest`), `sha256/build_ch18v20_r14elim.py` (standalone Wave-81 `CH18V20` 1-var `r14_elim` CNF builder + `--selftest`), `gen_fuse_core_cnf.py` (FUSE-28/29/R base-core DIMACS CNF generator with `42r_b12` `xe=0xc10c0020` carry fix), `annotate_w79_cnf.py` (Wave-79 `CH18V18` `< 75g` `c fiber_trunk`/`c fiber_meta` annotator), `annotate_w45_cnf.py` (Wave-45 `c fiber_trunk`/`c fiber_meta` annotator), `quotient_cnf.py` (T1-eliminated zero-spine Quotient-4BP CNF builder & selftest), `compact_q4bp_cnf.py` (constant-folded, bit-sharing, column-canceling Quotient-4BP CNF optimizer & H-Flip/`b=29` emitter), `add_wave12_qs_annotations.py` (Wave-12 native `c q_s0`/`c q_s1` GF(2) + `w-elim` `q_deltas` + propositional `D=0` root-closure optimizer), `lift_dc_pruned.py` (standalone unmodified FIPS-180-4 39-round SAT-model lifter for `S89ELIM`/`E6W`/`free32k`/H-Flip CNFs), `sha2_tail_auditor.py` (exact Row-20 spectrum optimizer & causal FIPS-180-4 verifier), `state_only_4bp.py` (schedule-free state-only 4BP CNF builder + full `0..end_step` CV-rewind FIPS-180-4 verifier, contributed by CyberAxe & Kestrel), `crosscheck.py`, `bench_solvers.py`, `sha256_exact_energy.py`, `pairspec.py`, `prune_firststep.py`, `audit.cpp`, `fix_characteristic.py`
 - `shamagic-rs/` — Pure-Rust in-memory dual-lane SHA-256 GC SAT encoder, 2-bit Parity UF propagator, and hybrid CNF extender
 - `proofs/` — Pure-kernel Lean 4 (`0 sorry`, `0 bv_decide`, `0 native_decide`) soundness proofs for `shamagic-rs` 2-bit Parity UF / CNF gates, SHA-2 Quotient/`T1`-elim/dead-prefix/zero-spine bijections, the 40-round `r40-003` Quotient & 96-bit gauge bijection + `--w-elim`/`--dual-e2`/`--elim-e2` + 10-round 3-bit obstruction (`Sha256R40QuotientAndObstructions.lean`), and the all-width probability-1 BLAKE3 Round-2 MSB eraser + concrete `61 vs 63 B` `Fact P` witness
 - `heuristics/` — premade heuristic presets (`presets.json`) and zero-C++ phase-hint generator (`example_phase_gen.py`)
