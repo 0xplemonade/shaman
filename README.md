@@ -165,6 +165,40 @@ In plain English, `shaman` lets you pair a standard CDCL SAT solver (stock CaDiC
   ```
 - **Wave-84 Credits:** **Lamb (`@lamb356`)** (`b0b0` highway, `Z_NEW` `9-XOR-ZC`, `CH18V30_Z0`, `m5_a17` Coset Invariance, `he12 >= 15` catch), **CyberAxe (`@Jbenisek`)** (`carry-knife=5` `q_delta` discovery, `pmask11` restarts, T1-only `ok26` catch, `R5` `W24` closure, `xA14[31]==1` MSB law, `start_step=13` closer), **Dariia Porechna (`@dariolina`, valid Yukon `ef0e26f8-c821-488c-9326-8eaf0b223028`)** (foundational SHA-256 Double-Claw / `< 2^80` collision track), and **Devon Jonte** (`devonjonte/hash-collision-frontier`).
 
+#### Exact `O(1)` / `O(32)` `dW[18]` Preimage Inverter (`include/dw18_modnaf1_inv.h`)
+- **What it does:** Strict ISO C99 + CUDA (`__host__ __device__`) zero-LUT, zero-heap drop-in header solving SHA-256 `R=39` Round-11 `dW[18]` (`dE8 = 0x80000000`, `E8R = E8L ^ 0x80000000`) directly via the exact 32-bit algebraic identity (zero bit-31 exception):
+  ```text
+  ((E8L ^ flip) & xE10) == S0 + target   (mod 2^32)
+  ```
+  where `xE10 = E10L ^ E10R`, `M = (~E10L) & E10R`, `P = E10L & (~E10R)`, `Z31 = ((~E10L) & (~E10R)) & 0x80000000`, `flip = M | (P & 0x80000000)`, and `S0 = (0 - r_base) + M - Z31`.
+- **Measured speed & kill power (`-O3`, pinned single thread):**
+  - **`T = 0` exact affine-fiber inverter (`dw18_exact_t0_inv`):** **`1.87 ns/row`** (`1.24–3.44 ns/row`, **`796,874×`** on `sub75_dp4_only` / **`514,126×`** on `kat190324` vs forward `E8L` enumeration), returning `(mask = xE10, val)` covering all `2^(32 - popcnt(xE10))` solutions.
+  - **`mod_naf(dW[18]) <= 1` (all `65` targets `{0} U {±2^j}`):** `O(1)` **`dw18_modnaf1_fast` / `dw18_modnaf1_mask`** runs in **`7.99–8.84 ns/row`** (**`168,629×–221,171×`** speedup vs forward `E8L` enumeration; `O(32)` 5-state carry automaton `dw18_modnaf1_dp`: `39.22–74.51 ns/row`, witness reconstruction `dw18_modnaf1_witness`: `52.38–73.31 ns/row`).
+  - **Joint `R10` `dCh10` carry intersection (`dw18_t0_with_r10_carry_dp`):** Pinning `E8L` on `xE10` inside `R10`'s exact-bit-31 `dCh10` carry DP cuts `R10 mod64` + `T = 0` survivors from `1.950%` to **`0.3115%`** (**`84.03%` extra kill / `6.26×`**) at `+22.36 ns` hot-path cost (`1.14–1.64 ns/row` amortized after `T = 0`).
+  - **Verification:** **`0/585`** core FN, **`0/124`** `KAT190324` FN, **`0`** mismatches across exhaustive `E8L` brute force, `ASan+UBSan`, and CUDA `__CUDACC__` macro checks, and **`11/11` pure-kernel Lean 4 theorems** (`0` `sorryAx`, zero imports, zero `native_decide`/`bv_decide`). Tested by `tests/test_dw18_modnaf1_inv.c` (`-std=c99 -O2 -Wall -Wextra -Wpedantic -Werror`, `-march=x86-64` `0` AVX/AVX2/AVX-512 instructions).
+- **C99 / CUDA drop-in example:**
+  ```c
+  #include "dw18_modnaf1_inv.h"
+
+  uint32_t mask, val;
+  if (!dw18_exact_t0_inv(E10L, E10R, r_base, &mask, &val)) {
+      return 0; /* ~1.9 ns: no E8L satisfies dW[18] == 0 */
+  }
+  /* Optional joint R10 dCh10 carry check (exact bit-31, 84.03% extra kill): */
+  if (!dw18i_r10_dch10_masked_ok(E9L, E9R, rem10, mask, val)) {
+      return 0;
+  }
+  /* Or check all 65 mod_naf(dW[18]) <= 1 targets in ~8.0-8.8 ns: */
+  if (dw18_modnaf1_fast(E10L, E10R, r_base)) {
+      uint32_t e8l, j; int sign;
+      dw18_modnaf1_witness(E10L, E10R, r_base, &e8l, &sign, &j);
+  }
+  ```
+  ```bash
+  make build/test_dw18_modnaf1_inv && ./build/test_dw18_modnaf1_inv
+  ```
+- **Attribution:** **Lamb (`@lamb356`)**, **CyberAxe (`@Jbenisek`)**, **Dariia Porechna (`@dariolina`, valid Yukon `ef0e26f8-c821-488c-9326-8eaf0b223028`)**, and **Devon Jonte** (`devonjonte/hash-collision-frontier`).
+
 ---
 
 ## 1. Prerequisites, Prebuilt Releases & Building (`docs/BUILDING.md`)

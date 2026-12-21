@@ -131,6 +131,10 @@ build/test_s3_exact_128: tests/test_s3_exact_128.c include/s3_exact_128_u64x2.h
 	@mkdir -p build
 	$(CC) -std=c99 -O2 -Wall -Wextra -Wpedantic -Werror -Iinclude -o $@ tests/test_s3_exact_128.c
 
+build/test_dw18_modnaf1_inv: tests/test_dw18_modnaf1_inv.c include/dw18_modnaf1_inv.h
+	@mkdir -p build
+	$(CC) -std=c99 -O2 -Wall -Wextra -Wpedantic -Werror -Iinclude -o $@ tests/test_dw18_modnaf1_inv.c
+
 # Propagator unit test using a stub CaDiCaL interface (no CaDiCaL build required).
 PROP_SRC = src/shaprop.cpp src/wordwise.cpp src/wavefront_mcao.cpp src/seismic_optics.cpp \
            src/carry_knife.cpp src/bangbang_switch.cpp src/ew_adder.cpp src/model.cpp src/pairtab.cpp
@@ -148,7 +152,7 @@ build/audit: tools/audit.cpp src/model.cpp src/pairtab.cpp src/model.hpp src/pai
 test-tools:
 	python3 -O -B tests/test_defensive_regressions.py -v
 
-test: build/test_pairtab build/test_ew_adder build/test_ww_v2 build/test_neural_heuristics build/test_lean4_guard_pack build/test_lean4_guard_pack_v2 build/test_s3_exact_128 build/test_closer_v7p8 test-wordwise test-ww-prop test-tools
+test: build/test_pairtab build/test_ew_adder build/test_ww_v2 build/test_neural_heuristics build/test_lean4_guard_pack build/test_lean4_guard_pack_v2 build/test_s3_exact_128 build/test_dw18_modnaf1_inv build/test_closer_v7p8 test-wordwise test-ww-prop test-tools
 	build/test_pairtab
 	build/test_ew_adder
 	build/test_ww_v2
@@ -156,10 +160,11 @@ test: build/test_pairtab build/test_ew_adder build/test_ww_v2 build/test_neural_
 	build/test_lean4_guard_pack
 	build/test_lean4_guard_pack_v2
 	build/test_s3_exact_128
+	build/test_dw18_modnaf1_inv
 	build/test_closer_v7p8
 
 .PHONY: all plugins plugins-prod plugins-all test test-wordwise test-ww-prop test-tools test-fiber-plugins clean
 
 clean:
-	rm -f build/*.o build/shaman build/libfiber_*.so build/test_pairtab build/test_ew_adder build/test_ww_v2 build/test_neural_heuristics build/test_lean4_guard_pack build/test_lean4_guard_pack_v2 build/test_s3_exact_128 build/test_closer_v7p8 build/test_wordwise build/test_ww_prop build/test_fiber_w45_abi build/test_fiber_w79_abi build/audit
+	rm -f build/*.o build/shaman build/libfiber_*.so build/test_pairtab build/test_ew_adder build/test_ww_v2 build/test_neural_heuristics build/test_lean4_guard_pack build/test_lean4_guard_pack_v2 build/test_s3_exact_128 build/test_dw18_modnaf1_inv build/test_closer_v7p8 build/test_wordwise build/test_ww_prop build/test_fiber_w45_abi build/test_fiber_w79_abi build/audit
 	rm -rf build/base

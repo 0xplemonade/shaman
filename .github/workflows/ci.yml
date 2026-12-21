@@ -167,3 +167,8 @@ jobs:
           test "$cnt_s3" -eq 0
           gcc -std=c99 -O2 -march=x86-64 -DS3E128_ENABLE_SEED72=0 -Wall -Wextra -Wpedantic -Werror -Iinclude -o build/test_s3_exact_128_0b tests/test_s3_exact_128.c
           ./build/test_s3_exact_128_0b
+          gcc -std=c99 -O2 -march=x86-64 -Wall -Wextra -Wpedantic -Werror -Iinclude -o build/test_dw18_modnaf1_inv_generic tests/test_dw18_modnaf1_inv.c
+          ./build/test_dw18_modnaf1_inv_generic
+          cnt_dw18=$(objdump -d build/test_dw18_modnaf1_inv_generic | grep -cE '\t(v[a-z0-9]+|vp[a-z0-9]+)[ \t]+.*(%ymm|%zmm)' || true)
+          echo "generic/test_dw18_modnaf1_inv AVX(ymm/zmm) instructions: $cnt_dw18"
+          test "$cnt_dw18" -eq 0
