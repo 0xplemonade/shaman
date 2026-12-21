@@ -2574,8 +2574,8 @@ int main(int argc, char **argv) {
       if (fiber_requested) {
         printf("c fiber: standalone mode (no SHA-256 model: %s)\n", merr.c_str());
       } else if (auto_plain) {
-        if (share_max > 0 || keep_max > 0 || po.char_profile || !daemon_shm_path.empty()) {
-          fprintf(stderr, "shaman: no SHA-256 model for this CNF (%s); cannot fall back to --plain with propagator-only options (--share>0/--keep/--char-profile/--daemon-shm)\n",
+        if (share_max > 0 || keep_max > 0 || po.char_profile || po.joint_delta || !daemon_shm_path.empty()) {
+          fprintf(stderr, "shaman: no SHA-256 model for this CNF (%s); cannot fall back to --plain with propagator-only options (--share>0/--keep/--char-profile/--joint-delta/--daemon-shm)\n",
                   merr.c_str());
           return 2;
         }

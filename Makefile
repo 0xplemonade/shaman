@@ -31,7 +31,7 @@ build/shaman: $(OBJ) $(CADICAL)/build/libcadical.a
 
 plugins: build/libfiber_toy_planted_sat.so build/libfiber_blake3_slide_demo.so
 
-plugins-prod: build/libfiber_sha256_w45_v65.so build/libfiber_blake3_r3_h78.so build/libfiber_fuse_sfs_mitm.so
+plugins-prod: build/libfiber_sha256_w45_v65.so build/libfiber_sha256_w79_voltron.so build/libfiber_blake3_r3_h78.so build/libfiber_fuse_sfs_mitm.so
 
 plugins-all: plugins plugins-prod
 
@@ -51,6 +51,14 @@ build/libfiber_sha256_w45_v65.so: plugins/fiber_sha256_w45_v65.cpp build/closer_
 	@mkdir -p build
 	$(CXX) -O2 -std=c++17 -fPIC -shared -Wall -Wextra -Werror -Isrc -Iplugins plugins/fiber_sha256_w45_v65.cpp build/closer_v65_embed.o -lpthread -o $@
 
+build/closer_v7p5_embed.o: plugins/closer_v7p5_embed.c plugins/closer_v7p5_embed.h
+	@mkdir -p build
+	$(CC) -O3 -std=c11 -D_POSIX_C_SOURCE=200809L -fPIC -Wall -Wextra -Werror -Iplugins -c $< -o $@
+
+build/libfiber_sha256_w79_voltron.so: plugins/fiber_sha256_w79_voltron.cpp build/closer_v7p5_embed.o src/shaman_fiber_oracle.h plugins/closer_v7p5_embed.h
+	@mkdir -p build
+	$(CXX) -O3 -std=c++17 -fPIC -shared -Wall -Wextra -Werror -Isrc -Iplugins plugins/fiber_sha256_w79_voltron.cpp build/closer_v7p5_embed.o -lpthread -lm -o $@
+
 build/libfiber_blake3_r3_h78.so: plugins/fiber_blake3_r3_h78.cpp src/shaman_fiber_oracle.h
 	@mkdir -p build
 	$(CXX) -O2 -std=c++17 -fPIC -shared -Wall -Wextra -Werror -Isrc $< -o $@
@@ -62,6 +70,10 @@ build/libfiber_fuse_sfs_mitm.so: plugins/fiber_fuse_sfs_mitm.cpp src/shaman_fibe
 build/test_fiber_w45_abi: tests/test_fiber_w45_abi.cpp src/shaman_fiber_oracle.h
 	@mkdir -p build
 	$(CXX) -O2 -std=c++17 -Wall -Wextra -Werror -Isrc -o $@ $< -ldl
+
+build/test_fiber_w79_abi: tests/test_fiber_w79_abi.cpp src/shaman_fiber_oracle.h
+	@mkdir -p build
+	$(CXX) -O2 -std=c++17 -Wall -Wextra -Werror -Isrc -o $@ $< -lpthread -ldl
 
 test-fiber-plugins: build/shaman plugins plugins-prod build/test_fiber_w45_abi
 	$(MAKE) -C blake3 build/blake3_shaman_fiber
@@ -121,5 +133,5 @@ test: build/test_pairtab build/test_ew_adder build/test_ww_v2 build/test_neural_
 .PHONY: all plugins plugins-prod plugins-all test test-wordwise test-ww-prop test-tools test-fiber-plugins clean
 
 clean:
-	rm -f build/*.o build/shaman build/libfiber_*.so build/test_pairtab build/test_ew_adder build/test_ww_v2 build/test_neural_heuristics build/test_wordwise build/test_ww_prop build/test_fiber_w45_abi build/audit
+	rm -f build/*.o build/shaman build/libfiber_*.so build/test_pairtab build/test_ew_adder build/test_ww_v2 build/test_neural_heuristics build/test_wordwise build/test_ww_prop build/test_fiber_w45_abi build/test_fiber_w79_abi build/audit
 	rm -rf build/base

@@ -27,7 +27,12 @@ jobs:
 
       - name: Build & test core shaman + plugins + audit (~7.8M checks)
         run: |
-          make -j"$(nproc)" all build/audit plugins plugins-prod build/test_fiber_w45_abi test
+          make -j"$(nproc)" all build/audit plugins plugins-prod build/test_fiber_w45_abi build/test_fiber_w79_abi test
+
+      - name: Test Wave-79 Voltron Fiber Oracle plugin ABI, KAT190324 & 2T concurrency
+        run: |
+          mkdir -p build/w79_ci_out
+          ./build/test_fiber_w79_abi build/libfiber_sha256_w79_voltron.so build/w79_ci_out
 
       - name: Build & test blake3/ ARX solver suite (live BLAKE3-R1 256-bit collision)
         run: |

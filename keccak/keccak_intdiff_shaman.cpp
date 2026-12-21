@@ -606,7 +606,26 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         auto next_s = [&]() -> std::string { return (i + 1 < argc) ? std::string(argv[++i]) : ""; };
-        if (a == "--mode") mode = next_s();
+        if (a == "-h" || a == "--help") {
+            printf("Usage: %s [OPTIONS]\n"
+                   "Options:\n"
+                   "  --mode free2|sym0|a1zero  Trail mode (default: free2)\n"
+                   "  --w1-max N                Max Round-1 output weight\n"
+                   "  --obj-max N               Max objective (default: 140)\n"
+                   "  --k4-max N                Max Round-5 K4 free digest bits\n"
+                   "  --mult m2,m3,m4           Objective weights (default: 2,2,2)\n"
+                   "  --round-caps r2,r3,r4     Per-round chi weight caps\n"
+                   "  --odd-caps o2,o3,o4,o5    Per-round odd-column caps\n"
+                   "  --timeout SEC             Wall-time limit in seconds (default: 30)\n"
+                   "  --seed N                  CaDiCaL RNG seed (default: 1)\n"
+                   "  --minimize                Iteratively minimize objective\n"
+                   "  --no-phase-false          Disable default false phase bias\n"
+                   "  --out FILE.json           Write JSON witness output\n"
+                   "  -h, --help                Show this help and exit\n",
+                   argv[0]);
+            return 0;
+        }
+        else if (a == "--mode") mode = next_s();
         else if (a == "--w1-max") w1_max = std::atoi(next_s().c_str());
         else if (a == "--obj-max") obj_max = std::atoi(next_s().c_str());
         else if (a == "--k4-max") k4_max = std::atoi(next_s().c_str());

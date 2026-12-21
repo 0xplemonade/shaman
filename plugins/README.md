@@ -5,8 +5,8 @@
 Build targets (from repo root):
 ```bash
 make plugins            # demo plugins (toy_planted_sat, blake3_slide_demo)
-make plugins-prod       # 3 production plugins (w45_v65, blake3_r3_h78, fuse_sfs_mitm)
-make plugins-all        # all 5 plugins
+make plugins-prod       # 4 production plugins (w45_v65, w79_voltron, blake3_r3_h78, fuse_sfs_mitm)
+make plugins-all        # all 6 plugins
 make test-fiber-plugins # builds blake3_shaman_fiber + runs KAT/soundness/regression suite
 ```
 
@@ -14,6 +14,7 @@ make test-fiber-plugins # builds blake3_shaman_fiber + runs KAT/soundness/regres
 
 | Plugin | Build Artifact | Purpose | Measured Result (Prior Verified Runs) |
 |---|---|---|---|
+| `fiber_sha256_w79_voltron.cpp` (+ `closer_v7p5_embed.{c,h}`) | `build/libfiber_sha256_w79_voltron.so` | Closed-loop Wave-79 `< 75g` R=39 Voltron closer (`M1` `ok26`, `M2` `F3_r13`, `M3` `F2_ac+M9_u2`, `M4` `d12==0`-guarded `b18` gap-jump, `M5` exact 4-state `(bw, c10)` `T=0` Inverse-MITM) + `alg_block_dead=1` `cap6` dedup | **`2.78×–4.70×`** unique `cap6/min` vs external `shaman P1_R1` (`120s` `CH18V18` A/B); **`199.4×`** Stage-5 `m4pass` kill; `kat190324 = 124/124` wins & `124/124` `full39`; `0` ASan/UBSan/LSan errors |
 | `fiber_sha256_w45_v65.cpp` (+ `closer_v65_embed.{c,h}`) | `build/libfiber_sha256_w45_v65.so` | Closed-loop Wave-45 Stage-A + thread-safe embedded S46 `closer_v65` (`--allow-carried-w12=1`) + tiered `6D_goldmine` auto-storm | **`50.34×` exact** (`50.0×` rounded) `caps/min-cpu` (`39.52` vs `0.79`), **`44.79×`** distinct trunks/min-cpu, `1.19%` probe CPU overhead, `kat190324 = 124/124` wins / `72/72` `full39` |
 | `fiber_blake3_r3_h78.cpp` | `build/libfiber_blake3_r3_h78.so` | BLAKE3 `r=3` `{2,3,11,13}` oracle: H78 `4mask` `(a1, a2)` collapse + H89 `G1/G4` separation + H16b `0fff_1001` `m[3]` lock | `B1`: **`2.82×`** vs pre-pinned (`1.45×` vs plain); `B3` hard `m11,m13`-FREE `2T`: `SAT 36.50s` vs `UNK 90.24s` (**`>2.47×`**); `25/25` Release + ASan gates |
 | `fiber_fuse_sfs_mitm.cpp` | `build/libfiber_fuse_sfs_mitm.so` | Generalized `FUSE-R` (`41R`/`42R`/`43R`/`44R`) SFS base-core verifier (`C1..C5+S1_A+S1_B`) + backward `s1^{-1}` Rao-Blackwellized fertility scorer | `41R`: `1,876/1,876` exact replay (`415.7 t1/s`); `42R`: `3,539/3,539` exact replay (`514.3 t1/s`); `0` overlap w/ published witnesses |
@@ -37,6 +38,19 @@ build/shaman --auto-plain --model /tmp/fuse_42r_b12.cnf
 ```
 
 > **Note (`42r_b12` carry fix):** `tools/gen_fuse_core_cnf.py` fixes an earlier typo in preset `42r_b12` (`FUSE-29_42R_B12_ROT13`), setting `xe = 0xc10c0020` (`ctz = 5`, matching `dk = 0x3f03ffe0`). The earlier value `0x000c10c0` (`ctz = 6`) was carry-infeasible and returned instant `UNSAT`. `tests/test_fiber_plugins.py` enforces carry feasibility on every preset.
+
+### Wave-79 Voltron `< 75g` Workflow (`--fiber-plugin libfiber_sha256_w79_voltron.so`)
+```bash
+# Annotate a Wave-79 CH18V18 Stage-A CNF with c fiber_trunk / c fiber_meta comments:
+python3 tools/annotate_w79_cnf.py --cnf stageA.cnf --meta stageA.meta.json --out stageA.w79.cnf
+
+# Run closed-loop Voltron search with irredundant taint-tracked cap6 dedup (alg_block_dead=1):
+build/shaman --fiber-plugin build/libfiber_sha256_w79_voltron.so \
+  --fiber-args="voltron=1,alg_block_dead=1,block_mode=cap6,block_on=da6,m_s2=1,m_da6=16,m_ge20=40,m_dp4=200,rr=65536" \
+  --fiber-ledger w79_ledger.jsonl --fiber-max-cut-lits 256 --time=120 stageA.w79.cnf
+```
+
+> **Wave-80 safety guard (`v75_gapjump_b18_ok`):** Stage-5's `b=18 -> 25..31` gap-jump assumes `dW[9] == 0` (`d12 == 0` residual in Stage-5). Passing a nonzero `d12_residual` fails open (returns `1` without pruning), preventing the Wave-80 GPU issue reported by Lamb (`@lamb356`) where enabling `gj_s5=1` on `d12 != 0` dropped `11/11` valid candidates.
 
 ### Wave-45 `closer_v65` Workflow
 ```bash

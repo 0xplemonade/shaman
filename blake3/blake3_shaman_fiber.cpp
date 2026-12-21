@@ -622,9 +622,9 @@ int main(int argc, char **argv) {
     else if (a == "--ww-sparse-msg") ww_cli.sparse_msg = true;
     else if (a == "--no-ww-sparse-msg") { ww_cli.sparse_msg = false; disable_sparse_msg = true; }
     else if (a == "--sat") {
-      cad_opts.emplace_back("elimreleff", 10);
+      cad_opts.emplace_back("elimeffort", 10);
       cad_opts.emplace_back("stabilizeonly", 1);
-      cad_opts.emplace_back("subsumereleff", 60);
+      cad_opts.emplace_back("subsumeeffort", 60);
     }
     else if (a.rfind("--forgettable=", 0) == 0) forgettable_cli = std::atoi(a.c_str() + 14);
     else if (a == "--stats") print_stats = true;
@@ -745,27 +745,34 @@ int main(int argc, char **argv) {
 
   auto run_worker = [&](int id) {
     CaDiCaL::Solver *S = new CaDiCaL::Solver;
-    S->set("quiet", 1);
-    S->set("seed", seed + id * 1009);
-    if (use_prop) S->set("congruence", 0);
+    auto set_cad = [&](const char *name, int val) -> bool {
+      if (!S->set(name, val)) {
+        fprintf(stderr, "c warning: CaDiCaL rejected option %s=%d (t%d)\n", name, val, id);
+        return false;
+      }
+      return true;
+    };
+    set_cad("quiet", 1);
+    set_cad("seed", seed + id * 1009);
+    if (use_prop) set_cad("congruence", 0);
 
     B3WwOpts wo = ww_cli;
     int my_decide = decide_mode;
     if (!uniform && threads > 1) {
       // Diversified portfolio mixing shaman's best SHA-256 arms (ww+stabilizeonly, pure VSIDS, phase=0, shuffle)
       switch (id % 8) {
-        case 0: S->set("stabilizeonly", 1); if (!ww_explicit) { wo.mode = 3; wo.rearm = true; wo.sparse_msg = true; } break;
-        case 1: S->set("stabilizeonly", 1); if (!ww_explicit) { wo.mode = 4; wo.rearm = true; wo.sparse_msg = true; } break;
-        case 2: S->set("stabilizeonly", 1); if (!ww_explicit) { wo.mode = 0; } break;
-        case 3: S->set("phase", 0); if (!ww_explicit) { wo.mode = 3; wo.sparse_msg = true; } break;
-        case 4: S->set("stabilize", 0); if (!ww_explicit) { wo.mode = 0; } break;
-        case 5: S->set("phase", 0); S->set("shuffle", 1); S->set("shufflerandom", 1); if (!ww_explicit) { wo.mode = 4; wo.msb_first = true; wo.sparse_msg = true; } break;
-        case 6: S->set("rephase", 0); S->set("stabilizeonly", 1); if (!ww_explicit) { wo.mode = 1; wo.sparse_msg = true; } break;
+        case 0: set_cad("stabilizeonly", 1); if (!ww_explicit) { wo.mode = 3; wo.rearm = true; wo.sparse_msg = true; } break;
+        case 1: set_cad("stabilizeonly", 1); if (!ww_explicit) { wo.mode = 4; wo.rearm = true; wo.sparse_msg = true; } break;
+        case 2: set_cad("stabilizeonly", 1); if (!ww_explicit) { wo.mode = 0; } break;
+        case 3: set_cad("phase", 0); if (!ww_explicit) { wo.mode = 3; wo.sparse_msg = true; } break;
+        case 4: set_cad("stabilize", 0); if (!ww_explicit) { wo.mode = 0; } break;
+        case 5: set_cad("phase", 0); set_cad("shuffle", 1); set_cad("shufflerandom", 1); if (!ww_explicit) { wo.mode = 4; wo.msb_first = true; wo.sparse_msg = true; } break;
+        case 6: set_cad("rephase", 0); set_cad("stabilizeonly", 1); if (!ww_explicit) { wo.mode = 1; wo.sparse_msg = true; } break;
         case 7: if (!ww_explicit) { wo.mode = 0; } if (decide_mode == 0) my_decide = 2; break;
       }
       if (disable_sparse_msg) wo.sparse_msg = false;
     }
-    for (const auto &kv : cad_opts) S->set(kv.first.c_str(), kv.second);
+    for (const auto &kv : cad_opts) set_cad(kv.first.c_str(), kv.second);
 
     for (size_t i = 0; i < cnf.nclauses(); i++) {
       for (const int *l = &cnf.lits[cnf.begin[i]]; *l; l++) S->add(*l);
