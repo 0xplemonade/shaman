@@ -24,8 +24,8 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Fetch CaDiCaL 3.1.0
-        run: scripts/fetch-deps.sh
+      - name: Fetch CaDiCaL 3.1.0 (with AutoModSAT v25 hooks for --sha-carry-phase)
+        run: WITH_V25=1 scripts/fetch-deps.sh
 
       - name: Build generic, x86-64-v3 (AVX2), and x86-64-v4 (AVX-512) CPU bundles
         env:

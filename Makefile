@@ -2,11 +2,11 @@ CC ?= gcc
 CXX ?= g++
 OPT_FLAGS ?= -O3 -march=native
 EXTRA_CXXFLAGS ?=
-SHAMAN_CADICAL_V25 ?= 0
+CADICAL ?= third_party/cadical
+SHAMAN_CADICAL_V25 ?= $(if $(wildcard $(CADICAL)/src/automod_v25.hpp),1,0)
 V25_DEF := $(if $(filter 1,$(SHAMAN_CADICAL_V25)),-DSHAMAN_CADICAL_V25,)
 CXXFLAGS ?= $(OPT_FLAGS) $(EXTRA_CXXFLAGS) $(V25_DEF) -g -std=c++17 -Wall -Wextra -DNDEBUG
 LDFLAGS ?=
-CADICAL ?= third_party/cadical
 HDR = src/pairtab.hpp src/ew_adder.hpp src/model.hpp src/shaprop.hpp src/wordwise.hpp \
       src/wavefront_mcao.hpp src/seismic_optics.hpp src/carry_knife.hpp src/bangbang_switch.hpp \
       src/pincer_dir.hpp src/pincer_heuristics.hpp src/spectral_prior.hpp \

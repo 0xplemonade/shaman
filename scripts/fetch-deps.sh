@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Fetch and build the pinned dependencies into third_party/ (ignored by git).
 #   scripts/fetch-deps.sh              CaDiCaL 3.1.0 (needed to build)
+#   WITH_V25=1 scripts/fetch-deps.sh   apply optional AutoModSAT v25 patch (--sha-carry-phase / --automod-g3m1)
 #   WITH_DATA=1 scripts/fetch-deps.sh  also the published SHA-256 SAT encodings (~0.5 GB)
 #   WITH_ENCODER=1 scripts/fetch-deps.sh  also Saeed Nejati's collision encoder (tools/pairspec.py)
 set -euo pipefail
@@ -9,6 +10,10 @@ mkdir -p third_party
 if [ ! -d third_party/cadical ]; then
   git clone --quiet https://github.com/arminbiere/cadical.git third_party/cadical
   git -C third_party/cadical checkout --quiet 6b3d70b9ce00ecbce3f829bab76d185f0e92618c  # rel-3.1.0
+fi
+if [ "${WITH_V25:-0}" = 1 ] && [ ! -f third_party/cadical/src/automod_v25.hpp ]; then
+  patch -p1 -d third_party/cadical < patches/cadical_automod_v25.patch
+  rm -f third_party/cadical/build/libcadical.a
 fi
 if [ ! -f third_party/cadical/build/libcadical.a ]; then
   (cd third_party/cadical && ./configure && make -j"$(nproc)")

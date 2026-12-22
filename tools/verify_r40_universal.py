@@ -975,14 +975,22 @@ def _verify_r14_universal(
     hub_idx: Optional[int] = None
     tk_exp: Optional[int] = None
     tgt_exp: Optional[int] = None
-    d12_exp: Optional[int] = _parse_hex_or_int(side["d12"]) if side.get("d12") is not None else None
+    all8_d12_free = (
+        bool(side.get("all8_d12s_free"))
+        or bool(side.get("all8_d12s"))
+        or bool(side.get("free_d12"))
+        or (side.get("exact_dw") is False and bool(side.get("multifiber_t27")))
+    )
+    d12_exp: Optional[int] = (
+        None if all8_d12_free else (_parse_hex_or_int(side["d12"]) if side.get("d12") is not None else None)
+    )
 
     if side.get("multifiber_t27"):
         k_sel, fb = decode_sel27_strict(side, mdl)
         w25_sel = _parse_hex_or_int(fb["w25_wit"])
         tk_exp = _parse_hex_or_int(fb["t_k"])
         tgt_exp = _parse_hex_or_int(fb["tgt_k"])
-        if fb.get("d12") is not None:
+        if not all8_d12_free and fb.get("d12") is not None:
             d12_exp = _parse_hex_or_int(fb["d12"])
         if fb.get("d6") is not None:
             fb_d6 = _parse_hex_or_int(fb["d6"])
