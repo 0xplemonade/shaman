@@ -368,6 +368,19 @@ I am a software engineer, not a mathematician — most of the mathematical deriv
 
 ---
 
+---
+
+## R=39 `< 80 g` Open Problem Toolkit & Constructive C99 DFAs
+
+For researchers attacking the unsolved `< 80.00 g` 39-round standard-IV SHA-256 collision problem (`mod_naf == 0`, `<= 1 MiB` under `collision-gates-v3`), see **[`docs/R39_SUB80_OPEN_PROBLEM_AND_SOLVER_GUIDE.md`](docs/R39_SUB80_OPEN_PROBLEM_AND_SOLVER_GUIDE.md)** and our portable ISO C99 headers (`0` AVX/AVX2, `-Wall -Wextra -Wpedantic -Werror`, ASan+UBSan clean):
+
+- **`include/w17_coupled_32st_dfa_r19.h`:** `32`-state / `256`-state (`8/8` `dW12` cosets) coupled `(T2_18 ∩ Ch18 ∩ xE17 ∩ R19_MSB)` `W17` DFA enforcing `nw17L[31] == (K_a[31] ^ AL16[31] ^ ca_31)` (eliminates the 50% unguarded R19 MSB leak: `65,536 → 32,768`, `8/8` cosets alive).
+- **`include/dp20_r12_r11_w16_m9_dfa.h`:** `2048`-state M9-safe `w16` DFA (`100%` `M9`, `30.7×` live `w16` lift) + `20`-state `dp20` (`R12 ∩ R11_exact`) constructive `E9L` sampler + `0.455 ns` `bad_c10_3bit` prefilter + evolved Track-A2 spec (`g16_dp20_posthook_every_scar`, `215×` `KAT32` cold-start lift).
+- **`tests/test_r39_sub80_dfas.c` & `tools/sha256_r39_sub80_barriers_auditor.py`:** Standalone C99 & zero-dependency Python verification against `KAT190324` (`0x01053803`) and `0xc68c4653` (`mod_naf = 1`).
+- **Recommended `shaman` flags:** `shaman --sha-carry-phase --set phase=1 --set rephase=0` (`1.53×–1.74×` `R=39` SAT, `2.01×` live minting, `5.03×` on `R=40` `comp_only_r8_17`; reserve `rephase=1` for fast `UNSAT` refutation gates) and exterior-only pure-soft `--phases` (`2.68×` speedup, `0` false `UNSAT`).
+
+---
+
 ## Citing & Giving Credit
 
 If you find `shaman` useful or enjoy this work, **please consider starring the repository** ⭐ — it helps other cryptanalysis researchers discover the toolkit!

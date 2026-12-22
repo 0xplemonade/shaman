@@ -95,6 +95,7 @@ jobs:
       - name: Verify Python syntax, CH18V20/V21/V22/V31 builders, 405-clause bank, wrapper tests & heuristic presets JSON
         run: |
           python3 -m py_compile tools/*.py tools/sha256/*.py blake3/*.py keccak/*.py heuristics/*.py ml/*.py tests/test_pairspec.py tests/test_wrappers.py
+          python3 tools/sha256_r39_sub80_barriers_auditor.py --self-test
           python3 tools/sha256/build_ch18v20_r14elim.py --help >/dev/null
           python3 tools/sha256/build_ch18v20_r14elim.py --selftest
           python3 tools/sha256/build_ch18v21.py --help >/dev/null
@@ -172,3 +173,8 @@ jobs:
           cnt_dw18=$(objdump -d build/test_dw18_modnaf1_inv_generic | grep -cE '\t(v[a-z0-9]+|vp[a-z0-9]+)[ \t]+.*(%ymm|%zmm)' || true)
           echo "generic/test_dw18_modnaf1_inv AVX(ymm/zmm) instructions: $cnt_dw18"
           test "$cnt_dw18" -eq 0
+          gcc -std=c99 -O2 -march=x86-64 -Wall -Wextra -Wpedantic -Werror -Iinclude -o build/test_r39_sub80_dfas_generic tests/test_r39_sub80_dfas.c
+          ./build/test_r39_sub80_dfas_generic
+          cnt_r39dfa=$(objdump -d build/test_r39_sub80_dfas_generic | grep -cE '\t(v[a-z0-9]+|vp[a-z0-9]+)[ \t]+.*(%ymm|%zmm)' || true)
+          echo "generic/test_r39_sub80_dfas AVX(ymm/zmm) instructions: $cnt_r39dfa"
+          test "$cnt_r39dfa" -eq 0
