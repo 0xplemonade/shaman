@@ -58,6 +58,7 @@ struct Adder {
   int z[32], t[32], T[32];
   uint8_t neg;   // bit k set: operand k enters complemented (~x)
   bool virt;     // derived relation: its carries are not CNF variables
+  uint8_t is_q = 0; // added via c q_add directive
   int src[2];    // virtual: the real additions it is derived from
 };
 
@@ -82,6 +83,7 @@ struct DeltaRel {
   int kword_pb[32]; // K word whose f == g must be implied by the CNF
   int src[4];       // source real adders (verified in verify_model)
   int nsrc = 0;
+  uint8_t is_q = 0; // added via c q_delta directive
 };
 
 // Exact O(1) 6-operand derived virtual EW relation (eliminates T[i] between Eq1 & Eq2):
@@ -109,6 +111,7 @@ struct Model {
   int first_step = 0;
   bool free_start = false;
   bool is_quotient = false;
+  size_t q_pb_start = 0, q_col_start = 0, q_add_start = 0, q_delta_start = 0;
   std::vector<PairBit> pb;   // pb[0] is the constant (0,0)
   std::vector<Fn3Col> cols;
   std::vector<Adder> adders;

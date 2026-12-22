@@ -2588,9 +2588,15 @@ int main(int argc, char **argv) {
     } else {
       have_model = true;
       printf("c model: %s\n", model.describe().c_str());
+      if (po.gauss && model.xsys.empty()) {
+        printf("c note: --gauss requested but model has 0 Sigma/sigma XOR systems (no-op)\n");
+      }
+      if (w_elim && model.deltas.empty()) {
+        printf("c note: --w-elim requested but model has 0 delta relations (no-op; R<=16 or missing c q_add/q_delta)\n");
+      }
       if (model.is_quotient && (elim_e2 || dual_e2 || comp7 || ew_adder || w_elim) &&
           model.deltas.empty() && model.ews.empty()) {
-        printf("c note: c quotient_model 1 uses explicit c q_ae / c q_ew / c q_delta directives "
+        printf("c note: c quotient_model 1 uses explicit c q_ae / c q_ew / c q_add / c q_delta directives "
                "(Nejati CLI synthesis flags are only active when emitted in the CNF header)\n");
       }
       if (verify) {
@@ -2959,8 +2965,8 @@ int main(int argc, char **argv) {
     }
     S->disconnect_terminator();
   };
-  double s0 = wall_seconds();
   if (fiber_active && fiber_eng.has_tier2()) fiber_eng.start_workers();
+  double s0 = wall_seconds();
   if (threads == 1)
     body(0);
   else {

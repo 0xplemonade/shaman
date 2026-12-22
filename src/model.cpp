@@ -194,8 +194,11 @@ struct Builder {
   }
   void adder(char kind, int step, const WordPB &z, const std::vector<const WordPB *> &ops,
              const WordPB &t, const WordPB *T) {
-    Adder a;
-    std::memset(&a, 0, sizeof a);
+    if (ops.size() > 5) {
+      fprintf(stderr, "shaman: fatal: adder arity > 5 (%zu)\n", ops.size());
+      std::abort();
+    }
+    Adder a{};
     a.kind = kind; a.step = step; a.n = (int) ops.size();
     // Same rule as the encoder: a column gets a high carry output when it
     // has more than three addends (operands plus incoming carries).
@@ -216,6 +219,305 @@ struct Builder {
 } // namespace
 
 static const uint32_t AE_CONST = 0xFFFFFFFDu; // -3: three complemented operands
+
+static bool apply_q_directives(const Cnf &cnf, Model &m, std::string &err,
+                               std::map<std::string, WordPB> &words,
+                               std::map<int, int> &unified_pb,
+                               std::map<std::pair<int, int>, int> &active_pb) {
+  auto virtual_pb = [&](Mask bm = M_ALL) -> int {
+    int id = (int) m.pb.size();
+    m.pb.push_back(PairBit());
+    m.base.push_back(bm);
+    return id;
+  };
+  auto const_pb = [&](int mode) -> int {
+    // pairtab.hpp encodes k = x + 2*x' (x=L, x'=R):
+    //   mode 0 = (0,0) = '0' -> 0x1 (pb 0)
+    //   mode 1 = (0,1) = 'n' -> k=2 -> 0x4
+    //   mode 2 = (1,0) = 'u' -> k=1 -> 0x2
+    //   mode 3 = (1,1) = '1' -> k=3 -> 0x8
+    if (mode == 0) return 0;
+    if (mode == 1) { if (m.pb_n < 0) m.pb_n = virtual_pb(0x4); return m.pb_n; }
+    if (mode == 2) { if (m.pb_u < 0) m.pb_u = virtual_pb(0x2); return m.pb_u; }
+    if (m.pb_one < 0) m.pb_one = virtual_pb(0x8);
+    return m.pb_one;
+  };
+  auto make_const_word = [&](uint32_t valL, uint32_t valR) -> WordPB {
+    WordPB w{};
+    for (int j = 0; j < 32; j++) {
+      int bl = (int) ((valL >> j) & 1u);
+      int br = (int) ((valR >> j) & 1u);
+      w[j] = const_pb((bl << 1) | br);
+    }
+    return w;
+  };
+  auto get_word = [&](const std::string &nm, WordPB &out) -> bool {
+    auto it = words.find(nm);
+    if (it == words.end()) { err = "quotient/q directive: unknown word '" + nm + "'"; return false; }
+    out = it->second;
+    return true;
+  };
+
+  for (const std::string &raw : cnf.q_lines) {
+    std::istringstream iss(raw);
+    std::string c_tok, cmd;
+    iss >> c_tok >> cmd;
+    if (cmd == "q_word") {
+      std::string name;
+      iss >> name;
+      int fv[32], gv[32], dv[32];
+      std::string sep1, sep2;
+      for (int j = 0; j < 32; j++) iss >> fv[j];
+      iss >> sep1;
+      for (int j = 0; j < 32; j++) iss >> gv[j];
+      iss >> sep2;
+      for (int j = 0; j < 32; j++) iss >> dv[j];
+      if (!iss || sep1 != "|" || sep2 != "|") {
+        err = "bad q_word syntax for '" + name + "'";
+        return false;
+      }
+      WordPB w{};
+      for (int j = 0; j < 32; j++) {
+        if (fv[j] == -5) {
+          // -5 = virtual free carry (no CNF variable, base M_ALL)
+          w[j] = virtual_pb(M_ALL);
+        } else if (fv[j] < 0) {
+          // -1=(0,0), -2=(0,1)=n, -3=(1,0)=u, -4=(1,1)
+          int mode = -fv[j] - 1;
+          if (mode < 0 || mode > 3) { err = "bad const code in q_word '" + name + "'"; return false; }
+          w[j] = const_pb(mode);
+        } else if (fv[j] > 0 && gv[j] == fv[j]) {
+          auto it = unified_pb.find(fv[j]);
+          if (it != unified_pb.end()) {
+            w[j] = it->second;
+          } else {
+            int id = (int) m.pb.size();
+            m.pb.push_back(PairBit{fv[j], 0, 0});
+            m.base.push_back(0x9); // M_EQ = {00, 11}
+            unified_pb[fv[j]] = id;
+            w[j] = id;
+          }
+        } else if (fv[j] > 0 && gv[j] > 0) {
+          auto key = std::make_pair(fv[j], gv[j]);
+          auto it = active_pb.find(key);
+          if (it != active_pb.end()) {
+            w[j] = it->second;
+          } else {
+            int id = (int) m.pb.size();
+            m.pb.push_back(PairBit{fv[j], gv[j], dv[j] > 0 ? dv[j] : 0});
+            m.base.push_back(M_ALL);
+            active_pb[key] = id;
+            w[j] = id;
+          }
+        } else {
+          err = "invalid variable triple in q_word '" + name + "'";
+          return false;
+        }
+      }
+      words[name] = w;
+    } else if (cmd == "q_const") {
+      std::string name, hexL, hexR;
+      iss >> name >> hexL >> hexR;
+      if (!iss) { err = "bad q_const syntax"; return false; }
+      uint32_t vl = (uint32_t) std::stoul(hexL, nullptr, 16);
+      uint32_t vr = (uint32_t) std::stoul(hexR, nullptr, 16);
+      words[name] = make_const_word(vl, vr);
+    } else if (cmd == "q_s0" || cmd == "q_s1" || cmd == "q_S0" || cmd == "q_S1") {
+      std::string out_nm, in_nm;
+      iss >> out_nm >> in_nm;
+      WordPB ow{}, iw{};
+      if (!get_word(out_nm, ow) || !get_word(in_nm, iw)) return false;
+      XorSys xs{};
+      for (int j = 0; j < 32; j++) {
+        Fn3Col col{};
+        col.fn = FN_XOR3;
+        if (cmd == "q_s0") {
+          col.in[0] = iw[(j + 7) % 32]; col.in[1] = iw[(j + 18) % 32]; col.in[2] = j < 29 ? iw[j + 3] : 0;
+        } else if (cmd == "q_s1") {
+          col.in[0] = iw[(j + 17) % 32]; col.in[1] = iw[(j + 19) % 32]; col.in[2] = j < 22 ? iw[j + 10] : 0;
+        } else if (cmd == "q_S0") {
+          col.in[0] = iw[(j + 2) % 32]; col.in[1] = iw[(j + 13) % 32]; col.in[2] = iw[(j + 22) % 32];
+        } else {
+          col.in[0] = iw[(j + 6) % 32]; col.in[1] = iw[(j + 11) % 32]; col.in[2] = iw[(j + 25) % 32];
+        }
+        col.out = ow[j];
+        xs.col[j] = (int) m.cols.size();
+        m.cols.push_back(col);
+      }
+      m.xsys.push_back(xs);
+    } else if (cmd == "q_ch" || cmd == "q_maj") {
+      std::string out_nm, x_nm, y_nm, z_nm;
+      iss >> out_nm >> x_nm >> y_nm >> z_nm;
+      WordPB ow{}, xw{}, yw{}, zw{};
+      if (!get_word(out_nm, ow) || !get_word(x_nm, xw) || !get_word(y_nm, yw) || !get_word(z_nm, zw)) return false;
+      for (int j = 0; j < 32; j++) {
+        Fn3Col col{};
+        col.fn = (cmd == "q_ch") ? FN_CH : FN_MAJ;
+        col.in[0] = xw[j]; col.in[1] = yw[j]; col.in[2] = zw[j]; col.out = ow[j];
+        m.cols.push_back(col);
+      }
+    } else if (cmd == "q_add") {
+      // c q_add KIND STEP z_word op0 op1 [op2 [op3 [op4]]] | t_word [| T_word]
+      // t_word == "VIRT" creates a virtual-carry adder (op/z propagated via emit_adder_operands).
+      std::string kstr, z_nm;
+      int step = 0;
+      if (!(iss >> kstr >> step >> z_nm)) { err = "bad q_add header syntax"; return false; }
+      std::vector<std::string> op_nms;
+      std::string tok;
+      bool saw_sep = false;
+      while (iss >> tok) {
+        if (tok == "|") { saw_sep = true; break; }
+        op_nms.push_back(tok);
+      }
+      if (!saw_sep || op_nms.size() < 2 || op_nms.size() > 5) {
+        err = "bad q_add operands/separator for '" + z_nm + "' (need 2..5 ops and '| t_word')";
+        return false;
+      }
+      std::string t_nm, T_nm;
+      if (!(iss >> t_nm)) { err = "bad q_add: missing t_word for '" + z_nm + "'"; return false; }
+      std::string sep2;
+      bool has_T_tok = false;
+      if (iss >> sep2) {
+        if (sep2 != "|" || !(iss >> T_nm)) {
+          err = "bad q_add: bad optional T_word clause for '" + z_nm + "'";
+          return false;
+        }
+        has_T_tok = true;
+      }
+      WordPB zw{};
+      if (!get_word(z_nm, zw)) return false;
+      std::vector<WordPB> ops(op_nms.size());
+      for (size_t k = 0; k < op_nms.size(); k++)
+        if (!get_word(op_nms[k], ops[k])) return false;
+      if (ops.size() > 5) { err = "adder arity > 5 in c q_add"; return false; }
+      Adder ad{};
+      ad.kind = kstr.empty() ? 'W' : kstr[0];
+      ad.step = step;
+      ad.n = (int) ops.size();
+      ad.is_q = 1;
+      if (t_nm == "VIRT") {
+        ad.virt = true;
+        ad.hasT = UINT32_MAX;
+        for (int j = 0; j < 32; j++) {
+          for (int k = 0; k < ad.n; k++) ad.op[k][j] = ops[k][j];
+          ad.z[j] = zw[j];
+          ad.t[j] = virtual_pb(M_ALL);
+          ad.T[j] = virtual_pb(M_ALL);
+        }
+      } else {
+        WordPB tw{}, Tw{};
+        if (!get_word(t_nm, tw)) return false;
+        uint32_t h = 0;
+        for (int j = 0; j < 32; j++) {
+          int cnt = ad.n + (j >= 1) + ((j >= 2 && (h >> (j - 2) & 1)) ? 1 : 0);
+          if (cnt > 3) h |= 1u << j;
+        }
+        if (h != 0) {
+          if (!has_T_tok) { err = "q_add '" + z_nm + "' has n>=3 and requires '| T_word'"; return false; }
+          if (T_nm == "VIRT") {
+            for (int j = 0; j < 32; j++) Tw[j] = (h >> j & 1) ? virtual_pb(M_ALL) : 0;
+          } else if (!get_word(T_nm, Tw)) {
+            return false;
+          }
+        }
+        ad.virt = false;
+        ad.hasT = h;
+        for (int j = 0; j < 32; j++) {
+          for (int k = 0; k < ad.n; k++) ad.op[k][j] = ops[k][j];
+          ad.z[j] = zw[j];
+          ad.t[j] = tw[j];
+          ad.T[j] = (h >> j & 1) ? Tw[j] : 0;
+        }
+      }
+      m.adders.push_back(ad);
+    } else if (cmd == "q_ae") {
+      // A_t + A_{t-4} + ~E_t + ~S0_t + ~Maj_t == AE_CONST (mod 2^32)
+      int step = 0;
+      std::string a_nm, am4_nm, e_nm, s0_nm, mj_nm;
+      iss >> step >> a_nm >> am4_nm >> e_nm >> s0_nm >> mj_nm;
+      WordPB aw{}, am4w{}, ew{}, s0w{}, mjw{};
+      if (!get_word(a_nm, aw) || !get_word(am4_nm, am4w) || !get_word(e_nm, ew) ||
+          !get_word(s0_nm, s0w) || !get_word(mj_nm, mjw)) return false;
+      Adder ad{};
+      ad.kind = 'V'; ad.step = step; ad.n = 5; ad.neg = 0x1C; ad.virt = true; ad.is_q = 1;
+      ad.hasT = UINT32_MAX;
+      for (int j = 0; j < 32; j++) {
+        ad.op[0][j] = aw[j];
+        ad.op[1][j] = am4w[j];
+        ad.op[2][j] = ew[j];
+        ad.op[3][j] = s0w[j];
+        ad.op[4][j] = mjw[j];
+        ad.z[j] = (AE_CONST >> j & 1u) ? const_pb(3) : 0;
+        ad.t[j] = virtual_pb(M_ALL);
+        ad.T[j] = virtual_pb(M_ALL);
+      }
+      m.adders.push_back(ad);
+    } else if (cmd == "q_ew") {
+      // A_{t-4} + E_{t-4} + S1_t + Ch_t + K_hex + W_t == E_t (mod 2^32)
+      int step = 0;
+      std::string e_nm, am4_nm, em4_nm, s1_nm, ch_nm, k_hex, w_nm;
+      iss >> step >> e_nm >> am4_nm >> em4_nm >> s1_nm >> ch_nm >> k_hex >> w_nm;
+      WordPB ew{}, am4w{}, em4w{}, s1w{}, chw{}, ww{};
+      if (!get_word(e_nm, ew) || !get_word(am4_nm, am4w) || !get_word(em4_nm, em4w) ||
+          !get_word(s1_nm, s1w) || !get_word(ch_nm, chw) || !get_word(w_nm, ww)) return false;
+      uint32_t kval = (uint32_t) std::stoul(k_hex, nullptr, 16);
+      WordPB kw = make_const_word(kval, kval);
+      EwRel er{};
+      er.step = step;
+      for (int j = 0; j < 32; j++) {
+        er.op[0][j] = am4w[j];
+        er.op[1][j] = em4w[j];
+        er.op[2][j] = s1w[j];
+        er.op[3][j] = chw[j];
+        er.op[4][j] = kw[j];
+        er.op[5][j] = ww[j];
+        er.z[j] = ew[j];
+      }
+      m.ews.push_back(er);
+    } else if (cmd == "q_delta") {
+      std::string kstr;
+      int step = 0;
+      iss >> kstr >> step;
+      DeltaRel dr{};
+      dr.kind = kstr.empty() ? 'Q' : kstr[0];
+      dr.step = step;
+      dr.is_q = 1;
+      std::string tok;
+      while (iss >> tok) {
+        if (dr.n >= 10) { err = "q_delta exceeds 10 terms"; return false; }
+        bool is_neg = false;
+        if (tok[0] == '-') { is_neg = true; tok = tok.substr(1); }
+        else if (tok[0] == '+') { tok = tok.substr(1); }
+        bool shl1 = false;
+        if (tok.size() > 3 && tok.substr(tok.size() - 3) == "<<1") {
+          shl1 = true;
+          tok = tok.substr(0, tok.size() - 3);
+        }
+        WordPB tw{};
+        if (!get_word(tok, tw)) return false;
+        if (is_neg) dr.neg |= (uint16_t) (1u << dr.n);
+        for (int j = 0; j < 32; j++)
+          dr.op[dr.n][j] = shl1 ? (j == 0 ? 0 : tw[j - 1]) : tw[j];
+        dr.n++;
+      }
+      if (dr.n < 2) { err = "q_delta needs >= 2 terms"; return false; }
+      m.deltas.push_back(dr);
+    } else if (cmd == "q_map") {
+      std::string arr, wnm;
+      int idx = 0;
+      iss >> arr >> idx >> wnm;
+      WordPB tw{};
+      if (!get_word(wnm, tw)) return false;
+      if (arr == "A" && idx >= 0 && (size_t) idx < m.A.size()) m.A[(size_t) idx] = tw;
+      else if (arr == "E" && idx >= 0 && (size_t) idx < m.E.size()) m.E[(size_t) idx] = tw;
+      else if (arr == "W" && idx >= 0 && (size_t) idx < m.W.size()) m.W[(size_t) idx] = tw;
+    } else {
+      err = "unknown quotient directive '" + cmd + "'";
+      return false;
+    }
+  }
+  return true;
+}
 
 bool build_nejati_model(const Cnf &cnf, Model &m, std::string &err, bool ae_relation,
                         bool elim_e2, bool comp7, bool ew_adder, bool w_elim, bool dual_e2) {
@@ -518,15 +820,33 @@ bool build_nejati_model(const Cnf &cnf, Model &m, std::string &err, bool ae_rela
   }
   if (!b.err.empty()) { err = b.err; return false; }
   // variable -> pair bit
-  m.var_pb.assign((size_t) cnf.nvars + 1, -1);
   m.base.assign(m.pb.size(), M_ALL);
   m.base[0] = M_ZERO;
   if (m.pb_one >= 0) m.base[m.pb_one] = 0x8;
+  if (!cnf.q_lines.empty()) {
+    m.q_pb_start = m.pb.size();
+    m.q_col_start = m.cols.size();
+    m.q_add_start = m.adders.size();
+    m.q_delta_start = m.deltas.size();
+    std::map<std::string, WordPB> words;
+    std::map<int, int> unified_pb;
+    std::map<std::pair<int, int>, int> active_pb;
+    for (int k = S0; k < R + 4; k++) {
+      words["A_" + std::to_string(k)] = m.A[k];
+      words["E_" + std::to_string(k)] = m.E[k];
+    }
+    for (int i = 0; i < R_W; i++) {
+      words["W_" + std::to_string(i)] = m.W[i];
+    }
+    if (!apply_q_directives(cnf, m, err, words, unified_pb, active_pb)) return false;
+  }
+  m.var_pb.assign((size_t) cnf.nvars + 1, -1);
   for (size_t i = 1; i < m.pb.size(); i++) {
     const PairBit &p = m.pb[i];
     if (!p.f && !p.g && !p.d) continue; // not part of the CNF
     const int v[3] = {p.f, p.g, p.d};
     for (int r = 0; r < 3; r++) {
+      if (m.q_pb_start > 0 && i >= m.q_pb_start && v[r] == 0) continue;
       if (v[r] <= 0 || v[r] > cnf.nvars) { err = "variable id out of range in model"; return false; }
       if (m.var_pb[v[r]] != -1) { err = "variable " + std::to_string(v[r]) + " belongs to two pair bits"; return false; }
       m.var_pb[v[r]] = (int) (4 * i + r);
@@ -567,7 +887,8 @@ bool build_nejati_model(const Cnf &cnf, Model &m, std::string &err, bool ae_rela
     std::vector<uint32_t> nb(m.pb.size() + 1, 0), nu;
     for (size_t i = 0; i < m.pb.size(); i++) {
       nb[i] = (uint32_t) nu.size();
-      if (i != 0) nu.insert(nu.end(), u[i].begin(), u[i].end());
+      bool is_const = (i == 0) || ((int) i == m.pb_one) || ((int) i == m.pb_u) || ((int) i == m.pb_n);
+      if (!is_const) nu.insert(nu.end(), u[i].begin(), u[i].end());
     }
     nb[m.pb.size()] = (uint32_t) nu.size();
     m.use_begin.swap(nb); m.use.swap(nu);
@@ -598,226 +919,10 @@ bool build_quotient_model(const Cnf &cnf, Model &m, std::string &err) {
     }
   }
 
-  auto virtual_pb = [&](Mask bm = M_ALL) -> int {
-    int id = (int) m.pb.size();
-    m.pb.push_back(PairBit());
-    m.base.push_back(bm);
-    return id;
-  };
-  auto const_pb = [&](int mode) -> int {
-    // pairtab.hpp encodes k = x + 2*x' (x=L, x'=R):
-    //   mode 0 = (0,0) = '0' -> 0x1 (pb 0)
-    //   mode 1 = (0,1) = 'n' -> k=2 -> 0x4
-    //   mode 2 = (1,0) = 'u' -> k=1 -> 0x2
-    //   mode 3 = (1,1) = '1' -> k=3 -> 0x8
-    if (mode == 0) return 0;
-    if (mode == 1) { if (m.pb_n < 0) m.pb_n = virtual_pb(0x4); return m.pb_n; }
-    if (mode == 2) { if (m.pb_u < 0) m.pb_u = virtual_pb(0x2); return m.pb_u; }
-    if (m.pb_one < 0) m.pb_one = virtual_pb(0x8);
-    return m.pb_one;
-  };
-  auto make_const_word = [&](uint32_t valL, uint32_t valR) -> WordPB {
-    WordPB w{};
-    for (int j = 0; j < 32; j++) {
-      int bl = (int) ((valL >> j) & 1u);
-      int br = (int) ((valR >> j) & 1u);
-      w[j] = const_pb((bl << 1) | br);
-    }
-    return w;
-  };
-
   std::map<std::string, WordPB> words;
   std::map<int, int> unified_pb; // cnf_var -> pb_id (for base=0x9 unified bits)
   std::map<std::pair<int, int>, int> active_pb; // (f, g) -> pb_id
-
-  auto get_word = [&](const std::string &nm, WordPB &out) -> bool {
-    auto it = words.find(nm);
-    if (it == words.end()) { err = "quotient model: unknown word '" + nm + "'"; return false; }
-    out = it->second;
-    return true;
-  };
-
-  for (const std::string &raw : cnf.q_lines) {
-    std::istringstream iss(raw);
-    std::string c_tok, cmd;
-    iss >> c_tok >> cmd;
-    if (cmd == "q_word") {
-      std::string name;
-      iss >> name;
-      int fv[32], gv[32], dv[32];
-      std::string sep1, sep2;
-      for (int j = 0; j < 32; j++) iss >> fv[j];
-      iss >> sep1;
-      for (int j = 0; j < 32; j++) iss >> gv[j];
-      iss >> sep2;
-      for (int j = 0; j < 32; j++) iss >> dv[j];
-      if (!iss || sep1 != "|" || sep2 != "|") {
-        err = "bad q_word syntax for '" + name + "'";
-        return false;
-      }
-      WordPB w{};
-      for (int j = 0; j < 32; j++) {
-        if (fv[j] < 0) {
-          // -1=(0,0), -2=(0,1)=n, -3=(1,0)=u, -4=(1,1)
-          int mode = -fv[j] - 1;
-          if (mode < 0 || mode > 3) { err = "bad const code in q_word '" + name + "'"; return false; }
-          w[j] = const_pb(mode);
-        } else if (fv[j] > 0 && gv[j] == fv[j]) {
-          auto it = unified_pb.find(fv[j]);
-          if (it != unified_pb.end()) {
-            w[j] = it->second;
-          } else {
-            int id = (int) m.pb.size();
-            m.pb.push_back(PairBit{fv[j], 0, 0});
-            m.base.push_back(0x9); // M_EQ = {00, 11}
-            unified_pb[fv[j]] = id;
-            w[j] = id;
-          }
-        } else if (fv[j] > 0 && gv[j] > 0) {
-          auto key = std::make_pair(fv[j], gv[j]);
-          auto it = active_pb.find(key);
-          if (it != active_pb.end()) {
-            w[j] = it->second;
-          } else {
-            int id = (int) m.pb.size();
-            m.pb.push_back(PairBit{fv[j], gv[j], dv[j]});
-            m.base.push_back(M_ALL);
-            active_pb[key] = id;
-            w[j] = id;
-          }
-        } else {
-          err = "invalid variable triple in q_word '" + name + "'";
-          return false;
-        }
-      }
-      words[name] = w;
-    } else if (cmd == "q_const") {
-      std::string name, hexL, hexR;
-      iss >> name >> hexL >> hexR;
-      if (!iss) { err = "bad q_const syntax"; return false; }
-      uint32_t vl = (uint32_t) std::stoul(hexL, nullptr, 16);
-      uint32_t vr = (uint32_t) std::stoul(hexR, nullptr, 16);
-      words[name] = make_const_word(vl, vr);
-    } else if (cmd == "q_s0" || cmd == "q_s1" || cmd == "q_S0" || cmd == "q_S1") {
-      std::string out_nm, in_nm;
-      iss >> out_nm >> in_nm;
-      WordPB ow{}, iw{};
-      if (!get_word(out_nm, ow) || !get_word(in_nm, iw)) return false;
-      XorSys xs{};
-      for (int j = 0; j < 32; j++) {
-        Fn3Col col{};
-        col.fn = FN_XOR3;
-        if (cmd == "q_s0") {
-          col.in[0] = iw[(j + 7) % 32]; col.in[1] = iw[(j + 18) % 32]; col.in[2] = j < 29 ? iw[j + 3] : 0;
-        } else if (cmd == "q_s1") {
-          col.in[0] = iw[(j + 17) % 32]; col.in[1] = iw[(j + 19) % 32]; col.in[2] = j < 22 ? iw[j + 10] : 0;
-        } else if (cmd == "q_S0") {
-          col.in[0] = iw[(j + 2) % 32]; col.in[1] = iw[(j + 13) % 32]; col.in[2] = iw[(j + 22) % 32];
-        } else {
-          col.in[0] = iw[(j + 6) % 32]; col.in[1] = iw[(j + 11) % 32]; col.in[2] = iw[(j + 25) % 32];
-        }
-        col.out = ow[j];
-        xs.col[j] = (int) m.cols.size();
-        m.cols.push_back(col);
-      }
-      m.xsys.push_back(xs);
-    } else if (cmd == "q_ch" || cmd == "q_maj") {
-      std::string out_nm, x_nm, y_nm, z_nm;
-      iss >> out_nm >> x_nm >> y_nm >> z_nm;
-      WordPB ow{}, xw{}, yw{}, zw{};
-      if (!get_word(out_nm, ow) || !get_word(x_nm, xw) || !get_word(y_nm, yw) || !get_word(z_nm, zw)) return false;
-      for (int j = 0; j < 32; j++) {
-        Fn3Col col{};
-        col.fn = (cmd == "q_ch") ? FN_CH : FN_MAJ;
-        col.in[0] = xw[j]; col.in[1] = yw[j]; col.in[2] = zw[j]; col.out = ow[j];
-        m.cols.push_back(col);
-      }
-    } else if (cmd == "q_ae") {
-      // A_t + A_{t-4} + ~E_t + ~S0_t + ~Maj_t == AE_CONST (mod 2^32)
-      int step = 0;
-      std::string a_nm, am4_nm, e_nm, s0_nm, mj_nm;
-      iss >> step >> a_nm >> am4_nm >> e_nm >> s0_nm >> mj_nm;
-      WordPB aw{}, am4w{}, ew{}, s0w{}, mjw{};
-      if (!get_word(a_nm, aw) || !get_word(am4_nm, am4w) || !get_word(e_nm, ew) ||
-          !get_word(s0_nm, s0w) || !get_word(mj_nm, mjw)) return false;
-      Adder ad{};
-      std::memset(&ad, 0, sizeof ad);
-      ad.kind = 'V'; ad.step = step; ad.n = 5; ad.neg = 0x1C; ad.virt = true;
-      ad.hasT = UINT32_MAX;
-      for (int j = 0; j < 32; j++) {
-        ad.op[0][j] = aw[j];
-        ad.op[1][j] = am4w[j];
-        ad.op[2][j] = ew[j];
-        ad.op[3][j] = s0w[j];
-        ad.op[4][j] = mjw[j];
-        ad.z[j] = (AE_CONST >> j & 1u) ? const_pb(3) : 0;
-        ad.t[j] = virtual_pb(M_ALL);
-        ad.T[j] = virtual_pb(M_ALL);
-      }
-      m.adders.push_back(ad);
-    } else if (cmd == "q_ew") {
-      // A_{t-4} + E_{t-4} + S1_t + Ch_t + K_hex + W_t == E_t (mod 2^32)
-      int step = 0;
-      std::string e_nm, am4_nm, em4_nm, s1_nm, ch_nm, k_hex, w_nm;
-      iss >> step >> e_nm >> am4_nm >> em4_nm >> s1_nm >> ch_nm >> k_hex >> w_nm;
-      WordPB ew{}, am4w{}, em4w{}, s1w{}, chw{}, ww{};
-      if (!get_word(e_nm, ew) || !get_word(am4_nm, am4w) || !get_word(em4_nm, em4w) ||
-          !get_word(s1_nm, s1w) || !get_word(ch_nm, chw) || !get_word(w_nm, ww)) return false;
-      uint32_t kval = (uint32_t) std::stoul(k_hex, nullptr, 16);
-      WordPB kw = make_const_word(kval, kval);
-      EwRel er{};
-      er.step = step;
-      for (int j = 0; j < 32; j++) {
-        er.op[0][j] = am4w[j];
-        er.op[1][j] = em4w[j];
-        er.op[2][j] = s1w[j];
-        er.op[3][j] = chw[j];
-        er.op[4][j] = kw[j];
-        er.op[5][j] = ww[j];
-        er.z[j] = ew[j];
-      }
-      m.ews.push_back(er);
-    } else if (cmd == "q_delta") {
-      std::string kstr;
-      int step = 0;
-      iss >> kstr >> step;
-      DeltaRel dr{};
-      dr.kind = kstr.empty() ? 'Q' : kstr[0];
-      dr.step = step;
-      std::string tok;
-      while (iss >> tok) {
-        if (dr.n >= 10) { err = "q_delta exceeds 10 terms"; return false; }
-        bool is_neg = false;
-        if (tok[0] == '-') { is_neg = true; tok = tok.substr(1); }
-        else if (tok[0] == '+') { tok = tok.substr(1); }
-        bool shl1 = false;
-        if (tok.size() > 3 && tok.substr(tok.size() - 3) == "<<1") {
-          shl1 = true;
-          tok = tok.substr(0, tok.size() - 3);
-        }
-        WordPB tw{};
-        if (!get_word(tok, tw)) return false;
-        if (is_neg) dr.neg |= (uint16_t) (1u << dr.n);
-        for (int j = 0; j < 32; j++)
-          dr.op[dr.n][j] = shl1 ? (j == 0 ? 0 : tw[j - 1]) : tw[j];
-        dr.n++;
-      }
-      if (dr.n < 2) { err = "q_delta needs >= 2 terms"; return false; }
-      m.deltas.push_back(dr);
-    } else if (cmd == "q_map") {
-      std::string arr, wnm;
-      int idx = 0;
-      iss >> arr >> idx >> wnm;
-      WordPB tw{};
-      if (!get_word(wnm, tw)) return false;
-      if (arr == "A" && idx >= 0 && (size_t) idx < m.A.size()) m.A[(size_t) idx] = tw;
-      else if (arr == "E" && idx >= 0 && (size_t) idx < m.E.size()) m.E[(size_t) idx] = tw;
-      else if (arr == "W" && idx >= 0 && (size_t) idx < m.W.size()) m.W[(size_t) idx] = tw;
-    } else {
-      err = "unknown quotient directive '" + cmd + "'";
-      return false;
-    }
-  }
+  if (!apply_q_directives(cnf, m, err, words, unified_pb, active_pb)) return false;
 
   // Register var_pb for every CNF variable present in m.pb
   m.var_pb.assign((size_t) cnf.nvars + 1, -1);
@@ -950,14 +1055,14 @@ bool verify_model(const Cnf &cnf, const Model &m, std::string &report) {
   // d = f xor g for every pair bit that has all three variables
   for (size_t i = 1; i < m.pb.size(); i++) {
     const PairBit &p = m.pb[i];
-    if (m.is_quotient) {
+    if (m.is_quotient || (m.q_pb_start > 0 && i >= m.q_pb_start)) {
       if (!p.f && !p.g && !p.d) continue; // constant or virtual carry
       if (p.f && !p.g && !p.d) {
-        if (m.base[i] != 0x9) { V.failed++; fail("unified quotient pair bit must have base 0x9"); }
+        if (m.base[i] != 0x9) { V.failed++; fail("unified quotient/q pair bit must have base 0x9"); }
         continue;
       }
-      if (!p.f || !p.g) { V.failed++; fail("quotient pair bit missing f or g"); continue; }
-      if (m.base[i] != M_ALL) { V.failed++; fail("active quotient pair bit must have base M_ALL"); }
+      if (!p.f || !p.g) { V.failed++; fail("quotient/q pair bit missing f or g"); continue; }
+      if (m.base[i] != M_ALL) { V.failed++; fail("active quotient/q pair bit must have base M_ALL"); }
       if (p.d && !V.implied({p.f, p.g, p.d}, [](uint32_t a) { return ((a ^ (a >> 1) ^ (a >> 2)) & 1) == 0; }))
         fail("d = f xor g not implied for variables " + std::to_string(p.f) + "," + std::to_string(p.g) + "," + std::to_string(p.d));
       continue;
@@ -1012,7 +1117,7 @@ bool verify_model(const Cnf &cnf, const Model &m, std::string &report) {
   for (size_t ai = 0; ai < m.adders.size(); ai++) {
     const Adder &ad = m.adders[ai];
     if (ad.virt) {
-      if (m.is_quotient) { q_virtual_unverified++; continue; }
+      if (m.is_quotient || ad.is_q) { q_virtual_unverified++; continue; }
       // A derived relation is sound when the two real additions it comes
       // from are implied by the CNF (checked below, as ordinary additions)
       // and it is their exact arithmetic consequence.  Check the wiring and
@@ -1052,6 +1157,60 @@ bool verify_model(const Cnf &cnf, const Model &m, std::string &report) {
     if (ad.neg) { V.failed++; fail("real addition has complemented operands"); }
     for (int j = 0; j < 32; j++)
       for (int copy = 0; copy < 2; copy++) {
+        const bool hT = ad.hasT >> j & 1;
+        if (m.is_quotient || ad.is_q) {
+          std::vector<int> vars;
+          int idx[10];
+          int cval[10];
+          bool is_free[10];
+          for (int s = 0; s < 10; s++) { idx[s] = -1; cval[s] = 0; is_free[s] = false; }
+          auto bind_ad = [&](int slot, int pb_id, bool allow_free) {
+            if (pb_id == 0) { cval[slot] = 0; return; }
+            const PairBit &p = m.pb[(size_t) pb_id];
+            if (!p.f && !p.g && !p.d) {
+              Mask bm = m.base[(size_t) pb_id];
+              if (bm == 0x1) cval[slot] = 0;
+              else if (bm == 0x8) cval[slot] = 1;
+              else if (bm == 0x2) cval[slot] = copy ? 0 : 1;
+              else if (bm == 0x4) cval[slot] = copy ? 1 : 0;
+              else if (bm == M_ALL && allow_free) is_free[slot] = true; // virtual free carry
+              else { V.failed++; fail("bad constant/virtual pb in q_add"); }
+              return;
+            }
+            int v = (copy && p.g) ? p.g : p.f;
+            for (size_t q = 0; q < vars.size(); q++) {
+              if (vars[q] == v) { idx[slot] = (int) q; return; }
+            }
+            idx[slot] = (int) vars.size();
+            vars.push_back(v);
+          };
+          int nin = 0;
+          for (int k = 0; k < ad.n; k++) bind_ad(nin++, ad.op[k][j], false);
+          if (j >= 1) bind_ad(nin++, ad.t[j - 1], false);
+          if (j >= 2 && (ad.hasT >> (j - 2) & 1)) bind_ad(nin++, ad.T[j - 2], false);
+          const int z_s = nin++;
+          bind_ad(z_s, ad.z[j], false);
+          const int t_s = nin++;
+          bind_ad(t_s, ad.t[j], true);
+          const int T_s = hT ? nin++ : -1;
+          if (hT) bind_ad(T_s, ad.T[j], true);
+          const int n_in = z_s;
+          bool ok = V.implied(vars, [&](uint32_t a) {
+            int S = 0;
+            for (int k = 0; k < n_in; k++) S += (idx[k] < 0) ? cval[k] : (int) ((a >> idx[k]) & 1);
+            int zbit = (idx[z_s] < 0) ? cval[z_s] : (int) ((a >> idx[z_s]) & 1);
+            int t0 = is_free[t_s] ? 0 : ((idx[t_s] < 0) ? cval[t_s] : (int) ((a >> idx[t_s]) & 1));
+            int t1 = is_free[t_s] ? 1 : t0;
+            int T0 = !hT ? 0 : (is_free[T_s] ? 0 : ((idx[T_s] < 0) ? cval[T_s] : (int) ((a >> idx[T_s]) & 1)));
+            int T1 = !hT ? 0 : (is_free[T_s] ? 1 : T0);
+            for (int tv = t0; tv <= t1; tv++)
+              for (int Tv = T0; Tv <= T1; Tv++)
+                if (S == zbit + 2 * tv + 4 * Tv) return true;
+            return false;
+          });
+          if (!ok) fail(std::string("q_add addition ") + ad.kind + " step " + std::to_string(ad.step) + " column " + std::to_string(j) + " not implied by the CNF");
+          continue;
+        }
         auto var = [&](int pb) { return copy ? m.pb[pb].g : m.pb[pb].f; };
         std::vector<int> vars;
         for (int k = 0; k < ad.n; k++) vars.push_back(var(ad.op[k][j]));
@@ -1060,7 +1219,6 @@ bool verify_model(const Cnf &cnf, const Model &m, std::string &report) {
         const int nin = (int) vars.size();
         vars.push_back(var(ad.z[j]));
         vars.push_back(var(ad.t[j]));
-        const bool hT = ad.hasT >> j & 1;
         if (hT) vars.push_back(var(ad.T[j]));
         bool ok = V.implied(vars, [&](uint32_t a) {
           int S = __builtin_popcount(a & ((1u << nin) - 1));
@@ -1072,7 +1230,7 @@ bool verify_model(const Cnf &cnf, const Model &m, std::string &report) {
   }
   // Lean-4 derived signed-delta relations
   for (size_t di = 0; di < m.deltas.size(); di++) {
-    if (m.is_quotient) { q_virtual_unverified++; continue; }
+    if (m.is_quotient || m.deltas[di].is_q) { q_virtual_unverified++; continue; }
     const DeltaRel &dr = m.deltas[di];
     V.checked++;
     bool ok = false;
@@ -1303,6 +1461,11 @@ bool verify_model(const Cnf &cnf, const Model &m, std::string &report) {
     snprintf(b, sizeof b,
              "model check (quotient): %ld local bit-slice/pair relations verified, %ld not implied "
              "(%ld virtual q_ae/q_delta/q_ew relations trusted from header; audit reasons via --audit + build/audit)",
+             V.checked, V.failed, q_virtual_unverified);
+  } else if (q_virtual_unverified > 0) {
+    snprintf(b, sizeof b,
+             "model check: %ld local relations, %ld not implied by the CNF "
+             "(%ld q_add-virt/q_delta header relations)",
              V.checked, V.failed, q_virtual_unverified);
   } else {
     snprintf(b, sizeof b, "model check: %ld local relations, %ld not implied by the CNF", V.checked, V.failed);

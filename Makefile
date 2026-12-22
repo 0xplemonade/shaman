@@ -149,8 +149,15 @@ build/audit: tools/audit.cpp src/model.cpp src/pairtab.cpp src/model.hpp src/pai
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) -I$(CADICAL)/src -o $@ tools/audit.cpp src/model.cpp src/pairtab.cpp $(CADICAL)/build/libcadical.a -lpthread
 
+build/uf_distill_miner: tools/uf_distill_miner.cpp
+	@mkdir -p build
+	$(CXX) -std=c++17 -O3 -Wall -Wextra -Werror -o $@ $<
+
+uf_distill_miner: build/uf_distill_miner
+
 test-tools:
 	python3 -O -B tests/test_defensive_regressions.py -v
+	python3 -O -B tests/test_verify_r40_universal.py -v
 
 test: build/test_pairtab build/test_ew_adder build/test_ww_v2 build/test_neural_heuristics build/test_lean4_guard_pack build/test_lean4_guard_pack_v2 build/test_s3_exact_128 build/test_dw18_modnaf1_inv build/test_closer_v7p8 test-wordwise test-ww-prop test-tools
 	build/test_pairtab
@@ -163,8 +170,8 @@ test: build/test_pairtab build/test_ew_adder build/test_ww_v2 build/test_neural_
 	build/test_dw18_modnaf1_inv
 	build/test_closer_v7p8
 
-.PHONY: all plugins plugins-prod plugins-all test test-wordwise test-ww-prop test-tools test-fiber-plugins clean
+.PHONY: all plugins plugins-prod plugins-all uf_distill_miner test test-wordwise test-ww-prop test-tools test-fiber-plugins clean
 
 clean:
-	rm -f build/*.o build/shaman build/libfiber_*.so build/test_pairtab build/test_ew_adder build/test_ww_v2 build/test_neural_heuristics build/test_lean4_guard_pack build/test_lean4_guard_pack_v2 build/test_s3_exact_128 build/test_dw18_modnaf1_inv build/test_closer_v7p8 build/test_wordwise build/test_ww_prop build/test_fiber_w45_abi build/test_fiber_w79_abi build/audit
+	rm -f build/*.o build/shaman build/libfiber_*.so build/test_pairtab build/test_ew_adder build/test_ww_v2 build/test_neural_heuristics build/test_lean4_guard_pack build/test_lean4_guard_pack_v2 build/test_s3_exact_128 build/test_dw18_modnaf1_inv build/test_closer_v7p8 build/test_wordwise build/test_ww_prop build/test_fiber_w45_abi build/test_fiber_w79_abi build/audit build/uf_distill_miner
 	rm -rf build/base

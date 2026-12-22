@@ -129,6 +129,9 @@ ShaProp::ShaProp(CaDiCaL::Solver *s, const Model &m, const PropOptions &o)
   if (M.is_quotient) {
     for (size_t c = 0; c < M.cols.size(); c++) { col_inq[c] = 1; colq_buf[colq_sz++] = (uint32_t) c; }
     for (size_t a = 0; a < M.adders.size(); a++) { add_inq[a] = 1; addq_buf[addq_sz++] = (uint32_t) a; }
+  } else if (M.q_pb_start > 0) {
+    for (size_t c = M.q_col_start; c < M.cols.size(); c++) { col_inq[c] = 1; colq_buf[colq_sz++] = (uint32_t) c; }
+    for (size_t a = M.q_add_start; a < M.adders.size(); a++) { add_inq[a] = 1; addq_buf[addq_sz++] = (uint32_t) a; }
   }
   are_reasons_forgettable = opt.forgettable;
   if (opt.char_profile) {
@@ -263,7 +266,7 @@ ShaProp::ShaProp(CaDiCaL::Solver *s, const Model &m, const PropOptions &o)
       for (int j = 0; j <= 32; j++) ds.F[j] = ds.A[j] = 0;
       for (int j = 0; j < 32; j++) ds.S[j] = ds.lastF[j] = ds.lastA1[j] = 0;
       ds.F[0] = 1ULL << 9; // carry 0 (offset +9, supports n <= 10)
-      if (M.is_quotient) {
+      if (M.is_quotient || dr.is_q) {
         delta_inq[d] = 1;
         deltaq_buf[deltaq_sz++] = (uint32_t) d;
       }
@@ -343,6 +346,15 @@ ShaProp::ShaProp(CaDiCaL::Solver *s, const Model &m, const PropOptions &o)
   }
   if (opt.sw.mode != SW_NONE) sw_eng.init(M, opt.sw);
   if (opt.nnue) nnue_init();
+
+  fast_notify_ok = opt.propagate && !opt.ww && !opt.char_profile && !opt.gauss
+                   && !opt.gauss_stride2 && M.ews.empty()
+                   && opt.dir != PincerDir::ENTROPY_PINCER && !opt.nnue;
+  save_dphase_hot = opt.decide_saving && (
+      opt.decide || opt.ww || opt.wc_prior || opt.spectral_sat
+      || opt.pincer_any() || opt.dir != PincerDir::DEFAULT
+      || opt.sw.mode != SW_NONE || opt.wf.mode > 0 || opt.ck.mode > 0
+      || opt.seismic.active());
 
   solver->connect_external_propagator(this);
   for (size_t v = 1; v < nv; v++)
@@ -548,6 +560,72 @@ bool ShaProp::cb_check_found_model(const std::vector<int> &model) {
   return true;
 }
 
+template <bool HAS_DELTA, bool HAS_JOINT, bool HAS_JD, bool SAVE_DPHASE>
+void ShaProp::notify_assignment_fast(const std::vector<int> &lits) {
+  const uint64_t t0 = ticks();
+  const size_t nv = val.size();
+  const int * __restrict__ var_pb = M.var_pb.data();
+  int8_t * __restrict__ vp = val.data();
+  int8_t * __restrict__ dp = dphase.data();
+  uint32_t * __restrict__ stp = stamp.data();
+  int * __restrict__ tbuf = trail_buf.data();
+  Mask * __restrict__ msk = mask.data();
+  uint8_t * __restrict__ pbb = pb_bits.data();
+  const PbUseSpan * __restrict__ pbu = pb_use.data();
+  const uint16_t * __restrict__ pbc = pb_col.data();
+  const uint16_t * __restrict__ pba = pb_add.data();
+  uint8_t * __restrict__ cinq = col_inq.data();
+  uint32_t * __restrict__ cq = colq_buf.data();
+  uint8_t * __restrict__ ainq = add_inq.data();
+  uint32_t * __restrict__ aq = addq_buf.data();
+  uint32_t tsz = trail_sz;
+  uint32_t csz = colq_sz;
+  uint32_t asz = addq_sz;
+  uint64_t nnot = 0;
+  for (int lit : lits) {
+    const int v = lit < 0 ? -lit : lit;
+    if (__builtin_expect((size_t) v >= nv, 0)) continue;
+    const int code = var_pb[v];
+    if (__builtin_expect(code < 0, 0)) continue;
+    const int8_t s = lit > 0 ? 1 : -1;
+    if (__builtin_expect(vp[v] == s, 0)) continue;
+    if (__builtin_expect(vp[v] != 0, 0)) die("variable notified with both values");
+    vp[v] = s;
+    if constexpr (SAVE_DPHASE) dp[v] = s;
+    tbuf[tsz++] = v;
+    stp[v] = tsz;
+    nnot++;
+    const int pb = code >> 2;
+    const int role = code & 3;
+    const bool pos = s > 0;
+    pbb[pb] |= (uint8_t) ((pos ? 2 : 1) << (2 * role));
+    const Mask oldm = msk[pb];
+    const Mask nm = oldm & ROLE_MASK[role][pos];
+    if (nm != oldm) {
+      msk[pb] = nm;
+      if constexpr (HAS_JOINT) joint_touch(pb);
+      if constexpr (HAS_JD) joint_delta_touch(pb);
+      if constexpr (HAS_DELTA) delta_touch(pb, true);
+      const PbUseSpan s0 = pbu[pb], s1 = pbu[pb + 1];
+      for (uint32_t i = s0.cb; i < s1.cb; i++) {
+        const uint32_t c = pbc[i];
+        if (!cinq[c]) { cinq[c] = 1; cq[csz++] = c; }
+      }
+      for (uint32_t i = s0.ab; i < s1.ab; i++) {
+        const uint32_t u = pba[i];
+        const uint32_t a = u >> 5;
+        mark(a, (int) (u & 31));
+        if (!ainq[a]) { ainq[a] = 1; aq[asz++] = a; }
+      }
+    }
+  }
+  trail_sz = tsz;
+  colq_sz = csz;
+  addq_sz = asz;
+  stats.notified += nnot;
+  stats.ticks_notify += ticks() - t0;
+}
+
 void ShaProp::notify_assignment(const std::vector<int> &lits) {
   if (__builtin_expect(fiber_tracker != nullptr, 0))
     fiber_tracker->notify_assignment(lits);
@@ -555,48 +633,29 @@ void ShaProp::notify_assignment(const std::vector<int> &lits) {
       && !opt.wc_prior && !opt.spectral_sat && opt.dir == PincerDir::DEFAULT
       && !opt.pincer_any() && !opt.seismic.active() && !need_wf && !need_ck
       && opt.sw.mode == SW_NONE && !opt.automod_sha_carry_phase && !opt.nnue) return;
+  if (__builtin_expect(fast_notify_ok, 1)) {
+    const bool hd = !M.deltas.empty();
+    const bool hj = opt.joint_mc;
+    const bool hjd = opt.joint_delta;
+    if (!hd && !hj && !hjd) {
+      if (save_dphase_hot) notify_assignment_fast<false, false, false, true>(lits);
+      else notify_assignment_fast<false, false, false, false>(lits);
+      return;
+    }
+    if (hd && hj && hjd) {
+      if (save_dphase_hot) notify_assignment_fast<true, true, true, true>(lits);
+      else notify_assignment_fast<true, true, true, false>(lits);
+      return;
+    }
+    if (hd && !hj && !hjd) {
+      if (save_dphase_hot) notify_assignment_fast<true, false, false, true>(lits);
+      else notify_assignment_fast<true, false, false, false>(lits);
+      return;
+    }
+  }
   uint64_t t0 = ticks();
   const size_t nv = val.size();
   const int * __restrict__ var_pb = M.var_pb.data();
-  if (__builtin_expect(opt.propagate && !opt.ww && !opt.char_profile && !opt.gauss
-                       && !opt.gauss_stride2 && !opt.joint_mc && !opt.joint_delta && M.deltas.empty()
-                       && M.ews.empty() && opt.dir != PincerDir::ENTROPY_PINCER
-                       && !opt.nnue, 1)) {
-    const bool save = opt.decide_saving;
-    int8_t * __restrict__ vp = val.data();
-    int8_t * __restrict__ dp = dphase.data();
-    uint32_t * __restrict__ stp = stamp.data();
-    int * __restrict__ tbuf = trail_buf.data();
-    Mask * __restrict__ msk = mask.data();
-    uint8_t * __restrict__ pbb = pb_bits.data();
-    uint32_t tsz = trail_sz;
-    uint64_t nnot = 0;
-    for (int lit : lits) {
-      const int v = lit < 0 ? -lit : lit;
-      if (__builtin_expect((size_t) v >= nv, 0)) continue;
-      const int code = var_pb[v];
-      if (__builtin_expect(code < 0, 0)) continue;
-      const int8_t s = lit > 0 ? 1 : -1;
-      if (__builtin_expect(vp[v] == s, 0)) continue;
-      if (__builtin_expect(vp[v] != 0, 0)) die("variable notified with both values");
-      vp[v] = s;
-      if (save) dp[v] = s;
-      tbuf[tsz++] = v;
-      stp[v] = tsz;
-      nnot++;
-      const int pb = code >> 2;
-      const int role = code & 3;
-      const bool pos = s > 0;
-      pbb[pb] |= (uint8_t) ((pos ? 2 : 1) << (2 * role));
-      const Mask oldm = msk[pb];
-      const Mask nm = oldm & ROLE_MASK[role][pos];
-      if (nm != oldm) { msk[pb] = nm; touch(pb); }
-    }
-    trail_sz = tsz;
-    stats.notified += nnot;
-    stats.ticks_notify += ticks() - t0;
-    return;
-  }
   for (int lit : lits) {
     int v = lit < 0 ? -lit : lit;
     if ((size_t) v >= nv) continue;
@@ -665,6 +724,56 @@ void ShaProp::notify_new_decision_level() {
   }
 }
 
+template <bool HAS_DELTA>
+void ShaProp::notify_backtrack_fast(size_t new_level) {
+  const uint64_t t0 = ticks();
+  const size_t old_level = lim.size();
+  int popped_dec_var = 0;
+  if (__builtin_expect(need_ck, 0) && !lim.empty() && lim.back() < trail_sz)
+    popped_dec_var = trail_buf[lim.back()];
+  const uint32_t target = lim[new_level];
+  const int * __restrict__ var_pb = M.var_pb.data();
+  const int * __restrict__ tdata = trail_buf.data();
+  int8_t * __restrict__ vp = val.data();
+  uint8_t * __restrict__ pbb = pb_bits.data();
+  Mask * __restrict__ msk = mask.data();
+  const Mask * __restrict__ bmsk = M.base.data();
+  const PbUseSpan * __restrict__ pbu = pb_use.data();
+  const uint16_t * __restrict__ pba = pb_add.data();
+  uint32_t tsz = trail_sz;
+  while (tsz > target) {
+    const int v = tdata[--tsz];
+    vp[v] = 0;
+    const int code = var_pb[v];
+    const int pb = code >> 2;
+    const int role = code & 3;
+    const uint8_t st = (uint8_t) (pbb[pb] & ~(3u << (2 * role)));
+    pbb[pb] = st;
+    const Mask nm = bmsk[pb] & MASK_OF_STATE.m[st];
+    if (nm != msk[pb]) {
+      msk[pb] = nm;
+      if constexpr (HAS_DELTA) delta_touch(pb, false);
+      const uint32_t ab = pbu[pb].ab, ae = pbu[pb + 1].ab;
+      for (uint32_t i = ab; i < ae; i++) {
+        const uint32_t u = pba[i];
+        mark(u >> 5, (int) (u & 31));
+      }
+    }
+  }
+  trail_sz = target;
+  lim.resize(new_level);
+  dnext = 0;
+  dir_dnext = 0;
+  pincer_dnext = 0;
+  if (__builtin_expect(opt.seismic.active(), 0)) seismic_eng.on_backtrack(new_level);
+  if (__builtin_expect(need_wf, 0)) wf_eng.on_backtrack(new_level);
+  if (__builtin_expect(need_ck, 0)) ck_on_backtrack(old_level, new_level, popped_dec_var);
+  if (__builtin_expect(opt.sw.mode != SW_NONE, 0)) sw_eng.on_backtrack(new_level, trail_sz, stats.sw);
+  clear_queues();
+  stats.backtracks++;
+  stats.ticks_notify += ticks() - t0;
+}
+
 void ShaProp::notify_backtrack(size_t new_level) {
   if (__builtin_expect(fiber_tracker != nullptr, 0))
     fiber_tracker->notify_backtrack(new_level);
@@ -673,6 +782,11 @@ void ShaProp::notify_backtrack(size_t new_level) {
       && !opt.pincer_any() && !opt.seismic.active() && !need_wf && !need_ck
       && opt.sw.mode == SW_NONE && !opt.automod_sha_carry_phase && !opt.nnue) return;
   if (new_level >= lim.size()) return;
+  if (__builtin_expect(fast_notify_ok && !opt.gauss, 1)) {
+    if (M.deltas.empty()) notify_backtrack_fast<false>(new_level);
+    else notify_backtrack_fast<true>(new_level);
+    return;
+  }
   uint64_t t0 = ticks();
   const size_t old_level = lim.size();
   int popped_dec_var = 0;
@@ -680,48 +794,6 @@ void ShaProp::notify_backtrack(size_t new_level) {
     popped_dec_var = trail_buf[lim.back()];
   const uint32_t target = lim[new_level];
   const int * __restrict__ var_pb = M.var_pb.data();
-  if (__builtin_expect(opt.propagate && !opt.ww && !opt.char_profile && !opt.gauss
-                       && !opt.gauss_stride2 && !opt.joint_mc && !opt.joint_delta && M.deltas.empty()
-                       && M.ews.empty() && opt.dir != PincerDir::ENTROPY_PINCER
-                       && !opt.nnue, 1)) {
-    const int * __restrict__ tdata = trail_buf.data();
-    int8_t * __restrict__ vp = val.data();
-    uint8_t * __restrict__ pbb = pb_bits.data();
-    Mask * __restrict__ msk = mask.data();
-    const Mask * __restrict__ bmsk = M.base.data();
-    uint32_t tsz = trail_sz;
-    while (tsz > target) {
-      const int v = tdata[--tsz];
-      vp[v] = 0;
-      const int code = var_pb[v];
-      const int pb = code >> 2;
-      const int role = code & 3;
-      const uint8_t st = (uint8_t) (pbb[pb] & ~(3u << (2 * role)));
-      pbb[pb] = st;
-      const Mask nm = bmsk[pb] & MASK_OF_STATE.m[st];
-      if (nm != msk[pb]) {
-        msk[pb] = nm;
-        const uint32_t ab = pb_use[pb].ab, ae = pb_use[pb + 1].ab;
-        for (uint32_t i = ab; i < ae; i++) {
-          const uint32_t u = pb_add[i];
-          mark(u >> 5, (int) (u & 31));
-        }
-      }
-    }
-    trail_sz = target;
-    lim.resize(new_level);
-    dnext = 0;
-    dir_dnext = 0;
-    pincer_dnext = 0;
-    if (__builtin_expect(opt.seismic.active(), 0)) seismic_eng.on_backtrack(new_level);
-    if (__builtin_expect(need_wf, 0)) wf_eng.on_backtrack(new_level);
-    if (__builtin_expect(need_ck, 0)) ck_on_backtrack(old_level, new_level, popped_dec_var);
-    if (__builtin_expect(opt.sw.mode != SW_NONE, 0)) sw_eng.on_backtrack(new_level, trail_sz, stats.sw);
-    clear_queues();
-    stats.backtracks++;
-    stats.ticks_notify += ticks() - t0;
-    return;
-  }
   if (opt.char_profile) char_backtrack_begin(); // before anything is undone
   const uint64_t now = char_now();
   while (trail_sz > target) {
@@ -1279,8 +1351,19 @@ static inline uint64_t dm_sub(uint64_t N, uint8_t dm) {
 // Forward carry step for signed-delta equation (n <= 10): Fin has 19 bits
 // (carries -9..+9, offset +9), S has 21 bits (operand sum -10..+10, offset +10).
 static inline uint64_t delta_step_fwd(uint64_t Fin, uint64_t S) {
+  if (__builtin_expect(!Fin || !S, 0)) return 0;
   uint64_t T = 0;
-  for (uint64_t f = Fin; f; f &= f - 1) T |= S << __builtin_ctzll(f);
+  if ((Fin & (Fin - 1)) == 0) {
+    T = S << __builtin_ctzll(Fin);
+  } else if ((S & (S - 1)) == 0) {
+    T = Fin << __builtin_ctzll(S);
+  } else {
+    const int pf = __builtin_popcountll(Fin);
+    const int ps = __builtin_popcountll(S);
+    uint64_t a = (ps <= pf) ? S : Fin;
+    uint64_t b = (ps <= pf) ? Fin : S;
+    for (; a; a &= a - 1) T |= b << __builtin_ctzll(a);
+  }
   uint64_t x = (T >> 1) & 0x5555555555555555ULL;
   x = (x | (x >> 1)) & 0x3333333333333333ULL;
   x = (x | (x >> 2)) & 0x0F0F0F0F0F0F0F0FULL;
@@ -1404,10 +1487,30 @@ int ShaProp::update_delta(uint32_t d) {
         need_S = Sj;
       } else {
         const uint64_t valid_T = expand_even32_u64(A1) << 1;
-        for (uint64_t f = Fj; f; f &= f - 1) {
-          const int fi = __builtin_ctzll(f);
-          const uint64_t ok_s = (valid_T >> fi) & Sj;
-          if (ok_s) { alive_in |= 1ULL << fi; need_S |= ok_s; }
+        if ((Sj & (Sj - 1)) == 0) {
+          if (Sj) {
+            const int si = __builtin_ctzll(Sj);
+            const uint64_t ok_f = (valid_T >> si) & Fj;
+            if (ok_f) { alive_in = ok_f; need_S = Sj; }
+          }
+        } else if ((Fj & (Fj - 1)) == 0) {
+          if (Fj) {
+            const int fi = __builtin_ctzll(Fj);
+            const uint64_t ok_s = (valid_T >> fi) & Sj;
+            if (ok_s) { alive_in = Fj; need_S = ok_s; }
+          }
+        } else if (__builtin_popcountll(Sj) <= __builtin_popcountll(Fj)) {
+          for (uint64_t s = Sj; s; s &= s - 1) {
+            const int si = __builtin_ctzll(s);
+            const uint64_t ok_f = (valid_T >> si) & Fj;
+            if (ok_f) { alive_in |= ok_f; need_S |= 1ULL << si; }
+          }
+        } else {
+          for (uint64_t f = Fj; f; f &= f - 1) {
+            const int fi = __builtin_ctzll(f);
+            const uint64_t ok_s = (valid_T >> fi) & Sj;
+            if (ok_s) { alive_in |= 1ULL << fi; need_S |= ok_s; }
+          }
         }
         if (__builtin_expect(!alive_in, 0)) die("delta carry-state sets are inconsistent");
         if (__builtin_expect((Sj & ~need_S) != 0, 0)) emit_delta_operands(d, fd, j, need_S);
@@ -1707,8 +1810,8 @@ bool ShaProp::run_joint_mc() {
     joint_inq[gid] = 0;
     const JointGroup &jg = jgroups[gid];
     const uint32_t aid = jg.adder_id;
-    // Guarantee chain[aid] is 100% up-to-date before reading cs.F / cs.P / cs.OK!
-    if (cdirty[aid].dirty || cdirty[aid].fdirty) {
+    // Guarantee chain[aid] (F, A, P, OK) is 100% up-to-date before probing!
+    if (cdirty[aid].dirty || cdirty[aid].fdirty || cdirty[aid].bneed) {
       const int ur = update_adder(aid);
       if (ur) {
         if (ur == 1 && !joint_inq[gid]) {
@@ -1725,15 +1828,17 @@ bool ShaProp::run_joint_mc() {
     const uint8_t neg = fa.neg;
     const int fn_nl = jg.is_ch ? FN_CH : FN_MAJ;
 
+    uint32_t j_open = 0;
     for (int j = 0; j < 32; j++) {
+      const Mask mp = msk[jg.pb[j]];
+      if (mp & (mp - 1)) j_open |= 1u << j;
+    }
+    for (; j_open; j_open &= j_open - 1) {
+      const int j = __builtin_ctz(j_open);
       const uint32_t pb = jg.pb[j];
       const Mask mpb = msk[pb];
-      // Need >= 2 pair values left on pb (singleton cannot be tightened further)
-      if ((mpb & (mpb - 1)) == 0) continue;
 
-      // Fast O(1) coupling pre-filter on the 3 Sigma XOR3 columns and 1 Maj/Ch column.
-      const FastFn3Col &cnl = fc[jg.col_nl[j]];
-      const Mask nl_b = msk[cnl.p[1]], nl_c = msk[cnl.p[2]], nl_o = msk[cnl.p[3]];
+      // Fast O(1) coupling pre-filter on the 3 Sigma XOR3 columns BEFORE touching Maj/Ch.
       Mask sg_bc[3], sg_o[3];
       int sg_narrow_possible = 0;
       for (int s = 0; s < 3; s++) {
@@ -1745,8 +1850,12 @@ bool ShaProp::run_joint_mc() {
       }
       if (!sg_narrow_possible) continue; // Sigma never narrows for any v -> no joint coupling
 
+      const FastFn3Col &cnl = fc[jg.col_nl[j]];
+      const Mask nl_b = msk[cnl.p[1]], nl_c = msk[cnl.p[2]], nl_o = msk[cnl.p[3]];
+
       // Quick check if fixing v in mpb narrows >= 2 of the 4 outputs (or kills any v locally)
       Mask mo_tbl[4][4]; // [v][m]: m=0 is nl, m=1..3 are sg
+      uint8_t col_touched = 0;
       bool any_coupled = false;
       for (int v = 0; v < 4; v++) {
         if (!((mpb >> v) & 1u)) continue;
@@ -1755,70 +1864,101 @@ bool ShaProp::run_joint_mc() {
         const Mask m0 = (rnl & 0xFu) ? (Mask) (rnl >> 12) : 0;
         mo_tbl[v][0] = m0;
         int narrowed = (m0 != nl_o);
+        if (m0 && m0 != nl_o) col_touched |= 1u;
         for (int s = 0; s < 3; s++) {
           const Mask ms = (Mask) (sg_o[s] & TAB.xor2[((unsigned) sv << 4) | sg_bc[s]]);
           mo_tbl[v][s + 1] = ms;
-          if (ms != sg_o[s]) narrowed++;
+          if (ms != sg_o[s]) {
+            narrowed++;
+            if (ms) col_touched |= (uint8_t) (1u << (s + 1));
+          }
         }
         if (narrowed >= 2 || m0 == 0 || mo_tbl[v][1] == 0 || mo_tbl[v][2] == 0 || mo_tbl[v][3] == 0)
           any_coupled = true;
       }
       if (!any_coupled) continue;
 
-      stats.joint_checks++;
-      // Test each allowed pair value v in mpb against adder `aid` incrementally!
-      Mask surv = 0;
       const uint8_t cols4[4] = {jg.adder_col[j][0], jg.adder_col[j][1], jg.adder_col[j][2], jg.adder_col[j][3]};
       const uint8_t slots4[4] = {jg.op_nl, jg.op_sg, jg.op_sg, jg.op_sg};
       const Mask orig4[4] = {nl_o, sg_o[0], sg_o[1], sg_o[2]};
 
+      // Precompute sum of the other (n-1) operands once per touched column (not per candidate v!).
+      uint64_t P_wo[4] = {0, 0, 0, 0};
+      for (int m = 0; m < 4; m++) {
+        if (!((col_touched >> m) & 1u)) continue;
+        const int col = cols4[m];
+        const int rep_k = slots4[m];
+        const FastAdder::Col &ac = fa.col[col];
+        uint64_t S = 1ULL;
+        if (!neg) {
+          for (int k = 0; k < n; k++) {
+            if (k == rep_k) continue;
+            S = sum_add(S, msk[ac.op[k]]);
+          }
+        } else {
+          for (int k = 0; k < n; k++) {
+            if (k == rep_k) continue;
+            Mask mm = msk[ac.op[k]];
+            if ((neg >> k) & 1u) mm = REV4[mm];
+            S = sum_add(S, mm);
+          }
+        }
+        P_wo[m] = S;
+      }
+
+      stats.joint_checks++;
+      // Test each allowed pair value v in mpb against adder `aid` using exact cs.F + cs.A bounds.
+      Mask surv = 0;
       for (int v = 0; v < 4; v++) {
         if (!((mpb >> v) & 1u)) continue;
-        // Collect modified columns sorted ascending
-        int mc[4], mi[4], nm = 0;
+        int mc[4], nm = 0;
+        uint64_t mpcol[4];
         bool dead_v = false;
         for (int m = 0; m < 4; m++) {
-          if (mo_tbl[v][m] == 0) { dead_v = true; break; }
-          if (mo_tbl[v][m] != orig4[m]) {
-            mc[nm] = cols4[m];
-            mi[nm] = m;
-            nm++;
+          const Mask mv = mo_tbl[v][m];
+          if (mv == 0) { dead_v = true; break; }
+          if (mv != orig4[m]) {
+            const Mask mm = ((neg >> slots4[m]) & 1u) ? REV4[mv] : mv;
+            const uint64_t Pnew = sum_add(P_wo[m], mm);
+            const int col = cols4[m];
+            if (Pnew != cs.P[col]) {
+              mc[nm] = col;
+              mpcol[nm] = Pnew;
+              nm++;
+            }
           }
         }
         if (dead_v) continue;
         if (nm == 0) { surv |= (Mask) (1u << v); continue; }
-        // Insertion sort small 1..4 array ascending by column index
-        for (int a = 1; a < nm; a++) {
-          int tc = mc[a], ti = mi[a], b = a - 1;
-          while (b >= 0 && mc[b] > tc) { mc[b + 1] = mc[b]; mi[b + 1] = mi[b]; b--; }
-          mc[b + 1] = tc; mi[b + 1] = ti;
+        if (nm == 1) {
+          const int c0 = mc[0];
+          if (step_fwd(cs.F[c0], mpcol[0], cs.OK[c0]) & cs.A[c0 + 1]) surv |= (Mask) (1u << v);
+          continue;
         }
+        // Insertion sort small 2..4 array ascending by column index
+        for (int a = 1; a < nm; a++) {
+          int tc = mc[a], b = a - 1;
+          uint64_t tp = mpcol[a];
+          while (b >= 0 && mc[b] > tc) { mc[b + 1] = mc[b]; mpcol[b + 1] = mpcol[b]; b--; }
+          mc[b + 1] = tc; mpcol[b + 1] = tp;
+        }
+        const int last_col = mc[nm - 1];
         uint64_t F = cs.F[mc[0]];
         int ptr = 0;
-        for (int col = mc[0]; col < 32 && F; col++) {
+        for (int col = mc[0]; col <= last_col && F; col++) {
           uint64_t Pcol;
-          if (ptr < nm && col == mc[ptr]) {
-            const int m = mi[ptr++];
-            const int rep_k = slots4[m];
-            const FastAdder::Col &ac = fa.col[col];
-            uint64_t S = 1ULL;
-            for (int k = 0; k < n; k++) {
-              Mask mm = (k == rep_k) ? mo_tbl[v][m] : msk[ac.op[k]];
-              if ((neg >> k) & 1u) mm = REV4[mm];
-              S = sum_add(S, mm);
-            }
-            Pcol = S;
-          } else {
-            Pcol = cs.P[col];
-          }
+          if (col == mc[ptr]) Pcol = mpcol[ptr++];
+          else Pcol = cs.P[col];
           F = step_fwd(F, Pcol, cs.OK[col]);
-          if (F == cs.F[col + 1]) {
-            if (ptr >= nm) break; // remaining columns untouched -> guaranteed feasible!
-            col = mc[ptr] - 1;    // jump directly to next modified column!
-            F = cs.F[mc[ptr]];
+          if (col < last_col) {
+            if (!(F & cs.A[col + 1])) { F = 0; break; }
+            if (F == cs.F[col + 1]) {
+              col = mc[ptr] - 1;
+              F = cs.F[mc[ptr]];
+            }
           }
         }
-        if (F) surv |= (Mask) (1u << v);
+        if (F & cs.A[last_col + 1]) surv |= (Mask) (1u << v);
       }
 
       if (surv == mpb) continue;
@@ -2131,38 +2271,48 @@ bool ShaProp::run_joint_delta() {
       Mask surv = 0;
       for (int v = 0; v < 4; v++) {
         if (!((mpb >> v) & 1u)) continue;
-        int mc[4], mi[4], nm = 0;
+        int mc[4], nm = 0;
+        uint64_t mscol[4];
         bool dead_v = false;
         for (int m = 0; m < 4; m++) {
           if (mo_tbl[v][m] == 0) { dead_v = true; break; }
           if (dm_tbl[v][m] != orig_dm[m]) {
-            mc[nm] = cols4[m];
-            mi[nm] = m;
-            nm++;
+            const uint64_t Snew = dm_add(S_wo[m], dm_tbl[v][m]);
+            const int col = cols4[m];
+            if (Snew != ds.S[col]) {
+              mc[nm] = col;
+              mscol[nm] = Snew;
+              nm++;
+            }
           }
         }
         if (dead_v) continue;
         if (nm == 0) { surv |= (Mask) (1u << v); continue; }
+        if (nm == 1) {
+          const int c0 = mc[0];
+          if (delta_step_fwd(ds.F[c0], mscol[0]) & ds.A[c0 + 1]) surv |= (Mask) (1u << v);
+          continue;
+        }
         for (int a = 1; a < nm; a++) {
-          int tc = mc[a], ti = mi[a], b = a - 1;
-          while (b >= 0 && mc[b] > tc) { mc[b + 1] = mc[b]; mi[b + 1] = mi[b]; b--; }
-          mc[b + 1] = tc; mi[b + 1] = ti;
+          int tc = mc[a], b = a - 1;
+          uint64_t ts = mscol[a];
+          while (b >= 0 && mc[b] > tc) { mc[b + 1] = mc[b]; mscol[b + 1] = mscol[b]; b--; }
+          mc[b + 1] = tc; mscol[b + 1] = ts;
         }
         const int last_col = mc[nm - 1];
         uint64_t F = ds.F[mc[0]];
         int ptr = 0;
         for (int col = mc[0]; col <= last_col && F; col++) {
           uint64_t Scol;
-          if (col == mc[ptr]) {
-            const int m = mi[ptr++];
-            Scol = dm_add(S_wo[m], dm_tbl[v][m]);
-          } else {
-            Scol = ds.S[col];
-          }
+          if (col == mc[ptr]) Scol = mscol[ptr++];
+          else Scol = ds.S[col];
           F = delta_step_fwd(F, Scol);
-          if (col < last_col && F == ds.F[col + 1]) {
-            col = mc[ptr] - 1;
-            F = ds.F[mc[ptr]];
+          if (col < last_col) {
+            if (!(F & ds.A[col + 1])) { F = 0; break; }
+            if (F == ds.F[col + 1]) {
+              col = mc[ptr] - 1;
+              F = ds.F[mc[ptr]];
+            }
           }
         }
         if (F & ds.A[last_col + 1]) surv |= (Mask) (1u << v);
@@ -5439,6 +5589,10 @@ void ShaProp::explain_joint(uint32_t gid, int j, int target, std::vector<int> &t
       true_lits.push_back(val[v] > 0 ? v : -v);
     }
     jpb_idx[(size_t) c.pb] = -1;
+  }
+  if (!target && true_lits.empty() && trail_sz > 0) {
+    const int v0 = trail_buf[0];
+    true_lits.push_back(val[v0] > 0 ? v0 : -v0);
   }
 }
 

@@ -638,6 +638,12 @@ private:
   }
   static const Mask REV4[16];
   void touch(int pb);
+  template <bool HAS_DELTA, bool HAS_JOINT, bool HAS_JD, bool SAVE_DPHASE>
+  void notify_assignment_fast(const std::vector<int> &lits);
+  template <bool HAS_DELTA>
+  void notify_backtrack_fast(size_t new_level);
+  bool fast_notify_ok = false;
+  bool save_dphase_hot = false;
   void clear_queues();
   void emit(int pb, Mask nm, const Desc &d);
   bool run_fn3();

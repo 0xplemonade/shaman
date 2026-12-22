@@ -788,6 +788,7 @@ int main(int argc, char **argv) {
     CaDiCaL::Solver *S = new CaDiCaL::Solver;
     S->set("quiet", 1);
     S->set("seed", cfg.seed + id * 1009);
+    S->set("phase", 0); // avoid inflated free xdp+2 weight var counts
     // Diversified CaDiCaL 3.1.0 search strategies
     switch (id % 8) {
       case 0: S->set("stabilizeonly", 1); break;
