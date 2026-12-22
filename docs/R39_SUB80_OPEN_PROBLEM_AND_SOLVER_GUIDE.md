@@ -78,8 +78,8 @@ Formalized in pure-kernel Lean 4 (`Sha256R39ModeCAndStep17Barriers.lean`):
   - **`e09` exterior-only pure-soft phases:** Exclude active cone words (`W16L, EL12..EL9, W17L`) from `--phases` with `0` hard clamps (`2.68×` speedup, `0` false `UNSAT`).
   - **1-bit phase-seeded ripple (`--phases --set rephase=0`):** `>= 63.4×` speedup (`0.317 s / 0` cf on 2-bit-perturbed `KAT190324`, `5/5` balls `K=2..32` `SAT`) for probing sparse basins.
   - **Trace-driven Mini-AlphaEvolve:** Outperformed imperative baselines by `12.87×` train / `1.59×` held-out when strictly holding `KAT190324` out of training.
-- **Keratoconus Dual-Wavefront Visualization:**
+- **Dual-Wavefront Disagreement Diagnostic (`wfA ⊕ wfB`):**
 
-![Keratoconus Dual-Wavefront Aberration Topography](figures/keratoconus_aberration_topography.png)
+![Dual-Wavefront Disagreement Map](figures/keratoconus_aberration_topography.png)
 
-*(2D `A ⊕ B` dual-wavefront disagreement map and polar corneal elevation topography highlighting `M9`/QE residual seeds across `0x01084801`, `0x01084841`, and `KAT190324`.)*
+*(Top row: 2D `wfA ⊕ wfB` disagreement map between two fast `~1 s` relaxed half-solves — one dropping `M9`, one dropping `QE` — showing calm exterior registers in blue vs. the active pinch point on `EL11, EL10, EL9, W16L` in red/orange, which directly motivated `e09` exterior-only soft phases. Bottom row: polar `(round, bit mod 32)` "keratoconus" view used strictly as an intuitive visual metaphor for inspecting where the two half-solutions collide.)*
