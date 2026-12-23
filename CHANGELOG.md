@@ -2,6 +2,15 @@
 
 All notable changes to `shaman` are documented in this file.
 
+## [0.3.1] - 2026-12-23
+
+### Changed
+- **Auto-detect `SHAMAN_CADICAL_V25` (`Makefile`):** Automatically enables `-DSHAMAN_CADICAL_V25` (`--sha-carry-phase`, `--automod-g3m1`) whenever `$(CADICAL)/src/automod_v25.hpp` is present, while preserving stock CaDiCaL 3.1.0 builds when unpatched.
+- **`WITH_V25=1` dependency & release bundles (`scripts/fetch-deps.sh`, `.github/workflows/release.yml`):** Added `WITH_V25=1` to `scripts/fetch-deps.sh` and enabled it in `release.yml` so prebuilt Linux CPU release tarballs ship with `--sha-carry-phase` and `--automod-g3m1` compiled in out of the box.
+
+### Fixed
+- **All-8 `D12S` acceptance (`tools/verify_r40_universal.py`):** Stopped pinning a single `d12` when a multi-fiber sidecar enables `all8_d12s_free` / `free_d12` / `exact_dw=false`, keeping strict `F4_VALID_D12_SET` and exact `t=28` enforcement across all 8 valid `D12S` outputs.
+
 ## [0.3.0] - 2026-12-23
 
 ### Added
