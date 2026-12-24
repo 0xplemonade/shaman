@@ -923,6 +923,7 @@ bool build_quotient_model(const Cnf &cnf, Model &m, std::string &err) {
   std::map<int, int> unified_pb; // cnf_var -> pb_id (for base=0x9 unified bits)
   std::map<std::pair<int, int>, int> active_pb; // (f, g) -> pb_id
   if (!apply_q_directives(cnf, m, err, words, unified_pb, active_pb)) return false;
+  m.q_words = words;
 
   // Register var_pb for every CNF variable present in m.pb
   m.var_pb.assign((size_t) cnf.nvars + 1, -1);
@@ -970,6 +971,122 @@ bool build_quotient_model(const Cnf &cnf, Model &m, std::string &err) {
   m.use_begin.swap(nb);
   m.use.swap(nu);
   return true;
+}
+
+static bool word_eq_pb(const WordPB &a, const WordPB &b) {
+  for (int j = 0; j < 32; j++) if (a[j] != b[j]) return false;
+  return true;
+}
+
+static bool model_has_delta_exact(const Model &m, const std::vector<std::pair<WordPB, bool>> &terms) {
+  const int n = (int) terms.size();
+  for (const DeltaRel &dr : m.deltas) {
+    if (dr.n != n) continue;
+    for (int flip = 0; flip < 2; flip++) {
+      uint32_t used = 0;
+      bool ok = true;
+      for (int i = 0; i < n; i++) {
+        bool found = false;
+        const bool want_neg = terms[(size_t) i].second ^ (flip != 0);
+        for (int k = 0; k < n; k++) {
+          if ((used >> k) & 1u) continue;
+          const bool got_neg = ((dr.neg >> k) & 1u) != 0;
+          if (got_neg != want_neg) continue;
+          bool eq = true;
+          for (int j = 0; j < 32; j++) {
+            if (dr.op[k][j] != terms[(size_t) i].first[j]) { eq = false; break; }
+          }
+          if (eq) { used |= (1u << k); found = true; break; }
+        }
+        if (!found) { ok = false; break; }
+      }
+      if (ok) return true;
+    }
+  }
+  return false;
+}
+
+static bool model_has_qae_step(const Model &m, int step, const WordPB &A, const WordPB &Am4,
+                               const WordPB &E, const WordPB &S0, const WordPB &Maj) {
+  for (const Adder &ad : m.adders) {
+    if (!ad.virt || ad.kind != 'V' || ad.step != step || ad.n != 5 || ad.neg != 0x1C) continue;
+    bool ok = true;
+    for (int j = 0; j < 32; j++) {
+      if (ad.op[0][j] != A[j] || ad.op[1][j] != Am4[j] || ad.op[2][j] != E[j] ||
+          ad.op[3][j] != S0[j] || ad.op[4][j] != Maj[j]) { ok = false; break; }
+    }
+    if (ok) return true;
+  }
+  return false;
+}
+
+int add_m9_r10_derived_deltas(Model &m) {
+  if (!m.is_quotient || m.q_words.empty()) return 0;
+  auto get_w = [&](const char *nm, WordPB &out) -> bool {
+    auto it = m.q_words.find(nm);
+    if (it == m.q_words.end()) return false;
+    out = it->second;
+    return true;
+  };
+  auto push_if_new = [&](char kind, int step, const std::vector<std::pair<WordPB, bool>> &terms) -> bool {
+    if (terms.size() < 2 || terms.size() > 10) return false;
+    if (model_has_delta_exact(m, terms)) return false;
+    DeltaRel dr{};
+    dr.kind = kind;
+    dr.step = step;
+    dr.n = (int) terms.size();
+    dr.is_q = 1;
+    dr.neg = 0;
+    for (int k = 0; k < dr.n; k++) {
+      if (terms[(size_t) k].second) dr.neg |= (uint16_t) (1u << k);
+      for (int j = 0; j < 32; j++) dr.op[k][j] = terms[(size_t) k].first[j];
+    }
+    m.deltas.push_back(dr);
+    return true;
+  };
+
+  int added = 0;
+  WordPB E10, S1_10, Ch_10, C_H, A10, S0_10, Maj_10;
+  if (get_w("E10", E10) && get_w("S1_10", S1_10) && get_w("Ch_10", Ch_10) && get_w("C_H", C_H) &&
+      get_w("A10", A10) && get_w("S0_10", S0_10) && get_w("Maj_10", Maj_10)) {
+    // R10a: +E10 -S1_10 -Ch_10 -C_H == 0
+    // R10b: +E10 -A10 +S0_10 +Maj_10 == 0
+    // Eliminate E10: +S1_10 +Ch_10 +C_H -A10 +S0_10 +Maj_10 == 0
+    if (model_has_delta_exact(m, {{E10, false}, {S1_10, true}, {Ch_10, true}, {C_H, true}}) &&
+        model_has_delta_exact(m, {{E10, false}, {A10, true}, {S0_10, false}, {Maj_10, false}})) {
+      if (push_if_new('w', 10, {{S1_10, false}, {Ch_10, false}, {C_H, false},
+                                {A10, true}, {S0_10, false}, {Maj_10, false}}))
+        added++;
+    }
+  }
+  WordPB E11, S0_11, Maj_11, S1_11, Ch_11, s1_W16;
+  if (get_w("E11", E11) && get_w("S0_11", S0_11) && get_w("Maj_11", Maj_11) &&
+      get_w("S1_11", S1_11) && get_w("Ch_11", Ch_11) && get_w("s1_W16", s1_W16)) {
+    // R11a: +E11 +S0_11 +Maj_11 == 0
+    // R11b: +E11 -S1_11 -Ch_11 +s1_W16 == 0
+    // Eliminate E11: +S0_11 +Maj_11 +S1_11 +Ch_11 -s1_W16 == 0
+    if (model_has_delta_exact(m, {{E11, false}, {S0_11, false}, {Maj_11, false}}) &&
+        model_has_delta_exact(m, {{E11, false}, {S1_11, true}, {Ch_11, true}, {s1_W16, false}})) {
+      if (push_if_new('w', 11, {{S0_11, false}, {Maj_11, false}, {S1_11, false},
+                                {Ch_11, false}, {s1_W16, true}}))
+        added++;
+    }
+  }
+  WordPB A12, A8, E12, S0_12, Maj_12, S1_12, Ch_12, s1_W17;
+  if (get_w("A12", A12) && get_w("A8", A8) && get_w("E12", E12) && get_w("S0_12", S0_12) &&
+      get_w("Maj_12", Maj_12) && get_w("S1_12", S1_12) && get_w("Ch_12", Ch_12) && get_w("s1_W17", s1_W17)) {
+    // q_ae 12: +A12 +A8 -E12 -S0_12 -Maj_12 == 0
+    // R12b:    +E12 -S1_12 -Ch_12 +s1_W17 == 0
+    // Eliminate E12: +A12 +A8 -S0_12 -Maj_12 -S1_12 -Ch_12 +s1_W17 == 0
+    if (model_has_qae_step(m, 12, A12, A8, E12, S0_12, Maj_12) &&
+        model_has_delta_exact(m, {{E12, false}, {S1_12, true}, {Ch_12, true}, {s1_W17, false}})) {
+      if (push_if_new('w', 12, {{A12, false}, {A8, false}, {S0_12, true}, {Maj_12, true},
+                                {S1_12, true}, {Ch_12, true}, {s1_W17, false}}))
+        added++;
+    }
+  }
+  (void) word_eq_pb;
+  return added;
 }
 
 std::string Model::describe() const {

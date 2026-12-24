@@ -2080,6 +2080,17 @@ static void usage() {
          "  --joint-mc         Lean-4 joint (Maj+Sigma0 -> A/V) and (Ch+Sigma1 -> T) bit-column coupling\n"
          "  --joint-delta      coupled 4-column (S1+Ch / S0+Maj) probing on signed-delta relations (fdeltas)\n"
          "  --gauss-stride2    Lean-4 O(1) GF(2) s1 stride-2 & cross-step s0 linear chain propagation\n"
+         "  --m9-r10-prop      exact 128-state M9 <-> R10 (dA6=0) bit-automaton propagator + derived R10/11/12 deltas\n"
+         "  --r10ab-only       derived eliminated R10ab/R11ab/R12ab DeltaRels only (0%% 128-state automaton overhead)\n"
+         "  --m9-cb-decide     prioritize E9L[0..31] LSB-to-MSB + Me9_cf (7 bits) in cb_decide (bounded periodic release)\n"
+         "  --f1-r12-dfa       exact 1-byte (8-state, max 5 live) dE10-coupled existential Step-12 Ch DFA propagator\n"
+         "  --f1-conflict-only with --f1-r12-dfa: forward 8-state conflict pass only (skip backward unit projection)\n"
+         "  --dw27-prop        exact 336-state coupled dW19 + s0(W12) + dW27 (ds0(W12)==ds1(W16)) propagator\n"
+         "  --dw27-conflict-only with --dw27-prop: forward conflict pass only (skip backward unit projection)\n"
+         "  --r18-dfa          exact Step-18 coupled dA18==H + dE18==0 bit-level DFA propagator\n"
+         "  --r18-conflict-only with --r18-dfa: conflict-only mode (skip unit emission)\n"
+         "  --m9-exact-2048    exact 256-byte 2048-state M9 tuple bitset propagator\n"
+         "  --m9-exact-conflict-only with --m9-exact-2048: conflict-only mode (skip unit emission)\n"
          "  --wc-prior         WeightCraft-SHANet int8 AVX2 neural opening heuristic (top-K bridge cells + phase)\n"
          "  --wc-v2            use 4x TPU v6e-distilled 85.36 KB INT8 WeightCraft v2 (~1.4 us/eval, implies --wc-prior)\n"
          "  --wc-topk=K        number of top bridge cells guided by --wc-prior (default 48)\n"
@@ -2270,6 +2281,17 @@ int main(int argc, char **argv) {
     else if (a == "--joint-mc") po.joint_mc = true;
     else if (a == "--joint-delta") po.joint_delta = true;
     else if (a == "--gauss-stride2") po.gauss_stride2 = true;
+    else if (a == "--m9-r10-prop") po.m9_r10_prop = true;
+    else if (a == "--r10ab-only") po.r10ab_only = true;
+    else if (a == "--m9-cb-decide") po.m9_cb_decide = true;
+    else if (a == "--f1-r12-dfa") po.f1_r12_dfa = true;
+    else if (a == "--f1-conflict-only") { po.f1_conflict_only = true; po.f1_r12_dfa = true; }
+    else if (a == "--dw27-prop") po.dw27_prop = true;
+    else if (a == "--dw27-conflict-only") { po.dw27_conflict_only = true; po.dw27_prop = true; }
+    else if (a == "--r18-dfa") po.r18_dfa = true;
+    else if (a == "--r18-conflict-only") { po.r18_conflict_only = true; po.r18_dfa = true; }
+    else if (a == "--m9-exact-2048") po.m9_exact_2048 = true;
+    else if (a == "--m9-exact-conflict-only") { po.m9_exact_conflict_only = true; po.m9_exact_2048 = true; }
     else if (a == "--wc-prior") po.wc_prior = true;
     else if (a == "--wc-v2") { po.wc_v2 = true; po.wc_prior = true; }
     else if (a.rfind("--wc-topk=", 0) == 0) po.wc_topk = atoi(a.c_str() + 10);
@@ -2587,6 +2609,11 @@ int main(int argc, char **argv) {
       }
     } else {
       have_model = true;
+      if (po.m9_r10_prop || po.r10ab_only) {
+        int nd_added = add_m9_r10_derived_deltas(model);
+        if (nd_added > 0)
+          printf("c m9-r10-prop: added %d derived R10/R11/R12 eliminated delta relations\n", nd_added);
+      }
       printf("c model: %s\n", model.describe().c_str());
       if (po.gauss && model.xsys.empty()) {
         printf("c note: --gauss requested but model has 0 Sigma/sigma XOR systems (no-op)\n");
@@ -2690,6 +2717,17 @@ int main(int argc, char **argv) {
     if (po.joint_mc) ww += " joint-mc";
     if (po.joint_delta) ww += " joint-delta";
     if (po.gauss_stride2) ww += " gauss-stride2";
+    if (po.m9_r10_prop) ww += " m9-r10-prop";
+    if (po.r10ab_only) ww += " r10ab-only";
+    if (po.m9_cb_decide) ww += " m9-cb-decide";
+    if (po.f1_r12_dfa) ww += " f1-r12-dfa";
+    if (po.f1_conflict_only) ww += " f1-conflict-only";
+    if (po.dw27_prop) ww += " dw27-prop";
+    if (po.dw27_conflict_only) ww += " dw27-conflict-only";
+    if (po.r18_dfa) ww += " r18-dfa";
+    if (po.r18_conflict_only) ww += " r18-conflict-only";
+    if (po.m9_exact_2048) ww += " m9-exact-2048";
+    if (po.m9_exact_conflict_only) ww += " m9-exact-conflict-only";
     if (po.wc_prior) ww += std::string(po.wc_v2 ? " wc-v2(k=" : " wc-prior(k=") + std::to_string(po.wc_topk) + ",c=" + std::to_string(po.wc_max_confl) + (po.wc_reeval_confl > 0 ? ",re=" + std::to_string(po.wc_reeval_confl) : "") + (po.wc_neural_phase ? ")" : ",no-phase)");
     if (po.dir != PincerDir::DEFAULT) ww += std::string(" dir=") + pincer_dir_name(po.dir);
     if (po.spectral_sat) ww += " spectral-sat";
@@ -3176,6 +3214,33 @@ int main(int argc, char **argv) {
       printf("c gauss-stride2: runs %llu implied %llu conflicts %llu\n",
              (unsigned long long) st.s2_runs, (unsigned long long) st.s2_implied,
              (unsigned long long) st.s2_confl);
+    if (po.m9_r10_prop)
+      printf("c m9-r10-prop: evals %llu implied %llu conflicts %llu (r10a %llu r10ab %llu ma9 %llu r13 %llu) time %.3f ms\n",
+             (unsigned long long) st.m9r10_evals, (unsigned long long) st.m9r10_props,
+             (unsigned long long) st.m9r10_confl,
+             (unsigned long long) st.m9r10_r10a_kills, (unsigned long long) st.m9r10_r10ab_kills,
+             (unsigned long long) st.m9r10_ma9_kills, (unsigned long long) st.m9r10_r13_kills,
+             1e3 * (double) st.m9r10_ticks / tps);
+    if (po.m9_cb_decide)
+      printf("c m9-cb-decide: decisions %llu (e9l %llu me9 %llu) time %.3f ms\n",
+             (unsigned long long) st.m9_cb_decisions, (unsigned long long) st.m9_cb_e9l_dec,
+             (unsigned long long) st.m9_cb_me9_dec, 1e3 * (double) st.m9_cb_ticks / tps);
+    if (po.f1_r12_dfa)
+      printf("c f1-r12-dfa: evals %llu implied %llu conflicts %llu time %.3f ms\n",
+             (unsigned long long) st.f1_evals, (unsigned long long) st.f1_props,
+             (unsigned long long) st.f1_confl, 1e3 * (double) st.f1_ticks / tps);
+    if (po.dw27_prop)
+      printf("c dw27-prop: evals %llu implied %llu conflicts %llu time %.3f ms\n",
+             (unsigned long long) st.dw27_evals, (unsigned long long) st.dw27_props,
+             (unsigned long long) st.dw27_confl, 1e3 * (double) st.dw27_ticks / tps);
+    if (po.r18_dfa)
+      printf("c r18-dfa: evals %llu implied %llu conflicts %llu time %.3f ms\n",
+             (unsigned long long) st.r18_evals, (unsigned long long) st.r18_props,
+             (unsigned long long) st.r18_confl, 1e3 * (double) st.r18_ticks / tps);
+    if (po.m9_exact_2048)
+      printf("c m9-exact-2048: evals %llu implied %llu conflicts %llu time %.3f ms\n",
+             (unsigned long long) st.m9ex_evals, (unsigned long long) st.m9ex_props,
+             (unsigned long long) st.m9ex_confl, 1e3 * (double) st.m9ex_ticks / tps);
     if (po.wc_prior)
       printf("c %s: evals %llu decisions %llu time %.3f ms (%.2f us/eval, cut=%d..%d)\n",
              po.wc_v2 ? "wc-v2" : "wc-prior",

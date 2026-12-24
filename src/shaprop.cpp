@@ -346,15 +346,23 @@ ShaProp::ShaProp(CaDiCaL::Solver *s, const Model &m, const PropOptions &o)
   }
   if (opt.sw.mode != SW_NONE) sw_eng.init(M, opt.sw);
   if (opt.nnue) nnue_init();
+  if (opt.m9_r10_prop) m9_r10_init();
+  if (opt.m9_cb_decide) m9_decide_init();
+  if (opt.f1_r12_dfa) f1_r12_init();
+  if (opt.dw27_prop) dw27_init();
+  if (opt.r18_dfa) r18_init();
+  if (opt.m9_exact_2048) m9ex_init();
 
   fast_notify_ok = opt.propagate && !opt.ww && !opt.char_profile && !opt.gauss
                    && !opt.gauss_stride2 && M.ews.empty()
-                   && opt.dir != PincerDir::ENTROPY_PINCER && !opt.nnue;
+                   && opt.dir != PincerDir::ENTROPY_PINCER && !opt.nnue
+                   && !m9r10.active && !f1r12.active && !dw27.active
+                   && !r18.active && !m9ex.active;
   save_dphase_hot = opt.decide_saving && (
       opt.decide || opt.ww || opt.wc_prior || opt.spectral_sat
       || opt.pincer_any() || opt.dir != PincerDir::DEFAULT
       || opt.sw.mode != SW_NONE || opt.wf.mode > 0 || opt.ck.mode > 0
-      || opt.seismic.active());
+      || opt.seismic.active() || opt.m9_cb_decide);
 
   solver->connect_external_propagator(this);
   for (size_t v = 1; v < nv; v++)
@@ -466,6 +474,11 @@ inline void ShaProp::touch(int pb) {
   if (__builtin_expect(opt.joint_delta, 0)) joint_delta_touch(pb);
   if (__builtin_expect(!M.deltas.empty(), 0)) delta_touch(pb, true);
   if (__builtin_expect(!M.ews.empty(), 0)) ew_touch(pb, true);
+  if (__builtin_expect(m9r10.active, 0)) m9_r10_touch(pb);
+  if (__builtin_expect(f1r12.active, 0)) f1_r12_touch(pb);
+  if (__builtin_expect(dw27.active, 0)) dw27_touch(pb);
+  if (__builtin_expect(r18.active, 0)) r18_touch(pb);
+  if (__builtin_expect(m9ex.active, 0)) m9ex_touch(pb);
   const PbUseSpan s0 = pb_use[pb], s1 = pb_use[pb + 1];
   uint8_t * __restrict__ cinq = col_inq.data();
   uint32_t * __restrict__ cq = colq_buf.data();
@@ -512,6 +525,11 @@ void ShaProp::clear_queues() {
     for (uint32_t i = 0; i < s2q_sz; i++) s2_inq[s2q_buf[i]] = 0;
     s2q_sz = 0;
   }
+  if (__builtin_expect(m9r10.active, 0)) m9r10.dirty = false;
+  if (__builtin_expect(f1r12.active, 0)) f1r12.dirty = false;
+  if (__builtin_expect(dw27.active, 0)) dw27.dirty = false;
+  if (__builtin_expect(r18.active, 0)) r18.dirty = 0;
+  if (__builtin_expect(m9ex.active, 0)) m9ex.dirty = false;
   // Implied literals that were never handed to the solver would otherwise be
   // lost: their column may look unchanged at the next visit.  Make the next
   // update of that addition look at the column again.
@@ -543,6 +561,16 @@ void ShaProp::clear_queues() {
     } else if (pending[i].d.type == RD_GAUSS && !sys_dirty[pending[i].d.id]) {
       sys_dirty[pending[i].d.id] = 1;
       sysq.push_back(pending[i].d.id);
+    } else if (pending[i].d.type == RD_M9_R10) {
+      m9r10.dirty = true;
+    } else if (pending[i].d.type == RD_F1_R12) {
+      f1r12.dirty = true;
+    } else if (pending[i].d.type == RD_DW27) {
+      dw27.dirty = true;
+    } else if (pending[i].d.type == RD_R18_DFA) {
+      r18.dirty = 3u;
+    } else if (pending[i].d.type == RD_M9_EX2048) {
+      m9ex.dirty = true;
     }
   pending.clear();
   pending_head = 0;
@@ -3871,6 +3899,10 @@ int ShaProp::cb_decide() {
     const int lit = pincer_decide();
     if (lit) return lit;
   }
+  if (__builtin_expect(m9dec.active, 0)) {
+    const int lit = m9_decide();
+    if (lit) return lit;
+  }
   if (__builtin_expect(opt.sw.mode != SW_NONE, 0)) {
     const int lit = sw_eng.decide(wf_eng, stats.wf, ck, val, mask, stamp, dphase, trail_sz, stats.sw);
     if (lit) return lit;
@@ -4333,6 +4365,11 @@ int ShaProp::cb_propagate() {
     if (opt.joint_mc && run_joint_mc()) continue;
     if (opt.joint_delta && run_joint_delta()) continue;
     if (opt.gauss_stride2 && run_stride2()) continue;
+    if (dw27.active && run_dw27()) continue;
+    if (f1r12.active && run_f1_r12()) continue;
+    if (m9ex.active && run_m9ex()) continue;
+    if (r18.active && run_r18()) continue;
+    if (m9r10.active && run_m9_r10()) continue;
     if (opt.gauss && run_gauss()) continue;
     break;
   }
@@ -5871,6 +5908,16 @@ void ShaProp::build_reason(int lit) {
       explain_joint_delta(d.id, (int) d.col, lit, explain_tl);
     } else if (d.type == RD_STRIDE2) {
       explain_stride2(d.id, lit, explain_tl);
+    } else if (d.type == RD_M9_R10) {
+      explain_m9_r10(lit, (uint8_t) d.aux, explain_tl);
+    } else if (d.type == RD_F1_R12) {
+      explain_f1_r12(lit, (uint8_t) d.aux, explain_tl);
+    } else if (d.type == RD_DW27) {
+      explain_dw27(lit, explain_tl);
+    } else if (d.type == RD_R18_DFA) {
+      explain_r18(lit, (uint8_t) d.aux, explain_tl);
+    } else if (d.type == RD_M9_EX2048) {
+      explain_m9ex(lit, (uint8_t) d.aux, explain_tl);
     } else if (d.type == RD_GAUSS) {
       int code = M.var_pb[v];
       uint32_t bound = reason_bound(val[v], lit > 0 ? 1 : -1, stamp[v]);
@@ -5937,6 +5984,3862 @@ int ShaProp::cb_add_reason_clause_lit(int propagated_lit) {
   if (rpos < rbuf.size()) return rbuf[rpos++];
   rlit = 0;
   return 0;
+}
+
+// ---------------------------------------------------------------------------
+// Exact 128-State Bit-Parallel M9 <-> R10 (dA6=0) <-> Ma9 <-> R13 Automaton
+// ---------------------------------------------------------------------------
+static constexpr int M9_ACTIVE_BITS[7] = {7, 14, 21, 25, 26, 29, 31};
+static constexpr uint32_t M9_DE9_ADD = 0x13102040u;
+
+static bool m9_model_has_delta(const Model &M, const std::vector<std::pair<WordPB, bool>> &terms) {
+  const int n = (int) terms.size();
+  for (const DeltaRel &dr : M.deltas) {
+    if (dr.n != n) continue;
+    for (int flip = 0; flip < 2; flip++) {
+      uint32_t used = 0;
+      bool ok = true;
+      for (int i = 0; i < n; i++) {
+        bool found = false;
+        const bool want_neg = terms[(size_t) i].second ^ (flip != 0);
+        for (int k = 0; k < n; k++) {
+          if ((used >> k) & 1u) continue;
+          const bool got_neg = ((dr.neg >> k) & 1u) != 0;
+          if (got_neg != want_neg) continue;
+          bool eq = true;
+          for (int j = 0; j < 32; j++) {
+            if (dr.op[k][j] != terms[(size_t) i].first[j]) { eq = false; break; }
+          }
+          if (eq) { used |= (1u << k); found = true; break; }
+        }
+        if (!found) { ok = false; break; }
+      }
+      if (ok) return true;
+    }
+  }
+  return false;
+}
+
+static bool m9_model_has_S1(const Model &M, const WordPB &outw, const WordPB &inw) {
+  for (int j = 0; j < 32; j++) {
+    int a = inw[(j + 6) & 31], b = inw[(j + 11) & 31], c = inw[(j + 25) & 31], o = outw[j];
+    bool found = false;
+    for (const Fn3Col &col : M.cols) {
+      if (col.fn != FN_XOR3 || col.out != o) continue;
+      int x = col.in[0], y = col.in[1], z = col.in[2];
+      if ((x == a && ((y == b && z == c) || (y == c && z == b))) ||
+          (x == b && ((y == a && z == c) || (y == c && z == a))) ||
+          (x == c && ((y == a && z == b) || (y == b && z == a)))) {
+        found = true; break;
+      }
+    }
+    if (!found) return false;
+  }
+  return true;
+}
+
+static bool m9_model_has_Ch(const Model &M, const WordPB &outw, const WordPB &xw, const WordPB &yw, const WordPB &zw) {
+  for (int j = 0; j < 32; j++) {
+    bool found = false;
+    for (const Fn3Col &col : M.cols) {
+      if (col.fn == FN_CH && col.out == outw[j] && col.in[0] == xw[j] &&
+          col.in[1] == yw[j] && col.in[2] == zw[j]) {
+        found = true; break;
+      }
+    }
+    if (!found) return false;
+  }
+  return true;
+}
+
+void ShaProp::m9_r10_init() {
+  m9r10.active = false;
+  if (!M.is_quotient || M.q_words.empty()) return;
+  auto get_w = [&](const char *nm, WordPB &out) -> bool {
+    auto it = M.q_words.find(nm);
+    if (it == M.q_words.end()) return false;
+    out = it->second;
+    return true;
+  };
+  if (!get_w("E9", m9r10.E9) || !get_w("Me9_cf", m9r10.Me9_cf) || !get_w("C_DE9ADD", m9r10.C_DE9ADD) ||
+      !get_w("E10", m9r10.E10) || !get_w("S1_10", m9r10.S1_10) || !get_w("Ch_10", m9r10.Ch_10) ||
+      !get_w("E8", m9r10.E8) || !get_w("E7", m9r10.E7) || !get_w("C_H", m9r10.C_H))
+    return;
+
+  // Strictly verify core equations exist in M.deltas and M.cols!
+  if (!m9_model_has_delta(M, {{m9r10.E9, false}, {m9r10.C_DE9ADD, false}, {m9r10.Me9_cf, true}}))
+    return;
+  if (!m9_model_has_delta(M, {{m9r10.E10, false}, {m9r10.S1_10, true}, {m9r10.Ch_10, true}, {m9r10.C_H, true}}))
+    return;
+  if (!m9_model_has_S1(M, m9r10.S1_10, m9r10.E9)) return;
+  if (!m9_model_has_Ch(M, m9r10.Ch_10, m9r10.E9, m9r10.E8, m9r10.E7)) return;
+
+  // Optional coupled stages (strictly verified against M.deltas!)
+  if (get_w("A10", m9r10.A10) && get_w("S0_10", m9r10.S0_10) && get_w("Maj_10", m9r10.Maj_10) &&
+      m9_model_has_delta(M, {{m9r10.S1_10, false}, {m9r10.Ch_10, false}, {m9r10.C_H, false},
+                             {m9r10.A10, true}, {m9r10.S0_10, false}, {m9r10.Maj_10, false}}))
+    m9r10.has_r10ab = true;
+
+  if (get_w("A9", m9r10.A9) && get_w("S0_9", m9r10.S0_9) && get_w("Flg31_maj9", m9r10.Flg31_maj9) &&
+      m9_model_has_delta(M, {{m9r10.A9, false}, {m9r10.E9, true}, {m9r10.S0_9, true}, {m9r10.Flg31_maj9, true}}))
+    m9r10.has_ma9 = true;
+
+  if (get_w("E13", m9r10.E13) && get_w("A9", m9r10.A9) && get_w("S1_13", m9r10.S1_13) && get_w("Ch_13", m9r10.Ch_13) &&
+      m9_model_has_delta(M, {{m9r10.E13, false}, {m9r10.A9, true}, {m9r10.E9, true},
+                             {m9r10.S1_13, true}, {m9r10.Ch_13, true}}))
+    m9r10.has_r13 = true;
+
+  // Precompute 128 exact dE9 values: dE9_i = (me9_val(i) - M9_DE9_ADD) mod 2^32
+  for (int b = 0; b < 32; b++) { m9r10.d_bit[b] = {0, 0}; m9r10.nd_bit[b] = {0, 0}; }
+  for (int idx = 0; idx < 7; idx++) { m9r10.idx_one[idx] = {0, 0}; m9r10.idx_zero[idx] = {0, 0}; }
+  for (int i = 0; i < 128; i++) {
+    uint32_t me9 = 0;
+    for (int idx = 0; idx < 7; idx++) {
+      const bool on = ((i >> idx) & 1) != 0;
+      if (on) me9 |= (1u << M9_ACTIVE_BITS[idx]);
+      if (i < 64) {
+        if (on) m9r10.idx_one[idx].lo |= (1ULL << i);
+        else m9r10.idx_zero[idx].lo |= (1ULL << i);
+      } else {
+        if (on) m9r10.idx_one[idx].hi |= (1ULL << (i - 64));
+        else m9r10.idx_zero[idx].hi |= (1ULL << (i - 64));
+      }
+    }
+    const uint32_t de9 = me9 - M9_DE9_ADD;
+    for (int b = 0; b < 32; b++) {
+      const bool on = ((de9 >> b) & 1u) != 0;
+      if (i < 64) {
+        if (on) m9r10.d_bit[b].lo |= (1ULL << i);
+        else m9r10.nd_bit[b].lo |= (1ULL << i);
+      } else {
+        if (on) m9r10.d_bit[b].hi |= (1ULL << (i - 64));
+        else m9r10.nd_bit[b].hi |= (1ULL << (i - 64));
+      }
+    }
+  }
+
+  m9r10.pb_watch.assign(M.pb.size(), 0);
+  auto watch_word = [&](const WordPB &w) {
+    for (int j = 0; j < 32; j++)
+      if (w[j] > 0 && (size_t) w[j] < m9r10.pb_watch.size()) m9r10.pb_watch[(size_t) w[j]] = 1;
+  };
+  watch_word(m9r10.E9); watch_word(m9r10.Me9_cf); watch_word(m9r10.C_DE9ADD);
+  watch_word(m9r10.E10); watch_word(m9r10.S1_10); watch_word(m9r10.Ch_10);
+  watch_word(m9r10.E8); watch_word(m9r10.E7); watch_word(m9r10.C_H);
+  if (m9r10.has_r10ab) { watch_word(m9r10.A10); watch_word(m9r10.S0_10); watch_word(m9r10.Maj_10); }
+  if (m9r10.has_ma9) { watch_word(m9r10.A9); watch_word(m9r10.S0_9); watch_word(m9r10.Flg31_maj9); }
+  if (m9r10.has_r13) { watch_word(m9r10.E13); watch_word(m9r10.A9); watch_word(m9r10.S1_13); watch_word(m9r10.Ch_13); }
+
+  m9r10.jmask = M.base;
+  m9r10.jpb_idx.assign(M.pb.size(), -1);
+  m9r10.active = true;
+  m9r10.dirty = true;
+  printf("c m9-r10-prop: 128-state M9<->R10 automaton ACTIVE (r10ab=%d ma9=%d r13=%d)\n",
+         m9r10.has_r10ab ? 1 : 0, m9r10.has_ma9 ? 1 : 0, m9r10.has_r13 ? 1 : 0);
+}
+
+struct M9R10Work {
+  bool gate_ok = false;
+  uint8_t used_stages = 0;
+  ShaProp::U128 alive{};
+  ShaProp::U128 e9_k[32][4]{};
+  ShaProp::U128 s1_k[32][4]{};
+  ShaProp::U128 ch_k[32][4]{};
+  ShaProp::U128 sc[32][5]{};
+  ShaProp::U128 F10[32][5]{};
+  ShaProp::U128 B10[32][5]{};
+  uint8_t dm_e10[32]{};
+};
+
+static inline void m9_xor2_128(const ShaProp::U128 a[4], const ShaProp::U128 b[4], ShaProp::U128 out[4]) {
+  out[0] = (a[0] & b[0]) | (a[1] & b[1]) | (a[2] & b[2]) | (a[3] & b[3]);
+  out[1] = (a[0] & b[1]) | (a[1] & b[0]) | (a[2] & b[3]) | (a[3] & b[2]);
+  out[2] = (a[0] & b[2]) | (a[1] & b[3]) | (a[2] & b[0]) | (a[3] & b[1]);
+  out[3] = (a[0] & b[3]) | (a[1] & b[2]) | (a[2] & b[1]) | (a[3] & b[0]);
+}
+
+static bool m9_eval_core(const ShaProp::M9R10State &S, const Mask * __restrict__ msk,
+                         uint8_t stage_mask, bool need_bwd_proj, M9R10Work &W,
+                         PropStats *st_kills) {
+  using U128 = ShaProp::U128;
+  W.gate_ok = false;
+  W.used_stages = 0;
+  W.alive = {0, 0};
+
+  // 100% Soundness Gate: verify C_DE9ADD, C_H, and Me9_cf structural constants are fixed in msk!
+  static constexpr uint32_t ACTIVE_BIT_MASK =
+      (1u << 7) | (1u << 14) | (1u << 21) | (1u << 25) | (1u << 26) | (1u << 29) | (1u << 31);
+  for (int b = 0; b < 32; b++) {
+    const Mask exp_de9 = ((M9_DE9_ADD >> b) & 1u) ? 0x4 : 0x1;
+    if (msk[S.C_DE9ADD[b]] != exp_de9) return false;
+    const Mask exp_ch = (b == 31) ? 0x4 : 0x1;
+    if (msk[S.C_H[b]] != exp_ch) return false;
+    const Mask mm = msk[S.Me9_cf[b]];
+    if ((ACTIVE_BIT_MASK >> b) & 1u) {
+      if ((mm & ~0x5u) != 0) return false;
+    } else {
+      if (mm != 0x1) return false;
+    }
+  }
+  W.gate_ok = true;
+
+  // Stage 0: Filter 128 dE9 states by Me9_cf active bits + exact 32-bit E9L + dE9_i == E9R carry DP
+  U128 alive = {~0ULL, ~0ULL};
+  for (int idx = 0; idx < 7; idx++) {
+    const Mask mm = msk[S.Me9_cf[M9_ACTIVE_BITS[idx]]];
+    if (!(mm & 0x1)) alive &= S.idx_one[idx];
+    if (!(mm & 0x4)) alive &= S.idx_zero[idx];
+  }
+  if (alive.empty()) { W.alive = alive; return true; }
+
+  U128 f0[33], f1[33];
+  f0[0] = alive;
+  f1[0] = {0, 0};
+  for (int b = 0; b < 32; b++) {
+    const Mask me = msk[S.E9[b]];
+    const U128 &D = S.d_bit[b];
+    const U128 &ND = S.nd_bit[b];
+    U128 nf0 = {0, 0}, nf1 = {0, 0};
+    if (me & 0x9) { nf0 |= f0[b] & ND; nf1 |= f1[b] & D; }
+    if (me & 0x4) { nf0 |= (f1[b] & ND) | (f0[b] & D); }
+    if (me & 0x2) { nf1 |= (f1[b] & ND) | (f0[b] & D); }
+    f0[b + 1] = nf0;
+    f1[b + 1] = nf1;
+  }
+  alive = f0[32] | f1[32];
+  if (alive.empty()) { W.alive = alive; return true; }
+
+  // Backward pass of E9 carry DP -> exact per-bit 128-way E9 masks e9_k[b][0..3]
+  U128 b0_next = alive, b1_next = alive;
+  for (int b = 31; b >= 0; b--) {
+    const Mask me = msk[S.E9[b]];
+    const U128 &D = S.d_bit[b];
+    const U128 &ND = S.nd_bit[b];
+    U128 b0_cur = {0, 0}, b1_cur = {0, 0};
+    if (me & 0x9) { b0_cur |= b0_next & ND; b1_cur |= b1_next & D; }
+    if (me & 0x4) { b0_cur |= b0_next & D;  b1_cur |= b0_next & ND; }
+    if (me & 0x2) { b0_cur |= b1_next & D;  b1_cur |= b1_next & ND; }
+    const U128 ok0_in = f0[b] & b0_cur;
+    const U128 ok1_in = f1[b] & b1_cur;
+    const U128 ok0_out = f0[b + 1] & b0_next;
+    const U128 ok1_out = f1[b + 1] & b1_next;
+    const U128 eq = (ok0_in & ND & ok0_out) | (ok1_in & D & ok1_out);
+    const U128 ne_in = (ok1_in & ND) | (ok0_in & D);
+    W.e9_k[b][0] = (me & 1) ? eq : U128{0, 0};
+    W.e9_k[b][3] = (me & 8) ? eq : U128{0, 0};
+    W.e9_k[b][1] = (me & 2) ? (ne_in & ok1_out) : U128{0, 0};
+    W.e9_k[b][2] = (me & 4) ? (ne_in & ok0_out) : U128{0, 0};
+    b0_next = b0_cur;
+    b1_next = b1_cur;
+  }
+  alive &= f0[0] & b0_next;
+  if (alive.empty()) { W.alive = alive; return true; }
+
+  // Stage 1 (bit 0): Ch_10 + S1_10 + R10a (+E10 -S1_10 -Ch_10 -C_H == 0)
+  if (stage_mask & 1u) {
+    const U128 prev_alive = alive;
+    for (int b = 0; b < 32; b++) {
+      // Ch_10[b] = Ch(E9[b], E8[b], E7[b])
+      const Mask mE8 = msk[S.E8[b]], mE7 = msk[S.E7[b]], mCh = msk[S.Ch_10[b]];
+      W.ch_k[b][0] = W.ch_k[b][1] = W.ch_k[b][2] = W.ch_k[b][3] = {0, 0};
+      for (int v = 0; v < 4; v++) {
+        if (W.e9_k[b][v].empty()) continue;
+        const unsigned r = fn3_eval_fast(FN_CH, (Mask) (1u << v), mE8, mE7, mCh);
+        if (!(r & 0xFu)) continue;
+        const Mask om = (Mask) (r >> 12);
+        if (om & 1) W.ch_k[b][0] |= W.e9_k[b][v];
+        if (om & 2) W.ch_k[b][1] |= W.e9_k[b][v];
+        if (om & 4) W.ch_k[b][2] |= W.e9_k[b][v];
+        if (om & 8) W.ch_k[b][3] |= W.e9_k[b][v];
+      }
+      alive &= (W.ch_k[b][0] | W.ch_k[b][1] | W.ch_k[b][2] | W.ch_k[b][3]);
+      if (alive.empty()) {
+        W.used_stages |= 1u;
+        if (st_kills) st_kills->m9r10_r10a_kills++;
+        W.alive = alive; return true;
+      }
+    }
+    for (int b = 0; b < 32; b++) {
+      // S1_10[b] = E9[b+6] ^ E9[b+11] ^ E9[b+25]
+      U128 tmp[4];
+      m9_xor2_128(W.e9_k[(b + 6) & 31], W.e9_k[(b + 11) & 31], tmp);
+      m9_xor2_128(tmp, W.e9_k[(b + 25) & 31], W.s1_k[b]);
+      const Mask mS1 = msk[S.S1_10[b]];
+      for (int k = 0; k < 4; k++) {
+        if (!((mS1 >> k) & 1u)) W.s1_k[b][k] = {0, 0};
+        else W.s1_k[b][k] &= alive;
+      }
+      alive &= (W.s1_k[b][0] | W.s1_k[b][1] | W.s1_k[b][2] | W.s1_k[b][3]);
+      if (alive.empty()) {
+        W.used_stages |= 1u;
+        if (st_kills) st_kills->m9r10_r10a_kills++;
+        W.alive = alive; return true;
+      }
+    }
+
+    // Build sc[b][0..4] for (-Delta(S1_10) - Delta(Ch_10)) in {-2..+2} and run R10a Fwd Carry DP
+    for (int ci = 0; ci < 5; ci++) W.F10[0][ci] = {0, 0};
+    W.F10[0][2] = alive;
+    for (int b = 0; b < 32; b++) {
+      const U128 s1_m1 = W.s1_k[b][1] & alive;
+      const U128 s1_z0 = (W.s1_k[b][0] | W.s1_k[b][3]) & alive;
+      const U128 s1_p1 = W.s1_k[b][2] & alive;
+      const U128 ch_m1 = W.ch_k[b][1] & alive;
+      const U128 ch_z0 = (W.ch_k[b][0] | W.ch_k[b][3]) & alive;
+      const U128 ch_p1 = W.ch_k[b][2] & alive;
+      W.sc[b][0] = s1_m1 & ch_m1;
+      W.sc[b][1] = (s1_m1 & ch_z0) | (s1_z0 & ch_m1);
+      W.sc[b][2] = (s1_m1 & ch_p1) | (s1_z0 & ch_z0) | (s1_p1 & ch_m1);
+      W.sc[b][3] = (s1_z0 & ch_p1) | (s1_p1 & ch_z0);
+      W.sc[b][4] = s1_p1 & ch_p1;
+      const uint8_t dme = DMASK_POS[msk[S.E10[b]]];
+      W.dm_e10[b] = dme;
+      if (b < 31) {
+        U128 nF[5] = {};
+        for (int ci = 0; ci < 5; ci++) {
+          if (W.F10[b][ci].empty()) continue;
+          for (int si = 0; si < 5; si++) {
+            const U128 comb = W.F10[b][ci] & W.sc[b][si];
+            if (comb.empty()) continue;
+            const int base = ci + si; // (ci-2)+(si-2) = base - 4
+            for (int e = 0; e < 3; e++) {
+              if (!((dme >> e) & 1u)) continue;
+              const int sum = base + e + 1; // ei = e+1 in {1,2,3}; need sum even in {2,4,6,8,10}
+              if (sum & 1) continue;
+              const int co = (sum - 2) >> 1;
+              nF[co] |= comb;
+            }
+          }
+        }
+        for (int ci = 0; ci < 5; ci++) W.F10[b + 1][ci] = nF[ci];
+      } else {
+        // b == 31: -Delta(C_H[31]) == +1 (odd), so (ci-2)+(si-2)+(e-1)+1 even <=> (ci+si+e) even
+        U128 ok31 = {0, 0};
+        for (int ci = 0; ci < 5; ci++) {
+          if (W.F10[31][ci].empty()) continue;
+          for (int si = 0; si < 5; si++) {
+            const U128 comb = W.F10[31][ci] & W.sc[31][si];
+            if (comb.empty()) continue;
+            const int par = (ci + si) & 1; // need e parity == par (since (ci+si+e) even)
+            if (dme & (par ? 0x2u : 0x5u)) ok31 |= comb;
+          }
+        }
+        alive &= ok31;
+      }
+    }
+    if (alive.lo != prev_alive.lo || alive.hi != prev_alive.hi) {
+      W.used_stages |= 1u;
+      if (st_kills) st_kills->m9r10_r10a_kills++;
+    }
+    if (alive.empty()) { W.alive = alive; return true; }
+  }
+
+  // Stage 2 (bit 1): R10ab (+S1_10 +Ch_10 +C_H -A10 +S0_10 +Maj_10 == 0, E10-eliminated dA6==0!)
+  if (S.has_r10ab && (stage_mask & 2u) && (stage_mask & 1u)) {
+    const U128 prev_alive = alive;
+    U128 C[11] = {};
+    C[5] = alive;
+    for (int b = 0; b < 32; b++) {
+      uint64_t R = 1ULL << 10;
+      R = dm_add(R, DMASK_POS[msk[S.C_H[b]]]);
+      R = dm_add(R, DMASK_NEG[msk[S.A10[b]]]);
+      R = dm_add(R, DMASK_POS[msk[S.S0_10[b]]]);
+      R = dm_add(R, DMASK_POS[msk[S.Maj_10[b]]]);
+      if (b < 31) {
+        U128 nC[11] = {};
+        for (int ci = 0; ci < 11; ci++) {
+          if (C[ci].empty()) continue;
+          for (int si = 0; si < 5; si++) {
+            // +Delta(S1_10)+Delta(Ch_10) == -sc, so val = 2 - si (si=0 => +2, si=4 => -2)
+            const U128 comb = C[ci] & W.sc[b][si];
+            if (comb.empty()) continue;
+            const int base = (ci - 5) + (2 - si);
+            for (uint64_t m = R; m; m &= m - 1) {
+              const int r = __builtin_ctzll(m) - 10;
+              const int s = base + r;
+              if (s & 1) continue;
+              const int co = (s >> 1) + 5;
+              if (co >= 0 && co <= 10) nC[co] |= comb;
+            }
+          }
+        }
+        for (int ci = 0; ci < 11; ci++) C[ci] = nC[ci];
+      } else {
+        U128 ok31 = {0, 0};
+        for (int ci = 0; ci < 11; ci++) {
+          if (C[ci].empty()) continue;
+          for (int si = 0; si < 5; si++) {
+            const U128 comb = C[ci] & W.sc[31][si];
+            if (comb.empty()) continue;
+            const int par = ((ci - 5) + (2 - si)) & 1;
+            if (R & (par ? 0xAAAAAAAAAAAAAAAAULL : 0x5555555555555555ULL)) ok31 |= comb;
+          }
+        }
+        alive &= ok31;
+      }
+    }
+    if (alive.lo != prev_alive.lo || alive.hi != prev_alive.hi) {
+      W.used_stages |= 3u;
+      if (st_kills) st_kills->m9r10_r10ab_kills++;
+    }
+    if (alive.empty()) { W.alive = alive; return true; }
+  }
+
+  // Stage 3 (bit 2): Ma9 (+A9 +dE9_i -S0_9 -Flg31_maj9 == 0)
+  if (S.has_ma9 && (stage_mask & 4u)) {
+    const U128 prev_alive = alive;
+    U128 C[7] = {};
+    C[3] = alive;
+    for (int b = 0; b < 32; b++) {
+      uint64_t R = 1ULL << 10;
+      R = dm_add(R, DMASK_POS[msk[S.A9[b]]]);
+      R = dm_add(R, DMASK_NEG[msk[S.S0_9[b]]]);
+      R = dm_add(R, DMASK_NEG[msk[S.Flg31_maj9[b]]]);
+      if (b < 31) {
+        U128 nC[7] = {};
+        for (int ci = 0; ci < 7; ci++) {
+          if (C[ci].empty()) continue;
+          const U128 c0 = C[ci] & S.nd_bit[b];
+          const U128 c1 = C[ci] & S.d_bit[b];
+          for (uint64_t m = R; m; m &= m - 1) {
+            const int r = __builtin_ctzll(m) - 10;
+            const int s0 = (ci - 3) + r;
+            if (!(s0 & 1) && c0.any()) {
+              const int co = (s0 >> 1) + 3;
+              if (co >= 0 && co <= 6) nC[co] |= c0;
+            }
+            const int s1 = s0 + 1;
+            if (!(s1 & 1) && c1.any()) {
+              const int co = (s1 >> 1) + 3;
+              if (co >= 0 && co <= 6) nC[co] |= c1;
+            }
+          }
+        }
+        for (int ci = 0; ci < 7; ci++) C[ci] = nC[ci];
+      } else {
+        U128 ok31 = {0, 0};
+        for (int ci = 0; ci < 7; ci++) {
+          if (C[ci].empty()) continue;
+          const U128 c0 = C[ci] & S.nd_bit[31];
+          const U128 c1 = C[ci] & S.d_bit[31];
+          const int p0 = (ci - 3) & 1;
+          if (c0.any() && (R & (p0 ? 0xAAAAAAAAAAAAAAAAULL : 0x5555555555555555ULL))) ok31 |= c0;
+          if (c1.any() && (R & (p0 ? 0x5555555555555555ULL : 0xAAAAAAAAAAAAAAAAULL))) ok31 |= c1;
+        }
+        alive &= ok31;
+      }
+    }
+    if (alive.lo != prev_alive.lo || alive.hi != prev_alive.hi) {
+      W.used_stages |= 4u;
+      if (st_kills) st_kills->m9r10_ma9_kills++;
+    }
+    if (alive.empty()) { W.alive = alive; return true; }
+  }
+
+  // Stage 4 (bit 3): R13 (+E13 -A9 +dE9_i -S1_13 -Ch_13 == 0)
+  if (S.has_r13 && (stage_mask & 8u)) {
+    const U128 prev_alive = alive;
+    U128 C[9] = {};
+    C[4] = alive;
+    for (int b = 0; b < 32; b++) {
+      uint64_t R = 1ULL << 10;
+      R = dm_add(R, DMASK_POS[msk[S.E13[b]]]);
+      R = dm_add(R, DMASK_NEG[msk[S.A9[b]]]);
+      R = dm_add(R, DMASK_NEG[msk[S.S1_13[b]]]);
+      R = dm_add(R, DMASK_NEG[msk[S.Ch_13[b]]]);
+      if (b < 31) {
+        U128 nC[9] = {};
+        for (int ci = 0; ci < 9; ci++) {
+          if (C[ci].empty()) continue;
+          const U128 c0 = C[ci] & S.nd_bit[b];
+          const U128 c1 = C[ci] & S.d_bit[b];
+          for (uint64_t m = R; m; m &= m - 1) {
+            const int r = __builtin_ctzll(m) - 10;
+            const int s0 = (ci - 4) + r;
+            if (!(s0 & 1) && c0.any()) {
+              const int co = (s0 >> 1) + 4;
+              if (co >= 0 && co <= 8) nC[co] |= c0;
+            }
+            const int s1 = s0 + 1;
+            if (!(s1 & 1) && c1.any()) {
+              const int co = (s1 >> 1) + 4;
+              if (co >= 0 && co <= 8) nC[co] |= c1;
+            }
+          }
+        }
+        for (int ci = 0; ci < 9; ci++) C[ci] = nC[ci];
+      } else {
+        U128 ok31 = {0, 0};
+        for (int ci = 0; ci < 9; ci++) {
+          if (C[ci].empty()) continue;
+          const U128 c0 = C[ci] & S.nd_bit[31];
+          const U128 c1 = C[ci] & S.d_bit[31];
+          const int p0 = (ci - 4) & 1;
+          if (c0.any() && (R & (p0 ? 0xAAAAAAAAAAAAAAAAULL : 0x5555555555555555ULL))) ok31 |= c0;
+          if (c1.any() && (R & (p0 ? 0x5555555555555555ULL : 0xAAAAAAAAAAAAAAAAULL))) ok31 |= c1;
+        }
+        alive &= ok31;
+      }
+    }
+    if (alive.lo != prev_alive.lo || alive.hi != prev_alive.hi) {
+      W.used_stages |= 8u;
+      if (st_kills) st_kills->m9r10_r13_kills++;
+    }
+    if (alive.empty()) { W.alive = alive; return true; }
+  }
+
+  // Backward pass of R10a (only needed when projecting onto E10/S1_10/Ch_10)
+  if (need_bwd_proj && (stage_mask & 1u)) {
+    for (int ci = 0; ci < 5; ci++) {
+      U128 ok = {0, 0};
+      const uint8_t dme = W.dm_e10[31];
+      for (int si = 0; si < 5; si++) {
+        const int par = (ci + si) & 1;
+        if (dme & (par ? 0x2u : 0x5u)) ok |= W.sc[31][si] & alive;
+      }
+      W.B10[31][ci] = ok;
+    }
+    for (int b = 30; b >= 0; b--) {
+      const uint8_t dme = W.dm_e10[b];
+      for (int ci = 0; ci < 5; ci++) {
+        U128 ok = {0, 0};
+        for (int si = 0; si < 5; si++) {
+          if (W.sc[b][si].empty()) continue;
+          const int base = ci + si;
+          for (int e = 0; e < 3; e++) {
+            if (!((dme >> e) & 1u)) continue;
+            const int sum = base + e + 1;
+            if (sum & 1) continue;
+            const int co = (sum - 2) >> 1;
+            ok |= W.sc[b][si] & W.B10[b + 1][co];
+          }
+        }
+        W.B10[b][ci] = ok & alive;
+      }
+    }
+  }
+
+  W.alive = alive;
+  return true;
+}
+
+bool ShaProp::run_m9_r10() {
+  if (!m9r10.dirty) return false;
+  m9r10.dirty = false;
+  const uint64_t t0 = ticks();
+  stats.m9r10_evals++;
+
+  const uint8_t full_mask = 1u | (m9r10.has_r10ab ? 2u : 0u) | (m9r10.has_ma9 ? 4u : 0u) | (m9r10.has_r13 ? 8u : 0u);
+  M9R10Work W;
+  if (!m9_eval_core(m9r10, mask.data(), full_mask, true, W, &stats)) {
+    stats.m9r10_ticks += ticks() - t0;
+    return false;
+  }
+
+  if (W.alive.empty()) {
+    stats.m9r10_confl++;
+    conflict_m9_r10(W.used_stages);
+    stats.m9r10_ticks += ticks() - t0;
+    return true;
+  }
+
+  const size_t before = pending.size();
+  const Mask *msk = mask.data();
+  const U128 alive = W.alive;
+
+  // 1. Project alive onto Me9_cf 7 active bits
+  Desc d_alive;
+  d_alive.type = RD_M9_R10;
+  d_alive.aux = W.used_stages;
+  for (int idx = 0; idx < 7; idx++) {
+    const int pb = m9r10.Me9_cf[M9_ACTIVE_BITS[idx]];
+    const Mask cur = msk[pb];
+    Mask nm = 0;
+    if ((alive & m9r10.idx_zero[idx]).any()) nm |= (Mask) (cur & 0x1);
+    if ((alive & m9r10.idx_one[idx]).any())  nm |= (Mask) (cur & 0x4);
+    if (nm != cur) emit(pb, nm, d_alive);
+  }
+
+  // 2. Project alive onto E9[0..31]
+  for (int b = 0; b < 32; b++) {
+    const int pb = m9r10.E9[b];
+    const Mask cur = msk[pb];
+    Mask nm = 0;
+    for (int k = 0; k < 4; k++)
+      if ((W.e9_k[b][k] & alive).any()) nm |= (Mask) (1u << k);
+    nm &= cur;
+    if (nm != cur) emit(pb, nm, d_alive);
+  }
+
+  // 3. Project R10a Fwd/Bwd & alive onto E10[0..31], S1_10[0..31], Ch_10[0..31]
+  Desc d_r10;
+  d_r10.type = RD_M9_R10;
+  d_r10.aux = (uint32_t) (W.used_stages | 1u);
+  for (int b = 0; b < 32; b++) {
+    const uint8_t dme = W.dm_e10[b];
+    uint8_t ok_e = 0;
+    U128 need_sc[5] = {};
+    for (int ci = 0; ci < 5; ci++) {
+      const U128 Fi = W.F10[b][ci] & alive;
+      if (Fi.empty()) continue;
+      for (int si = 0; si < 5; si++) {
+        const U128 Fsc = Fi & W.sc[b][si];
+        if (b < 31) {
+          const int base = ci + si;
+          for (int e = 0; e < 3; e++) {
+            if (!((dme >> e) & 1u)) continue;
+            const int sum = base + e + 1;
+            if (sum & 1) continue;
+            const int co = (sum - 2) >> 1;
+            const U128 Bn = W.B10[b + 1][co] & alive;
+            if ((Fsc & Bn).any()) ok_e |= (uint8_t) (1u << e);
+            need_sc[si] |= Fi & Bn;
+          }
+        } else {
+          const int par = (ci + si) & 1;
+          for (int e = 0; e < 3; e++) {
+            if (!((dme >> e) & 1u)) continue;
+            if ((e & 1) != par) continue;
+            if (Fsc.any()) ok_e |= (uint8_t) (1u << e);
+            need_sc[si] |= Fi;
+          }
+        }
+      }
+    }
+    if (ok_e != dme) {
+      const int pb = m9r10.E10[b];
+      const Mask nm = (Mask) (msk[pb] & MASK_OF_DM_POS[ok_e]);
+      if (nm != msk[pb]) emit(pb, nm, d_r10);
+    }
+    // Tighten S1_10[b] and Ch_10[b]
+    const U128 s1_m1 = W.s1_k[b][1] & alive;
+    const U128 s1_z0 = (W.s1_k[b][0] | W.s1_k[b][3]) & alive;
+    const U128 s1_p1 = W.s1_k[b][2] & alive;
+    const U128 ch_m1 = W.ch_k[b][1] & alive;
+    const U128 ch_z0 = (W.ch_k[b][0] | W.ch_k[b][3]) & alive;
+    const U128 ch_p1 = W.ch_k[b][2] & alive;
+    const U128 s1_ok_m1 = s1_m1 & ((ch_m1 & need_sc[0]) | (ch_z0 & need_sc[1]) | (ch_p1 & need_sc[2]));
+    const U128 s1_ok_z0 = s1_z0 & ((ch_m1 & need_sc[1]) | (ch_z0 & need_sc[2]) | (ch_p1 & need_sc[3]));
+    const U128 s1_ok_p1 = s1_p1 & ((ch_m1 & need_sc[2]) | (ch_z0 & need_sc[3]) | (ch_p1 & need_sc[4]));
+    {
+      const int pb = m9r10.S1_10[b];
+      const Mask cur = msk[pb];
+      Mask nm = 0;
+      if ((W.s1_k[b][0] & s1_ok_z0).any()) nm |= 1;
+      if ((W.s1_k[b][1] & s1_ok_m1).any()) nm |= 2;
+      if ((W.s1_k[b][2] & s1_ok_p1).any()) nm |= 4;
+      if ((W.s1_k[b][3] & s1_ok_z0).any()) nm |= 8;
+      nm &= cur;
+      if (nm != cur) emit(pb, nm, d_r10);
+    }
+    const U128 ch_ok_m1 = ch_m1 & ((s1_m1 & need_sc[0]) | (s1_z0 & need_sc[1]) | (s1_p1 & need_sc[2]));
+    const U128 ch_ok_z0 = ch_z0 & ((s1_m1 & need_sc[1]) | (s1_z0 & need_sc[2]) | (s1_p1 & need_sc[3]));
+    const U128 ch_ok_p1 = ch_p1 & ((s1_m1 & need_sc[2]) | (s1_z0 & need_sc[3]) | (s1_p1 & need_sc[4]));
+    {
+      const int pb = m9r10.Ch_10[b];
+      const Mask cur = msk[pb];
+      Mask nm = 0;
+      if ((W.ch_k[b][0] & ch_ok_z0).any()) nm |= 1;
+      if ((W.ch_k[b][1] & ch_ok_m1).any()) nm |= 2;
+      if ((W.ch_k[b][2] & ch_ok_p1).any()) nm |= 4;
+      if ((W.ch_k[b][3] & ch_ok_z0).any()) nm |= 8;
+      nm &= cur;
+      if (nm != cur) emit(pb, nm, d_r10);
+    }
+  }
+
+  const size_t emitted = pending.size() - before;
+  stats.m9r10_props += emitted;
+  stats.m9r10_ticks += ticks() - t0;
+  return emitted > 0;
+}
+
+void ShaProp::conflict_m9_r10(uint8_t stages) {
+  const uint64_t t0 = ticks();
+  explain_tl.clear();
+  explain_m9_r10(0, stages, explain_tl);
+  if (__builtin_expect(need_wf, 0)) wf_eng.on_conflict_lits(explain_tl, stats.wf);
+  if (__builtin_expect(opt.sw.mode != SW_NONE, 0)) sw_eng.on_conflict_lits(explain_tl);
+  if (__builtin_expect(opt.seismic.active(), 0)) seismic_eng.on_conflict_lits(explain_tl, true, stats.seismic);
+  finish_conflict(explain_tl);
+  stats.ticks_explain += ticks() - t0;
+}
+
+void ShaProp::explain_m9_r10(int target, uint8_t stages, std::vector<int> &true_lits) {
+  const int tv = target < 0 ? -target : target;
+  uint32_t bound = UINT32_MAX;
+  int tpb = -1;
+  Mask forbidden = M_ALL;
+  if (target) {
+    bound = reason_bound(val[tv], target > 0 ? 1 : -1, stamp[tv]);
+    const int code = M.var_pb[tv];
+    tpb = code >> 2;
+    forbidden = ROLE_MASK[code & 3][target > 0 ? 0 : 1];
+  }
+
+  struct MCell { int pb; int var[3]; uint32_t st[3]; Mask rmask[3]; uint8_t cnt; uint8_t keep; uint8_t wgrp; };
+  std::vector<MCell> cells;
+  cells.reserve(512);
+  auto add_pb = [&](int pb, uint8_t wgrp) {
+    if (pb <= 0 || m9r10.jpb_idx[(size_t) pb] >= 0) return;
+    m9r10.jpb_idx[(size_t) pb] = (int) cells.size();
+    MCell c{};
+    c.pb = pb;
+    c.wgrp = wgrp;
+    const PairBit &p = M.pb[(size_t) pb];
+    const int vars[3] = {p.f, p.g, p.d};
+    Mask cur = M.base[(size_t) pb];
+    for (int r = 0; r < 3; r++) {
+      const int v = vars[r];
+      if (!v || v == tv || !val[v] || stamp[v] >= bound) continue;
+      const Mask rm = ROLE_MASK[r][val[v] > 0];
+      c.var[c.cnt] = v;
+      c.st[c.cnt] = stamp[v];
+      c.rmask[c.cnt] = rm;
+      c.keep |= (uint8_t) (1u << c.cnt);
+      c.cnt++;
+      cur &= rm;
+    }
+    m9r10.jmask[(size_t) pb] = cur;
+    cells.push_back(c);
+  };
+  auto add_word = [&](const WordPB &w, uint8_t wgrp) {
+    for (int j = 0; j < 32; j++) add_pb(w[j], wgrp);
+  };
+
+  // Word groups: 0=constants/Me9(locked), 1=E9, 2=E10, 3=S1_10, 4=Ch_10, 5=E8, 6=E7,
+  // 7=A10, 8=S0_10, 9=Maj_10, 10=A9, 11=S0_9, 12=Flg31_maj9, 13=E13, 14=S1_13, 15=Ch_13
+  add_word(m9r10.C_DE9ADD, 0);
+  add_word(m9r10.C_H, 0);
+  add_word(m9r10.Me9_cf, 0);
+  add_word(m9r10.E9, 1);
+  if (stages & 1u) {
+    add_word(m9r10.E10, 2); add_word(m9r10.S1_10, 3); add_word(m9r10.Ch_10, 4);
+    add_word(m9r10.E8, 5); add_word(m9r10.E7, 6);
+  }
+  if ((stages & 2u) && m9r10.has_r10ab) {
+    add_word(m9r10.A10, 7); add_word(m9r10.S0_10, 8); add_word(m9r10.Maj_10, 9);
+  }
+  if ((stages & 4u) && m9r10.has_ma9) {
+    add_word(m9r10.A9, 10); add_word(m9r10.S0_9, 11); add_word(m9r10.Flg31_maj9, 12);
+  }
+  if ((stages & 8u) && m9r10.has_r13) {
+    add_word(m9r10.E13, 13); add_word(m9r10.A9, 10); add_word(m9r10.S1_13, 14); add_word(m9r10.Ch_13, 15);
+  }
+  if (tpb > 0) add_pb(tpb, 0);
+
+  M9R10Work W;
+  auto holds = [&]() -> bool {
+    stats.explain_filter_calls++;
+    Mask saved = 0;
+    if (tpb > 0) {
+      saved = m9r10.jmask[(size_t) tpb];
+      m9r10.jmask[(size_t) tpb] = (Mask) (saved & forbidden);
+    }
+    const bool ok = m9_eval_core(m9r10, m9r10.jmask.data(), stages, false, W, nullptr) && W.alive.empty();
+    if (tpb > 0) m9r10.jmask[(size_t) tpb] = saved;
+    return ok;
+  };
+
+  if (!holds()) {
+    for (const MCell &c : cells) {
+      m9r10.jpb_idx[(size_t) c.pb] = -1;
+      m9r10.jmask[(size_t) c.pb] = M.base[(size_t) c.pb];
+    }
+    die("m9_r10 reason does not reproduce");
+  }
+
+  if (opt.minimize) {
+    // Pass 1: Fast word-level block drop (strips irrelevant whole words in 1 eval each!)
+    std::vector<uint8_t> saved_keep(cells.size());
+    std::vector<Mask> saved_mask(cells.size());
+    for (int wg = 15; wg >= 1; wg--) {
+      bool any_in = false;
+      for (size_t u = 0; u < cells.size(); u++) {
+        if (cells[u].wgrp == wg && cells[u].keep) { any_in = true; break; }
+      }
+      if (!any_in) continue;
+      for (size_t u = 0; u < cells.size(); u++) {
+        if (cells[u].wgrp == wg) {
+          saved_keep[u] = cells[u].keep;
+          saved_mask[u] = m9r10.jmask[(size_t) cells[u].pb];
+          cells[u].keep = 0;
+          m9r10.jmask[(size_t) cells[u].pb] = M.base[(size_t) cells[u].pb];
+        }
+      }
+      if (!holds()) {
+        for (size_t u = 0; u < cells.size(); u++) {
+          if (cells[u].wgrp == wg) {
+            cells[u].keep = saved_keep[u];
+            m9r10.jmask[(size_t) cells[u].pb] = saved_mask[u];
+          }
+        }
+      }
+    }
+
+    // Pass 2: Fine-grained descending-stamp literal minimization (non-level-0 literals + active Me9 bits!)
+    const uint32_t lvl0_lim = lim.empty() ? 0u : lim[0];
+    std::vector<uint64_t> order;
+    order.reserve(cells.size() * 2);
+    for (size_t u = 0; u < cells.size(); u++) {
+      if (!cells[u].keep) continue;
+      for (int i = 0; i < cells[u].cnt; i++) {
+        if (!((cells[u].keep >> i) & 1u)) continue;
+        if (lvl0_lim > 0 && cells[u].st[i] <= lvl0_lim) continue; // skip level-0 literals for speed
+        order.push_back(((uint64_t) cells[u].st[i] << 16) | ((uint64_t) u << 2) | (uint64_t) i);
+      }
+    }
+    stats.reason_lits_before += order.size();
+    std::sort(order.begin(), order.end(), std::greater<uint64_t>());
+    for (uint64_t key : order) {
+      const size_t u = (size_t) ((key >> 2) & 0x3FFFu);
+      const int i = (int) (key & 3u);
+      MCell &c = cells[u];
+      const uint8_t bit = (uint8_t) (1u << i);
+      const Mask old = m9r10.jmask[(size_t) c.pb];
+      c.keep &= (uint8_t) ~bit;
+      Mask nm = M.base[(size_t) c.pb];
+      if (c.keep & 1) nm &= c.rmask[0];
+      if (c.keep & 2) nm &= c.rmask[1];
+      if (c.keep & 4) nm &= c.rmask[2];
+      if (nm == old) continue;
+      m9r10.jmask[(size_t) c.pb] = nm;
+      if (!holds()) {
+        c.keep |= bit;
+        m9r10.jmask[(size_t) c.pb] = old;
+      }
+    }
+  }
+
+  for (const MCell &c : cells) {
+    uint8_t km = c.keep;
+    while (km) {
+      const int i = __builtin_ctz((unsigned) km);
+      km &= (uint8_t) (km - 1);
+      const int v = c.var[i];
+      true_lits.push_back(val[v] > 0 ? v : -v);
+    }
+    m9r10.jpb_idx[(size_t) c.pb] = -1;
+    m9r10.jmask[(size_t) c.pb] = M.base[(size_t) c.pb];
+  }
+  if (!target && true_lits.empty() && trail_sz > 0) {
+    const int v0 = trail_buf[0];
+    true_lits.push_back(val[v0] > 0 ? v0 : -v0);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Smart E9L LSB-to-MSB + Me9_cf cb_decide (--m9-cb-decide)
+// ---------------------------------------------------------------------------
+void ShaProp::m9_decide_init() {
+  m9dec.active = false;
+  if (!M.is_quotient || M.q_words.empty()) return;
+  auto it_e9 = M.q_words.find("E9");
+  if (it_e9 == M.q_words.end()) return;
+  const WordPB &E9 = it_e9->second;
+  const size_t nv = val.size();
+  auto add_var_if_valid = [&](std::vector<int> &dst, int v) {
+    if (v > 0 && (size_t) v < nv && M.var_pb[(size_t) v] >= 0) dst.push_back(v);
+  };
+  m9dec.e9l_vars.clear();
+  m9dec.me9_vars.clear();
+  m9dec.watch_vars.clear();
+  // Priority order: E9L[6..31] LSB-to-MSB (collapses carry uncertainty c_b in {0,1} at depth 6..12!),
+  // followed by E9L[0..5] (feeds Ch_10[0..5] and S1_10[7..12,21..31]).
+  for (int b = 6; b < 32; b++) {
+    const PairBit &p = M.pb[(size_t) E9[b]];
+    add_var_if_valid(m9dec.e9l_vars, p.f);
+    add_var_if_valid(m9dec.watch_vars, p.f);
+    add_var_if_valid(m9dec.watch_vars, p.g);
+    add_var_if_valid(m9dec.watch_vars, p.d);
+  }
+  for (int b = 0; b < 6; b++) {
+    const PairBit &p = M.pb[(size_t) E9[b]];
+    add_var_if_valid(m9dec.e9l_vars, p.f);
+    add_var_if_valid(m9dec.watch_vars, p.f);
+  }
+  auto it_me9 = M.q_words.find("Me9_cf");
+  if (it_me9 != M.q_words.end()) {
+    m9dec.has_me9 = true;
+    const WordPB &Me9 = it_me9->second;
+    for (int idx = 0; idx < 7; idx++) {
+      const PairBit &p = M.pb[(size_t) Me9[M9_ACTIVE_BITS[idx]]];
+      int mv = (p.g > 0 && (size_t) p.g < nv && M.var_pb[(size_t) p.g] >= 0) ? p.g : p.d;
+      add_var_if_valid(m9dec.me9_vars, mv);
+      add_var_if_valid(m9dec.watch_vars, mv);
+    }
+  }
+  if (m9dec.e9l_vars.empty() && m9dec.me9_vars.empty()) return;
+  m9dec.active = true;
+  printf("c m9-cb-decide: ACTIVE (e9l_vars=%zu me9_vars=%zu watch_vars=%zu)\n",
+         m9dec.e9l_vars.size(), m9dec.me9_vars.size(), m9dec.watch_vars.size());
+}
+
+int ShaProp::m9_decide() {
+  if (!m9dec.active) return 0;
+  const uint64_t t0 = ticks();
+  if (__builtin_expect(!m9dec.root_captured, 0)) {
+    m9dec.root_captured = true;
+    m9dec.root_trail_sz = trail_sz;
+  }
+  if (stats.backtracks != m9dec.last_bt_seen) {
+    m9dec.last_bt_seen = stats.backtracks;
+    m9dec.burst_used = 0;
+  }
+  m9dec.call_counter++;
+
+  // Bounded periodic release so CDCL is NEVER starved on other rounds:
+  // Trigger A: E9 or Me9_cf is already partially active above level 0 -> immediately collapse
+  //            E9L carry chain LSB-to-MSB (up to 28 decisions per backtrack epoch).
+  // Trigger B: Periodic opening sweep at shallow depth (lim.size() <= 32 on 1 of every 4 epochs).
+  bool e9_partial = false;
+  const uint32_t rts = m9dec.root_trail_sz;
+  for (int v : m9dec.watch_vars) {
+    if (val[(size_t) v] != 0 && stamp[(size_t) v] > rts) { e9_partial = true; break; }
+  }
+  const bool periodic_open = (lim.size() <= 32u) && ((stats.backtracks & 3u) == 0u);
+  if ((!e9_partial && !periodic_open) || m9dec.burst_used >= 28u) {
+    stats.m9_cb_ticks += ticks() - t0;
+    return 0;
+  }
+
+  // Decide E9L[6..31] LSB-to-MSB FIRST (keeping Me9_cf open so all 128 dE9 states run in
+  // parallel inside m9_r10 with ZERO carry uncertainty!), then E9L[0..5], then unassigned Me9_cf.
+  for (int v : m9dec.e9l_vars) {
+    if (val[(size_t) v] == 0) {
+      m9dec.burst_used++;
+      stats.m9_cb_decisions++;
+      stats.m9_cb_e9l_dec++;
+      stats.m9_cb_ticks += ticks() - t0;
+      return (dphase[(size_t) v] < 0) ? -v : v;
+    }
+  }
+  for (int v : m9dec.me9_vars) {
+    if (val[(size_t) v] == 0) {
+      m9dec.burst_used++;
+      stats.m9_cb_decisions++;
+      stats.m9_cb_me9_dec++;
+      stats.m9_cb_ticks += ticks() - t0;
+      return (dphase[(size_t) v] < 0) ? -v : v;
+    }
+  }
+  stats.m9_cb_ticks += ticks() - t0;
+  return 0;
+}
+
+// ---------------------------------------------------------------------------
+// Exact 1-Byte (8-State, max 5 live) dE10-Coupled Existential Step-12 Ch DFA
+//   exists (E9L, E10L): Ch(E11R, E10L + dE10, E9L + dE9) - Ch(E11L, E10L, E9L) == t12 (mod 2^32)
+//   State = (c10 << 2) | (c9 << 1) | b_eq, where b_eq = -c_eq in {0, 1}.
+// ---------------------------------------------------------------------------
+static uint8_t F1_LUT[32][256];
+static uint8_t F1_SINGLE[32][8];
+static uint8_t F1_BULK[16][4][4][4][8]; // [m11][d10s][d9s][t12s][st] -> next_mask (when m10=m9=mCh=0xF)
+static bool f1_lut_ready = false;
+
+static void f1_init_lut_once() {
+  if (f1_lut_ready) return;
+  for (int code = 0; code < 32; code++) {
+    const int e11L = (code >> 0) & 1;
+    const int e11R = (code >> 1) & 1;
+    const int d10  = (code >> 2) & 1;
+    const int d9   = (code >> 3) & 1;
+    const int t12  = (code >> 4) & 1;
+    for (int st = 0; st < 8; st++) {
+      const int c10 = (st >> 2) & 1;
+      const int c9  = (st >> 1) & 1;
+      const int beq = (st >> 0) & 1;
+      uint8_t out = 0;
+      for (int e10L = 0; e10L < 2; e10L++) {
+        const int s10 = e10L + d10 + c10;
+        const int e10R = s10 & 1, nc10 = s10 >> 1;
+        for (int e9L = 0; e9L < 2; e9L++) {
+          const int s9 = e9L + d9 + c9;
+          const int e9R = s9 & 1, nc9 = s9 >> 1;
+          const int chL = e11L ? e10L : e9L;
+          const int chR = e11R ? e10R : e9R;
+          const int eq = chL + t12 + beq - chR;
+          if ((eq & 1) == 0) {
+            const int nbeq = eq >> 1;
+            if (nbeq >= 0 && nbeq <= 1)
+              out |= (uint8_t) (1u << ((nc10 << 2) | (nc9 << 1) | nbeq));
+          }
+        }
+      }
+      F1_SINGLE[code][st] = out;
+    }
+    for (int m = 0; m < 256; m++) {
+      uint8_t res = 0;
+      for (int st = 0; st < 8; st++)
+        if ((m >> st) & 1) res |= F1_SINGLE[code][st];
+      F1_LUT[code][m] = res;
+    }
+  }
+  for (int m11 = 0; m11 < 16; m11++) {
+    for (int d10s = 0; d10s < 4; d10s++) {
+      for (int d9s = 0; d9s < 4; d9s++) {
+        for (int t12s = 0; t12s < 4; t12s++) {
+          for (int st = 0; st < 8; st++) {
+            uint8_t acc = 0;
+            for (int k11 = 0; k11 < 4; k11++) {
+              if (!((m11 >> k11) & 1)) continue;
+              for (int d10 = 0; d10 < 2; d10++) {
+                if (!((d10s >> d10) & 1)) continue;
+                for (int d9 = 0; d9 < 2; d9++) {
+                  if (!((d9s >> d9) & 1)) continue;
+                  for (int t12 = 0; t12 < 2; t12++) {
+                    if (!((t12s >> t12) & 1)) continue;
+                    acc |= F1_SINGLE[k11 | (d10 << 2) | (d9 << 3) | (t12 << 4)][st];
+                  }
+                }
+              }
+            }
+            F1_BULK[m11][d10s][d9s][t12s][st] = acc;
+          }
+        }
+      }
+    }
+  }
+  f1_lut_ready = true;
+}
+
+static bool f1_model_has_qae12(const Model &M, const WordPB &A12, const WordPB &A8,
+                               const WordPB &E12, const WordPB &S0_12, const WordPB &Maj_12) {
+  for (const Adder &ad : M.adders) {
+    if (!ad.virt || ad.kind != 'V' || ad.step != 12 || ad.n != 5 || ad.neg != 0x1C) continue;
+    bool ok = true;
+    for (int j = 0; j < 32; j++) {
+      if (ad.op[0][j] != A12[j] || ad.op[1][j] != A8[j] || ad.op[2][j] != E12[j] ||
+          ad.op[3][j] != S0_12[j] || ad.op[4][j] != Maj_12[j]) { ok = false; break; }
+    }
+    if (ok) return true;
+  }
+  return false;
+}
+
+void ShaProp::f1_r12_init() {
+  f1r12.active = false;
+  if (!M.is_quotient || M.q_words.empty()) return;
+  auto get_w = [&](const char *nm, WordPB &out) -> bool {
+    auto it = M.q_words.find(nm);
+    if (it == M.q_words.end()) return false;
+    out = it->second;
+    return true;
+  };
+  if (!get_w("E11", f1r12.E11) || !get_w("E10", f1r12.E10) || !get_w("E9", f1r12.E9) ||
+      !get_w("Ch_12", f1r12.Ch_12) || !get_w("E12", f1r12.E12) ||
+      !get_w("S1_12", f1r12.S1_12) || !get_w("s1_W17", f1r12.s1_W17))
+    return;
+
+  // Strictly verify core Step-12 Ch and R12b (+E12 -S1_12 -Ch_12 +s1_W17 == 0) in Model!
+  if (!m9_model_has_Ch(M, f1r12.Ch_12, f1r12.E11, f1r12.E10, f1r12.E9)) return;
+  if (!m9_model_has_delta(M, {{f1r12.E12, false}, {f1r12.S1_12, true},
+                              {f1r12.Ch_12, true}, {f1r12.s1_W17, false}}))
+    return;
+
+  // Optional strictly verified differential sources for dE10, dE9, and t12:
+  if (get_w("A10", f1r12.A10) && get_w("S0_10", f1r12.S0_10) && get_w("Maj_10", f1r12.Maj_10) &&
+      m9_model_has_delta(M, {{f1r12.E10, false}, {f1r12.A10, true},
+                             {f1r12.S0_10, false}, {f1r12.Maj_10, false}}))
+    f1r12.has_r10b = true;
+
+  if (get_w("S1_10", f1r12.S1_10) && get_w("Ch_10", f1r12.Ch_10) && get_w("C_H", f1r12.C_H) &&
+      m9_model_has_delta(M, {{f1r12.E10, false}, {f1r12.S1_10, true},
+                             {f1r12.Ch_10, true}, {f1r12.C_H, true}}))
+    f1r12.has_r10a = true;
+
+  if (get_w("Me9_cf", f1r12.Me9_cf) && get_w("C_DE9ADD", f1r12.C_DE9ADD) &&
+      m9_model_has_delta(M, {{f1r12.E9, false}, {f1r12.C_DE9ADD, false}, {f1r12.Me9_cf, true}}))
+    f1r12.has_m9 = true;
+
+  if (get_w("A9", f1r12.A9) && get_w("S0_9", f1r12.S0_9) && get_w("Flg31_maj9", f1r12.Flg31_maj9) &&
+      m9_model_has_delta(M, {{f1r12.A9, false}, {f1r12.E9, true},
+                             {f1r12.S0_9, true}, {f1r12.Flg31_maj9, true}}))
+    f1r12.has_ma9 = true;
+
+  if (get_w("A12", f1r12.A12) && get_w("A8", f1r12.A8) &&
+      get_w("S0_12", f1r12.S0_12) && get_w("Maj_12", f1r12.Maj_12) &&
+      (m9_model_has_delta(M, {{f1r12.A12, false}, {f1r12.A8, false}, {f1r12.S0_12, true},
+                              {f1r12.Maj_12, true}, {f1r12.S1_12, true}, {f1r12.Ch_12, true},
+                              {f1r12.s1_W17, false}}) ||
+       f1_model_has_qae12(M, f1r12.A12, f1r12.A8, f1r12.E12, f1r12.S0_12, f1r12.Maj_12)))
+    f1r12.has_r12ab = true;
+
+  f1_init_lut_once();
+  f1r12.pb_watch.assign(M.pb.size(), 0);
+  auto watch_word = [&](const WordPB &w) {
+    for (int j = 0; j < 32; j++)
+      if (w[j] > 0 && (size_t) w[j] < f1r12.pb_watch.size()) f1r12.pb_watch[(size_t) w[j]] = 1;
+  };
+  watch_word(f1r12.E11); watch_word(f1r12.E10); watch_word(f1r12.E9); watch_word(f1r12.Ch_12);
+  watch_word(f1r12.E12); watch_word(f1r12.S1_12); watch_word(f1r12.s1_W17);
+  if (f1r12.has_r10b) { watch_word(f1r12.A10); watch_word(f1r12.S0_10); watch_word(f1r12.Maj_10); }
+  if (f1r12.has_r10a) { watch_word(f1r12.S1_10); watch_word(f1r12.Ch_10); watch_word(f1r12.C_H); }
+  if (f1r12.has_m9)   { watch_word(f1r12.Me9_cf); watch_word(f1r12.C_DE9ADD); }
+  if (f1r12.has_ma9)  { watch_word(f1r12.A9); watch_word(f1r12.S0_9); watch_word(f1r12.Flg31_maj9); }
+  if (f1r12.has_r12ab){ watch_word(f1r12.A12); watch_word(f1r12.A8); watch_word(f1r12.S0_12); watch_word(f1r12.Maj_12); }
+
+  f1r12.jmask = M.base;
+  f1r12.jpb_idx.assign(M.pb.size(), -1);
+  f1r12.active = true;
+  f1r12.dirty = true;
+  printf("c f1-r12-dfa: 8-state Step-12 Ch DFA ACTIVE (r10b=%d r10a=%d m9=%d ma9=%d r12ab=%d conflict_only=%d)\n",
+         f1r12.has_r10b ? 1 : 0, f1r12.has_r10a ? 1 : 0, f1r12.has_m9 ? 1 : 0,
+         f1r12.has_ma9 ? 1 : 0, f1r12.has_r12ab ? 1 : 0, opt.f1_conflict_only ? 1 : 0);
+}
+
+static inline uint64_t f1_dm_add(uint64_t S, uint8_t dm) {
+  return ((-(uint64_t) (dm & 1u) & (S >> 1))
+        | (-(uint64_t) ((dm >> 1) & 1u) & S)
+        | (-(uint64_t) ((dm >> 2) & 1u) & (S << 1)));
+}
+
+static inline uint32_t f1_compact_carry(uint64_t S) {
+  uint64_t x = (S | (S >> 1)) & 0x5555555555555555ULL;
+  x = (x | (x >> 1)) & 0x3333333333333333ULL;
+  x = (x | (x >> 2)) & 0x0F0F0F0F0F0F0F0FULL;
+  x = (x | (x >> 4)) & 0x00FF00FF00FF00FFULL;
+  x = (x | (x >> 8)) & 0x0000FFFF0000FFFFULL;
+  return (uint32_t) ((x | (x >> 16)) & 0xFFFFFFFFULL);
+}
+
+static void f1_diff_dp_intersect(const Mask * __restrict__ msk, int n,
+                                 const WordPB * const *words, const uint8_t *pos_rl,
+                                 uint8_t out_bits[32], bool &tightened) {
+  uint32_t C = 1u << 8; // carry offset +8 (valid carries [-6, +5])
+  for (int b = 0; b < 32; b++) {
+    uint64_t S = (uint64_t) C << 8; // sum offset +16 (valid sums [-12, +11] -> bits 4..27)
+    for (int k = 0; k < n; k++) {
+      const Mask m = msk[(*words[k])[b]];
+      const uint8_t dm = pos_rl[k] ? DMASK_NEG[m] : DMASK_POS[m];
+      S = f1_dm_add(S, dm);
+    }
+    uint8_t allow = 0;
+    if (S & 0x5555555555555555ULL) allow |= 1u;
+    if (S & 0xAAAAAAAAAAAAAAAAULL) allow |= 2u;
+    const uint8_t prev = out_bits[b];
+    const uint8_t nw = (uint8_t) (prev & allow);
+    if (nw != prev) { out_bits[b] = nw; tightened = true; }
+    uint64_t S_keep = 0;
+    if (nw & 1u) S_keep |= S & 0x5555555555555555ULL;
+    if (nw & 2u) S_keep |= S & 0xAAAAAAAAAAAAAAAAULL;
+    C = f1_compact_carry(S_keep);
+    if (!C) {
+      for (int b2 = b + 1; b2 < 32; b2++) {
+        if (out_bits[b2] != 0) { out_bits[b2] = 0; tightened = true; }
+      }
+      return;
+    }
+  }
+}
+
+static inline uint8_t f1_step_general(uint8_t st, Mask m11, Mask m10, Mask m9, Mask mCh,
+                                      uint8_t d10s, uint8_t d9s, uint8_t t12s) {
+  if (!st || !m11 || !m10 || !m9 || !mCh || !d10s || !d9s || !t12s) return 0;
+  // Ultra-fast 8 KB L1-LUT path (~2 ns/bit!) whenever m10/m9/mCh are open!
+  if (m10 == 0xF && m9 == 0xF && mCh == 0xF) {
+    if (((m11 & (m11 - 1)) == 0) && ((d10s & (d10s - 1)) == 0) &&
+        ((d9s & (d9s - 1)) == 0) && ((t12s & (t12s - 1)) == 0)) {
+      const int code = __builtin_ctz((unsigned) m11)
+                     | ((d10s >> 1) << 2)
+                     | ((d9s  >> 1) << 3)
+                     | ((t12s >> 1) << 4);
+      return F1_LUT[code][st];
+    }
+    const uint8_t *tbl = F1_BULK[m11][d10s][d9s][t12s];
+    uint8_t out = 0;
+    for (uint8_t sm = st; sm; sm &= (uint8_t) (sm - 1))
+      out |= tbl[__builtin_ctz((unsigned) sm)];
+    return out;
+  }
+  // Compact pre-filtered (e10L, e10R, nc10) & (e9L, e9R, nc9) lists per carry (<= 4 entries each!)
+  uint8_t t10[2][4], t9[2][4];
+  int n10[2] = {0, 0}, n9[2] = {0, 0};
+  for (int c = 0; c < 2; c++) {
+    uint8_t seen10 = 0, seen9 = 0;
+    for (int d = 0; d < 2; d++) {
+      if ((d10s >> d) & 1u) {
+        for (int eL = 0; eL < 2; eL++) {
+          const int s = eL + d + c, eR = s & 1, nc = s >> 1;
+          if ((m10 >> (eL | (eR << 1))) & 1u) {
+            const uint8_t code = (uint8_t) (eL | (eR << 1) | (nc << 2));
+            if (!((seen10 >> code) & 1u)) { seen10 |= (uint8_t) (1u << code); t10[c][n10[c]++] = code; }
+          }
+        }
+      }
+      if ((d9s >> d) & 1u) {
+        for (int eL = 0; eL < 2; eL++) {
+          const int s = eL + d + c, eR = s & 1, nc = s >> 1;
+          if ((m9 >> (eL | (eR << 1))) & 1u) {
+            const uint8_t code = (uint8_t) (eL | (eR << 1) | (nc << 2));
+            if (!((seen9 >> code) & 1u)) { seen9 |= (uint8_t) (1u << code); t9[c][n9[c]++] = code; }
+          }
+        }
+      }
+    }
+  }
+  uint8_t out = 0;
+  for (uint8_t sm = st; sm; sm &= (uint8_t) (sm - 1)) {
+    const int s = __builtin_ctz((unsigned) sm);
+    const int c10 = (s >> 2) & 1, c9 = (s >> 1) & 1, beq = s & 1;
+    const int k10n = n10[c10], k9n = n9[c9];
+    if (!k10n || !k9n) continue;
+    for (uint8_t m11c = m11; m11c; m11c &= (uint8_t) (m11c - 1)) {
+      const int k11 = __builtin_ctz((unsigned) m11c);
+      const int e11L = k11 & 1, e11R = (k11 >> 1) & 1;
+      for (int i = 0; i < k10n; i++) {
+        const uint8_t u10 = t10[c10][i];
+        const int e10L = u10 & 1, e10R = (u10 >> 1) & 1, nc10 = u10 >> 2;
+        for (int j = 0; j < k9n; j++) {
+          const uint8_t u9 = t9[c9][j];
+          const int e9L = u9 & 1, e9R = (u9 >> 1) & 1, nc9 = u9 >> 2;
+          const int chL = e11L ? e10L : e9L;
+          const int chR = e11R ? e10R : e9R;
+          if (!((mCh >> (chL | (chR << 1))) & 1u)) continue;
+          const int base_eq = chL + beq - chR;
+          if ((t12s & 1u) && ((base_eq & 1) == 0))
+            out |= (uint8_t) (1u << ((nc10 << 2) | (nc9 << 1) | (base_eq >> 1)));
+          if ((t12s & 2u) && (((base_eq + 1) & 1) == 0))
+            out |= (uint8_t) (1u << ((nc10 << 2) | (nc9 << 1) | ((base_eq + 1) >> 1)));
+        }
+      }
+    }
+  }
+  return out;
+}
+
+struct F1Work {
+  uint8_t F[33]{};
+  uint8_t d10s[32]{};
+  uint8_t d9s[32]{};
+  uint8_t t12s[32]{};
+  uint8_t used_src = 0;
+};
+
+static bool f1_eval_core(const ShaProp::F1R12State &S, const Mask * __restrict__ msk,
+                         uint8_t src_mask, F1Work &W) {
+  for (int b = 0; b < 32; b++) { W.d10s[b] = 3; W.d9s[b] = 3; W.t12s[b] = 3; }
+  W.used_src = 0;
+
+  // Core R12b: t12 = +dE12 - dS1_12 + d(s1_W17)
+  {
+    const WordPB *ws[3] = {&S.E12, &S.S1_12, &S.s1_W17};
+    const uint8_t pr[3] = {1, 0, 1};
+    bool t = false;
+    f1_diff_dp_intersect(msk, 3, ws, pr, W.t12s, t);
+  }
+  // Optional R12ab: t12 = +dA12 + dA8 - dS0_12 - dMaj_12 - dS1_12 + d(s1_W17)
+  if (S.has_r12ab && (src_mask & 16u)) {
+    const WordPB *ws[6] = {&S.A12, &S.A8, &S.S0_12, &S.Maj_12, &S.S1_12, &S.s1_W17};
+    const uint8_t pr[6] = {1, 1, 0, 0, 0, 1};
+    bool t = false;
+    f1_diff_dp_intersect(msk, 6, ws, pr, W.t12s, t);
+    if (t) W.used_src |= 16u;
+  }
+  // Direct E10 / R10b / R10a -> dE10
+  {
+    const WordPB *ws[1] = {&S.E10};
+    const uint8_t pr[1] = {1};
+    bool t = false;
+    f1_diff_dp_intersect(msk, 1, ws, pr, W.d10s, t);
+  }
+  if (S.has_r10b && (src_mask & 1u)) {
+    const WordPB *ws[3] = {&S.A10, &S.S0_10, &S.Maj_10};
+    const uint8_t pr[3] = {1, 0, 0};
+    bool t = false;
+    f1_diff_dp_intersect(msk, 3, ws, pr, W.d10s, t);
+    if (t) W.used_src |= 1u;
+  }
+  if (S.has_r10a && (src_mask & 2u)) {
+    const WordPB *ws[3] = {&S.S1_10, &S.Ch_10, &S.C_H};
+    const uint8_t pr[3] = {1, 1, 1};
+    bool t = false;
+    f1_diff_dp_intersect(msk, 3, ws, pr, W.d10s, t);
+    if (t) W.used_src |= 2u;
+  }
+  // Direct E9 / M9 / Ma9 -> dE9
+  {
+    const WordPB *ws[1] = {&S.E9};
+    const uint8_t pr[1] = {1};
+    bool t = false;
+    f1_diff_dp_intersect(msk, 1, ws, pr, W.d9s, t);
+  }
+  if (S.has_m9 && (src_mask & 4u)) {
+    const WordPB *ws[2] = {&S.Me9_cf, &S.C_DE9ADD};
+    const uint8_t pr[2] = {1, 0};
+    bool t = false;
+    f1_diff_dp_intersect(msk, 2, ws, pr, W.d9s, t);
+    if (t) W.used_src |= 4u;
+  }
+  if (S.has_ma9 && (src_mask & 8u)) {
+    const WordPB *ws[3] = {&S.A9, &S.S0_9, &S.Flg31_maj9};
+    const uint8_t pr[3] = {1, 0, 0};
+    bool t = false;
+    f1_diff_dp_intersect(msk, 3, ws, pr, W.d9s, t);
+    if (t) W.used_src |= 8u;
+  }
+
+  // Forward 1-byte (8-state) Step-12 existential Ch DFA
+  W.F[0] = 0x01;
+  for (int b = 0; b < 32; b++) {
+    const uint8_t nx = f1_step_general(W.F[b], msk[S.E11[b]], msk[S.E10[b]], msk[S.E9[b]],
+                                       msk[S.Ch_12[b]], W.d10s[b], W.d9s[b], W.t12s[b]);
+    W.F[b + 1] = nx;
+    if (!nx) { W.F[32] = 0; return false; }
+  }
+  return W.F[32] != 0;
+}
+
+bool ShaProp::run_f1_r12() {
+  if (!f1r12.dirty) return false;
+  f1r12.dirty = false;
+  const uint64_t t0 = ticks();
+  stats.f1_evals++;
+
+  const uint8_t full_src = (f1r12.has_r10b ? 1u : 0u) | (f1r12.has_r10a ? 2u : 0u)
+                         | (f1r12.has_m9 ? 4u : 0u)   | (f1r12.has_ma9 ? 8u : 0u)
+                         | (f1r12.has_r12ab ? 16u : 0u);
+  F1Work W;
+  if (!f1_eval_core(f1r12, mask.data(), full_src, W)) {
+    stats.f1_confl++;
+    conflict_f1_r12(W.used_src);
+    stats.f1_ticks += ticks() - t0;
+    return true;
+  }
+
+  if (opt.f1_conflict_only) {
+    stats.f1_ticks += ticks() - t0;
+    return false;
+  }
+
+  // Backward 8-state pass -> exact unit propagation onto E11, E10, E9, Ch_12
+  const Mask *msk = mask.data();
+  uint8_t B[33];
+  B[32] = 0xFF;
+  for (int b = 31; b >= 0; b--) {
+    const Mask m11 = msk[f1r12.E11[b]], m10 = msk[f1r12.E10[b]],
+               m9 = msk[f1r12.E9[b]], mCh = msk[f1r12.Ch_12[b]];
+    if (B[b + 1] == 0xFF && W.t12s[b] == 3 && W.d10s[b] == 3 && W.d9s[b] == 3 &&
+        m10 == 0xF && m9 == 0xF && mCh == 0xF) {
+      B[b] = W.F[b];
+      continue;
+    }
+    uint8_t curB = 0;
+    for (uint8_t sm = W.F[b]; sm; sm &= (uint8_t) (sm - 1)) {
+      const int s = __builtin_ctz((unsigned) sm);
+      const uint8_t nx = f1_step_general((uint8_t) (1u << s), m11, m10, m9, mCh,
+                                         W.d10s[b], W.d9s[b], W.t12s[b]);
+      if (nx & B[b + 1]) curB |= (uint8_t) (1u << s);
+    }
+    B[b] = curB;
+  }
+
+  const size_t before = pending.size();
+  Desc d_f1;
+  d_f1.type = RD_F1_R12;
+  d_f1.aux = W.used_src;
+  for (int b = 0; b < 32; b++) {
+    const uint8_t bn = B[b + 1];
+    const Mask m11 = msk[f1r12.E11[b]], m10 = msk[f1r12.E10[b]],
+               m9 = msk[f1r12.E9[b]], mCh = msk[f1r12.Ch_12[b]];
+    if (bn == 0xFF && W.t12s[b] == 3 && W.d10s[b] == 3 && W.d9s[b] == 3 &&
+        m10 == 0xF && m9 == 0xF && mCh == 0xF) continue;
+    const uint8_t fb = (uint8_t) (W.F[b] & B[b]);
+    if (m11 & (m11 - 1)) {
+      Mask nm = 0;
+      for (uint8_t mc = m11; mc; mc &= (uint8_t) (mc - 1)) {
+        const Mask bit = (Mask) (mc & (Mask) -mc);
+        if (f1_step_general(fb, bit, m10, m9, mCh, W.d10s[b], W.d9s[b], W.t12s[b]) & bn) nm |= bit;
+      }
+      if (nm != m11) emit(f1r12.E11[b], nm, d_f1);
+    }
+    if (m10 & (m10 - 1)) {
+      Mask nm = 0;
+      for (uint8_t mc = m10; mc; mc &= (uint8_t) (mc - 1)) {
+        const Mask bit = (Mask) (mc & (Mask) -mc);
+        if (f1_step_general(fb, m11, bit, m9, mCh, W.d10s[b], W.d9s[b], W.t12s[b]) & bn) nm |= bit;
+      }
+      if (nm != m10) emit(f1r12.E10[b], nm, d_f1);
+    }
+    if (m9 & (m9 - 1)) {
+      Mask nm = 0;
+      for (uint8_t mc = m9; mc; mc &= (uint8_t) (mc - 1)) {
+        const Mask bit = (Mask) (mc & (Mask) -mc);
+        if (f1_step_general(fb, m11, m10, bit, mCh, W.d10s[b], W.d9s[b], W.t12s[b]) & bn) nm |= bit;
+      }
+      if (nm != m9) emit(f1r12.E9[b], nm, d_f1);
+    }
+    if (mCh & (mCh - 1)) {
+      Mask nm = 0;
+      for (uint8_t mc = mCh; mc; mc &= (uint8_t) (mc - 1)) {
+        const Mask bit = (Mask) (mc & (Mask) -mc);
+        if (f1_step_general(fb, m11, m10, m9, bit, W.d10s[b], W.d9s[b], W.t12s[b]) & bn) nm |= bit;
+      }
+      if (nm != mCh) emit(f1r12.Ch_12[b], nm, d_f1);
+    }
+  }
+
+  const size_t emitted = pending.size() - before;
+  stats.f1_props += emitted;
+  stats.f1_ticks += ticks() - t0;
+  return emitted > 0;
+}
+
+void ShaProp::conflict_f1_r12(uint8_t used_src) {
+  const uint64_t t0 = ticks();
+  explain_tl.clear();
+  explain_f1_r12(0, used_src, explain_tl);
+  if (__builtin_expect(need_wf, 0)) wf_eng.on_conflict_lits(explain_tl, stats.wf);
+  if (__builtin_expect(opt.sw.mode != SW_NONE, 0)) sw_eng.on_conflict_lits(explain_tl);
+  if (__builtin_expect(opt.seismic.active(), 0)) seismic_eng.on_conflict_lits(explain_tl, true, stats.seismic);
+  finish_conflict(explain_tl);
+  stats.ticks_explain += ticks() - t0;
+}
+
+void ShaProp::explain_f1_r12(int target, uint8_t used_src, std::vector<int> &true_lits) {
+  const int tv = target < 0 ? -target : target;
+  uint32_t bound = UINT32_MAX;
+  int tpb = -1;
+  Mask forbidden = M_ALL;
+  if (target) {
+    bound = reason_bound(val[tv], target > 0 ? 1 : -1, stamp[tv]);
+    const int code = M.var_pb[tv];
+    tpb = code >> 2;
+    forbidden = ROLE_MASK[code & 3][target > 0 ? 0 : 1];
+  }
+
+  struct FCell { int pb; int var[3]; uint32_t st[3]; Mask rmask[3]; uint8_t cnt; uint8_t keep; uint8_t wgrp; };
+  std::vector<FCell> cells;
+  cells.reserve(640);
+  auto add_pb = [&](int pb, uint8_t wgrp) {
+    if (pb <= 0 || f1r12.jpb_idx[(size_t) pb] >= 0) return;
+    f1r12.jpb_idx[(size_t) pb] = (int) cells.size();
+    FCell c{};
+    c.pb = pb;
+    c.wgrp = wgrp;
+    const PairBit &p = M.pb[(size_t) pb];
+    const int vars[3] = {p.f, p.g, p.d};
+    Mask cur = M.base[(size_t) pb];
+    for (int r = 0; r < 3; r++) {
+      const int v = vars[r];
+      if (!v || v == tv || !val[v] || stamp[v] >= bound) continue;
+      const Mask rm = ROLE_MASK[r][val[v] > 0];
+      c.var[c.cnt] = v;
+      c.st[c.cnt] = stamp[v];
+      c.rmask[c.cnt] = rm;
+      c.keep |= (uint8_t) (1u << c.cnt);
+      c.cnt++;
+      cur &= rm;
+    }
+    f1r12.jmask[(size_t) pb] = cur;
+    cells.push_back(c);
+  };
+  auto add_word = [&](const WordPB &w, uint8_t wgrp) {
+    for (int j = 0; j < 32; j++) add_pb(w[j], wgrp);
+  };
+
+  add_word(f1r12.E11, 1); add_word(f1r12.E10, 2); add_word(f1r12.E9, 3); add_word(f1r12.Ch_12, 4);
+  add_word(f1r12.E12, 5); add_word(f1r12.S1_12, 6); add_word(f1r12.s1_W17, 7);
+  if ((used_src & 1u) && f1r12.has_r10b) {
+    add_word(f1r12.A10, 8); add_word(f1r12.S0_10, 9); add_word(f1r12.Maj_10, 10);
+  }
+  if ((used_src & 2u) && f1r12.has_r10a) {
+    add_word(f1r12.S1_10, 11); add_word(f1r12.Ch_10, 12); add_word(f1r12.C_H, 13);
+  }
+  if ((used_src & 4u) && f1r12.has_m9) {
+    add_word(f1r12.Me9_cf, 14); add_word(f1r12.C_DE9ADD, 15);
+  }
+  if ((used_src & 8u) && f1r12.has_ma9) {
+    add_word(f1r12.A9, 16); add_word(f1r12.S0_9, 17); add_word(f1r12.Flg31_maj9, 18);
+  }
+  if ((used_src & 16u) && f1r12.has_r12ab) {
+    add_word(f1r12.A12, 19); add_word(f1r12.A8, 20); add_word(f1r12.S0_12, 21); add_word(f1r12.Maj_12, 22);
+  }
+  if (tpb > 0) add_pb(tpb, 0);
+
+  F1Work W;
+  auto holds = [&]() -> bool {
+    stats.explain_filter_calls++;
+    Mask saved = 0;
+    if (tpb > 0) {
+      saved = f1r12.jmask[(size_t) tpb];
+      f1r12.jmask[(size_t) tpb] = (Mask) (saved & forbidden);
+    }
+    const bool ok = !f1_eval_core(f1r12, f1r12.jmask.data(), used_src, W);
+    if (tpb > 0) f1r12.jmask[(size_t) tpb] = saved;
+    return ok;
+  };
+
+  if (!holds()) {
+    for (const FCell &c : cells) {
+      f1r12.jpb_idx[(size_t) c.pb] = -1;
+      f1r12.jmask[(size_t) c.pb] = M.base[(size_t) c.pb];
+    }
+    die("f1_r12 reason does not reproduce");
+  }
+
+  if (opt.minimize) {
+    std::vector<uint8_t> saved_keep(cells.size());
+    std::vector<Mask> saved_mask(cells.size());
+    for (int wg = 22; wg >= 1; wg--) {
+      bool any_in = false;
+      for (size_t u = 0; u < cells.size(); u++) {
+        if (cells[u].wgrp == wg && cells[u].keep) { any_in = true; break; }
+      }
+      if (!any_in) continue;
+      for (size_t u = 0; u < cells.size(); u++) {
+        if (cells[u].wgrp == wg) {
+          saved_keep[u] = cells[u].keep;
+          saved_mask[u] = f1r12.jmask[(size_t) cells[u].pb];
+          cells[u].keep = 0;
+          f1r12.jmask[(size_t) cells[u].pb] = M.base[(size_t) cells[u].pb];
+        }
+      }
+      if (!holds()) {
+        for (size_t u = 0; u < cells.size(); u++) {
+          if (cells[u].wgrp == wg) {
+            cells[u].keep = saved_keep[u];
+            f1r12.jmask[(size_t) cells[u].pb] = saved_mask[u];
+          }
+        }
+      }
+    }
+
+    const uint32_t lvl0_lim = lim.empty() ? 0u : lim[0];
+    std::vector<uint64_t> order;
+    order.reserve(cells.size() * 2);
+    for (size_t u = 0; u < cells.size(); u++) {
+      if (!cells[u].keep) continue;
+      for (int i = 0; i < cells[u].cnt; i++) {
+        if (!((cells[u].keep >> i) & 1u)) continue;
+        if (lvl0_lim > 0 && cells[u].st[i] <= lvl0_lim) continue;
+        order.push_back(((uint64_t) cells[u].st[i] << 16) | ((uint64_t) u << 2) | (uint64_t) i);
+      }
+    }
+    stats.reason_lits_before += order.size();
+    std::sort(order.begin(), order.end(), std::greater<uint64_t>());
+    for (uint64_t key : order) {
+      const size_t u = (size_t) ((key >> 2) & 0x3FFFu);
+      const int i = (int) (key & 3u);
+      FCell &c = cells[u];
+      const uint8_t bit = (uint8_t) (1u << i);
+      const Mask old = f1r12.jmask[(size_t) c.pb];
+      c.keep &= (uint8_t) ~bit;
+      Mask nm = M.base[(size_t) c.pb];
+      if (c.keep & 1) nm &= c.rmask[0];
+      if (c.keep & 2) nm &= c.rmask[1];
+      if (c.keep & 4) nm &= c.rmask[2];
+      if (nm == old) continue;
+      f1r12.jmask[(size_t) c.pb] = nm;
+      if (!holds()) {
+        c.keep |= bit;
+        f1r12.jmask[(size_t) c.pb] = old;
+      }
+    }
+  }
+
+  for (const FCell &c : cells) {
+    uint8_t km = c.keep;
+    while (km) {
+      const int i = __builtin_ctz((unsigned) km);
+      km &= (uint8_t) (km - 1);
+      const int v = c.var[i];
+      true_lits.push_back(val[v] > 0 ? v : -v);
+    }
+    f1r12.jpb_idx[(size_t) c.pb] = -1;
+    f1r12.jmask[(size_t) c.pb] = M.base[(size_t) c.pb];
+  }
+  if (!target && true_lits.empty() && trail_sz > 0) {
+    const int v0 = trail_buf[0];
+    true_lits.push_back(val[v0] > 0 ? v0 : -v0);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Exact 336-State Coupled dW19 + s0(W12) + dW27 (ds0(W12) == ds1(W16)) Propagator
+// ---------------------------------------------------------------------------
+static constexpr uint32_t DW27_X16 = 0x14044AA8u;
+static constexpr uint32_t DW27_X17 = 0x00205000u;
+static constexpr int DW27_ACT17[3] = {12, 14, 21};
+
+static inline uint32_t dw27_rotr(uint32_t x, unsigned r) {
+  return (x >> r) | (x << (32u - r));
+}
+static inline uint32_t dw27_s0(uint32_t x) {
+  return dw27_rotr(x, 7u) ^ dw27_rotr(x, 18u) ^ (x >> 3u);
+}
+
+static bool dw27_model_has_s0(const Model &M, const WordPB &outw, const WordPB &inw) {
+  for (int j = 0; j < 32; j++) {
+    const int a = inw[(j + 7) & 31];
+    const int b = inw[(j + 18) & 31];
+    const int c = (j < 29) ? inw[j + 3] : 0;
+    const int o = outw[j];
+    bool found = false;
+    for (const Fn3Col &col : M.cols) {
+      if (col.fn != FN_XOR3 || col.out != o) continue;
+      const int x = col.in[0], y = col.in[1], z = col.in[2];
+      if ((x == a && ((y == b && z == c) || (y == c && z == b))) ||
+          (x == b && ((y == a && z == c) || (y == c && z == a))) ||
+          (x == c && ((y == a && z == b) || (y == b && z == a)))) {
+        found = true;
+        break;
+      }
+    }
+    if (!found) return false;
+  }
+  return true;
+}
+
+static void dw27_enum_x_dfs(uint32_t d, int b, int c, uint32_t cur_x, std::vector<uint32_t> &out) {
+  if (b == 32) {
+    out.push_back(cur_x);
+    return;
+  }
+  const int db = (int) ((d >> b) & 1u);
+  uint8_t seen = 0;
+  for (int lb = 0; lb < 2; lb++) {
+    const int s = lb + db + c;
+    const int rb = s & 1;
+    const int nc = s >> 1;
+    const int xb = lb ^ rb;
+    const uint8_t key = (uint8_t) (xb | (nc << 1));
+    if ((seen >> key) & 1u) continue;
+    seen |= (uint8_t) (1u << key);
+    dw27_enum_x_dfs(d, b + 1, nc, cur_x | ((uint32_t) xb << b), out);
+  }
+}
+
+static bool dw27_s0x_feasible(uint32_t s0x) {
+  uint8_t C = 0x2u; // bit 0: c=-1, bit 1: c=0, bit 2: c=+1
+  for (int b = 0; b < 32; b++) {
+    const bool has_u = ((s0x >> b) & 1u) != 0;
+    const bool has_v = ((DW27_X16 >> b) & 1u) != 0;
+    uint8_t nC = 0;
+    for (int ci = 0; ci < 3; ci++) {
+      if (!((C >> ci) & 1u)) continue;
+      const int c = ci - 1;
+      for (int ui = 0; ui < (has_u ? 2 : 1); ui++) {
+        const int lv = has_u ? (ui ? 1 : -1) : 0;
+        for (int vi = 0; vi < (has_v ? 2 : 1); vi++) {
+          const int rv = has_v ? (vi ? 1 : -1) : 0;
+          const int s = c + lv - rv;
+          if ((s & 1) == 0) {
+            const int co = (s >> 1) + 1;
+            if (co >= 0 && co <= 2) nC |= (uint8_t) (1u << co);
+          }
+        }
+      }
+    }
+    C = nC;
+    if (!C) return false;
+  }
+  return C != 0;
+}
+
+static bool dw27_w12_fix(uint32_t d, uint32_t x, uint32_t &fmask, uint32_t &fval) {
+  const uint32_t c = x ^ d;
+  if (c & 1u) return false;
+  fmask = 0;
+  fval = 0;
+  for (int b = 0; b < 31; b++) {
+    const uint32_t cb = (c >> b) & 1u;
+    const uint32_t db = (d >> b) & 1u;
+    const uint32_t cn = (c >> (b + 1)) & 1u;
+    if (db == cb) {
+      if (cn != db) return false;
+    } else {
+      fmask |= (1u << b);
+      if (cn) fval |= (1u << b);
+    }
+  }
+  return true;
+}
+
+void ShaProp::dw27_init() {
+  dw27.active = false;
+  if (!M.is_quotient || M.q_words.empty()) return;
+  auto get_w = [&](const char *nm, WordPB &out) -> bool {
+    auto it = M.q_words.find(nm);
+    if (it == M.q_words.end()) return false;
+    out = it->second;
+    return true;
+  };
+  if (!get_w("W12", dw27.W12) || !get_w("s0_W12", dw27.s0_W12) ||
+      !get_w("s1_W16", dw27.s1_W16) || !get_w("s1_W17", dw27.s1_W17))
+    return;
+
+  // Strictly verify dW19 (+W12 +s1_W17 == 0), dW27 (+s0_W12 -s1_W16 == 0), and s0_W12 == s0(W12) in Model!
+  if (!m9_model_has_delta(M, {{dw27.W12, false}, {dw27.s1_W17, false}})) return;
+  if (!m9_model_has_delta(M, {{dw27.s0_W12, false}, {dw27.s1_W16, true}})) return;
+  if (!dw27_model_has_s0(M, dw27.s0_W12, dw27.W12)) return;
+
+  // Build exact valid (m17, xW12) state table (336 states)
+  dw27.all_mask = {};
+  for (int i = 0; i < 3; i++) { dw27.s17_bit[i][0] = {}; dw27.s17_bit[i][1] = {}; }
+  for (int b = 0; b < 32; b++) {
+    for (int k = 0; k < 4; k++) dw27.w12_ok[b][k] = {};
+    dw27.s0x_one[b] = {};
+    dw27.s0x_zero[b] = {};
+  }
+
+  int ns = 0;
+  std::vector<uint32_t> xs;
+  xs.reserve(300);
+  for (int m17 = 0; m17 < 8; m17++) {
+    const int b12 = (m17 >> 0) & 1;
+    const int b14 = (m17 >> 1) & 1;
+    const int b21 = (m17 >> 2) & 1;
+    const uint32_t ds17 = (b12 ? -(1u << 12) : (1u << 12))
+                        + (b14 ? -(1u << 14) : (1u << 14))
+                        + (b21 ? -(1u << 21) : (1u << 21));
+    const uint32_t dw12 = 0u - ds17;
+    xs.clear();
+    dw27_enum_x_dfs(dw12, 0, 0, 0u, xs);
+    std::sort(xs.begin(), xs.end());
+    xs.erase(std::unique(xs.begin(), xs.end()), xs.end());
+    for (uint32_t x : xs) {
+      const uint32_t s0x = dw27_s0(x);
+      if (!dw27_s0x_feasible(s0x)) continue;
+      uint32_t fmask = 0, fval = 0;
+      if (!dw27_w12_fix(dw12, x, fmask, fval)) continue;
+      if (ns >= 384) die("dw27 state overflow (>384)");
+      dw27.all_mask.set_bit(ns);
+      dw27.s17_bit[0][b12].set_bit(ns);
+      dw27.s17_bit[1][b14].set_bit(ns);
+      dw27.s17_bit[2][b21].set_bit(ns);
+      for (int b = 0; b < 32; b++) {
+        const uint32_t xb = (x >> b) & 1u;
+        if ((fmask >> b) & 1u) {
+          const uint32_t lb = (fval >> b) & 1u;
+          const uint32_t rb = lb ^ xb;
+          dw27.w12_ok[b][lb | (rb << 1)].set_bit(ns);
+        } else if (xb == 0u) {
+          dw27.w12_ok[b][0].set_bit(ns);
+          dw27.w12_ok[b][3].set_bit(ns);
+        } else {
+          dw27.w12_ok[b][1].set_bit(ns);
+          dw27.w12_ok[b][2].set_bit(ns);
+        }
+        if ((s0x >> b) & 1u) dw27.s0x_one[b].set_bit(ns);
+        else dw27.s0x_zero[b].set_bit(ns);
+      }
+      ns++;
+    }
+  }
+  dw27.n_states = ns;
+  dw27.pb_watch.assign(M.pb.size(), 0);
+  auto watch_word = [&](const WordPB &w) {
+    for (int j = 0; j < 32; j++)
+      if (w[j] > 0 && (size_t) w[j] < dw27.pb_watch.size()) dw27.pb_watch[(size_t) w[j]] = 1;
+  };
+  watch_word(dw27.W12);
+  watch_word(dw27.s0_W12);
+  watch_word(dw27.s1_W16);
+  watch_word(dw27.s1_W17);
+
+  dw27.jmask = M.base;
+  dw27.jpb_idx.assign(M.pb.size(), -1);
+  dw27.active = true;
+  dw27.dirty = true;
+  printf("c dw27-prop: exact %d-state dW19+s0(W12)+dW27 coupled propagator ACTIVE (conflict_only=%d)\n",
+         dw27.n_states, opt.dw27_conflict_only ? 1 : 0);
+}
+
+struct DW27Work {
+  bool gate_ok = false;
+  bool sat = true;
+  Mask nmW12[32]{};
+  Mask nmS0[32]{};
+  Mask nm16[32]{};
+  Mask nm17[32]{};
+};
+
+static inline void dw27_xor2(const ShaProp::U384 &u0, const ShaProp::U384 &u1,
+                             const ShaProp::U384 &v0, const ShaProp::U384 &v1,
+                             ShaProp::U384 &o0, ShaProp::U384 &o1) {
+  o0 = (u0 & v0) | (u1 & v1);
+  o1 = (u0 & v1) | (u1 & v0);
+}
+
+static bool dw27_eval_core(const ShaProp::DW27State &S, const Mask * __restrict__ msk,
+                           bool need_bwd, DW27Work &W) {
+  using U384 = ShaProp::U384;
+  W.gate_ok = false;
+  W.sat = true;
+
+  // 100% Soundness Gate: verify x(s1_W17) == 0x00205000 and x(s1_W16) == 0x14044aa8 in msk!
+  uint8_t r16_mask[32];
+  for (int b = 0; b < 32; b++) {
+    const Mask m17 = msk[S.s1_W17[b]];
+    if ((DW27_X17 >> b) & 1u) {
+      if ((m17 & 0x9u) != 0) return true;
+    } else {
+      if ((m17 & 0x6u) != 0) return true;
+    }
+    const Mask m16 = msk[S.s1_W16[b]];
+    if ((DW27_X16 >> b) & 1u) {
+      if ((m16 & 0x9u) != 0) return true;
+      r16_mask[b] = (uint8_t) (((m16 & 2u) ? 1u : 0u) | ((m16 & 4u) ? 4u : 0u));
+    } else {
+      if ((m16 & 0x6u) != 0) return true;
+      r16_mask[b] = (m16 & 9u) ? 2u : 0u;
+    }
+  }
+  W.gate_ok = true;
+
+  for (int b = 0; b < 32; b++) {
+    if (!r16_mask[b]) { W.sat = false; return false; }
+  }
+
+  U384 alive = S.all_mask;
+  for (int idx = 0; idx < 3; idx++) {
+    const Mask mm = msk[S.s1_W17[DW27_ACT17[idx]]];
+    U384 u{};
+    if (mm & 4u) u |= S.s17_bit[idx][0];
+    if (mm & 2u) u |= S.s17_bit[idx][1];
+    alive &= u;
+    if (alive.empty()) { W.sat = false; return false; }
+  }
+
+  for (int b = 0; b < 32; b++) {
+    const Mask mm = msk[S.W12[b]];
+    if (mm != 0xFu) {
+      U384 u{};
+      if (mm & 1u) u |= S.w12_ok[b][0];
+      if (mm & 2u) u |= S.w12_ok[b][1];
+      if (mm & 4u) u |= S.w12_ok[b][2];
+      if (mm & 8u) u |= S.w12_ok[b][3];
+      alive &= u;
+      if (alive.empty()) { W.sat = false; return false; }
+    }
+  }
+
+  U384 wL0[32], wL1[32];
+  for (int b = 0; b < 32; b++) {
+    const Mask mm = msk[S.W12[b]];
+    U384 u0{}, u1{};
+    if (mm & 1u) u0 |= S.w12_ok[b][0];
+    if (mm & 4u) u0 |= S.w12_ok[b][2];
+    if (mm & 2u) u1 |= S.w12_ok[b][1];
+    if (mm & 8u) u1 |= S.w12_ok[b][3];
+    wL0[b] = alive & u0;
+    wL1[b] = alive & u1;
+  }
+
+  U384 s0L0[32], s0L1[32];
+  U384 s0_dm[32][3];
+  for (int b = 0; b < 32; b++) {
+    const int i0 = (b + 7) & 31, i1 = (b + 18) & 31;
+    U384 t0, t1, r0, r1;
+    dw27_xor2(wL0[i0], wL1[i0], wL0[i1], wL1[i1], t0, t1);
+    if (b < 29) {
+      dw27_xor2(t0, t1, wL0[b + 3], wL1[b + 3], r0, r1);
+    } else {
+      r0 = t0;
+      r1 = t1;
+    }
+    s0L0[b] = r0;
+    s0L1[b] = r1;
+    const Mask ms = msk[S.s0_W12[b]];
+    const U384 d_m1 = (ms & 2u) ? (S.s0x_one[b] & r1) : U384{};
+    const U384 d_p1 = (ms & 4u) ? (S.s0x_one[b] & r0) : U384{};
+    U384 z_lr{};
+    if (ms & 1u) z_lr |= r0;
+    if (ms & 8u) z_lr |= r1;
+    const U384 d_z0 = S.s0x_zero[b] & z_lr;
+    s0_dm[b][0] = d_m1;
+    s0_dm[b][1] = d_z0;
+    s0_dm[b][2] = d_p1;
+    alive &= (d_m1 | d_z0 | d_p1);
+    if (alive.empty()) { W.sat = false; return false; }
+  }
+
+  // Forward 3-state carry DP (c in {-1, 0, +1}) for ds0(W12) - ds1(W16) == 0 (mod 2^32)
+  U384 F[33][3];
+  F[0][0] = {};
+  F[0][1] = alive;
+  F[0][2] = {};
+  for (int b = 0; b < 32; b++) {
+    const U384 d0 = s0_dm[b][0] & alive;
+    const U384 d1 = s0_dm[b][1] & alive;
+    const U384 d2 = s0_dm[b][2] & alive;
+    s0_dm[b][0] = d0;
+    s0_dm[b][1] = d1;
+    s0_dm[b][2] = d2;
+    const U384 &f0 = F[b][0], &f1 = F[b][1], &f2 = F[b][2];
+    const uint8_t rm = r16_mask[b];
+    U384 n0{}, n1{}, n2{};
+    if (rm == 2u) {
+      // Inactive bit: rv = 0 only
+      n0 = f0 & d0;
+      n1 = (f0 & d2) | (f1 & d1) | (f2 & d0);
+      n2 = f2 & d2;
+    } else {
+      if (rm & 1u) {
+        // rv = -1
+        n1 |= (f0 & d1) | (f1 & d0);
+        n2 |= (f1 & d2) | (f2 & d1);
+      }
+      if (rm & 4u) {
+        // rv = +1
+        n0 |= (f0 & d1) | (f1 & d0);
+        n1 |= (f1 & d2) | (f2 & d1);
+      }
+    }
+    F[b + 1][0] = n0;
+    F[b + 1][1] = n1;
+    F[b + 1][2] = n2;
+    if ((n0 | n1 | n2).empty()) { W.sat = false; return false; }
+  }
+  alive &= (F[32][0] | F[32][1] | F[32][2]);
+  if (alive.empty()) { W.sat = false; return false; }
+  if (!need_bwd) { W.sat = true; return true; }
+
+  // Backward pass + exact projection onto s1_W16, s0_W12, s1_W17, and W12
+  U384 Bn[3] = {alive, alive, alive};
+  U384 s0f0[32], s0f1[32];
+  for (int b = 31; b >= 0; b--) {
+    const U384 &f0 = F[b][0], &f1 = F[b][1], &f2 = F[b][2];
+    const U384 &d0 = s0_dm[b][0], &d1 = s0_dm[b][1], &d2 = s0_dm[b][2];
+    const uint8_t rm = r16_mask[b];
+    U384 cB0{}, cB1{}, cB2{};
+    U384 okl0{}, okl1{}, okl2{};
+    U384 ok_rm1{}, ok_rp1{};
+    if (rm == 2u) {
+      const U384 t0 = f0 & d0 & Bn[0];
+      const U384 t1 = f0 & d2 & Bn[1];
+      const U384 t2 = f1 & d1 & Bn[1];
+      const U384 t3 = f2 & d0 & Bn[1];
+      const U384 t4 = f2 & d2 & Bn[2];
+      cB0 = t0 | t1;
+      cB1 = t2;
+      cB2 = t3 | t4;
+      okl0 = t0 | t3;
+      okl1 = t2;
+      okl2 = t1 | t4;
+    } else {
+      if (rm & 1u) {
+        const U384 t0 = f0 & d1 & Bn[1];
+        const U384 t1 = f1 & d0 & Bn[1];
+        const U384 t2 = f1 & d2 & Bn[2];
+        const U384 t3 = f2 & d1 & Bn[2];
+        cB0 |= t0; cB1 |= t1 | t2; cB2 |= t3;
+        okl0 |= t1; okl1 |= t0 | t3; okl2 |= t2;
+        ok_rm1 = t0 | t1 | t2 | t3;
+      }
+      if (rm & 4u) {
+        const U384 t0 = f0 & d1 & Bn[0];
+        const U384 t1 = f1 & d0 & Bn[0];
+        const U384 t2 = f1 & d2 & Bn[1];
+        const U384 t3 = f2 & d1 & Bn[1];
+        cB0 |= t0; cB1 |= t1 | t2; cB2 |= t3;
+        okl0 |= t1; okl1 |= t0 | t3; okl2 |= t2;
+        ok_rp1 = t0 | t1 | t2 | t3;
+      }
+    }
+    Bn[0] = cB0; Bn[1] = cB1; Bn[2] = cB2;
+
+    Mask m16 = msk[S.s1_W16[b]];
+    if ((DW27_X16 >> b) & 1u) {
+      if (ok_rm1.empty()) m16 &= (Mask) ~2u;
+      if (ok_rp1.empty()) m16 &= (Mask) ~4u;
+      if (!m16) { W.sat = false; return false; }
+    }
+    W.nm16[b] = m16;
+
+    const Mask ms = msk[S.s0_W12[b]];
+    const U384 z0 = (ms & 1u) ? (okl1 & s0L0[b]) : U384{};
+    const U384 z1 = (ms & 8u) ? (okl1 & s0L1[b]) : U384{};
+    Mask nms = 0;
+    if (z0.any()) nms |= 1u;
+    if (z1.any()) nms |= 8u;
+    if ((ms & 2u) && okl0.any()) nms |= 2u;
+    if ((ms & 4u) && okl2.any()) nms |= 4u;
+    if (!nms) { W.sat = false; return false; }
+    W.nmS0[b] = nms;
+
+    s0f0[b] = okl2 | z0;
+    s0f1[b] = okl0 | z1;
+  }
+
+  alive &= Bn[1];
+  if (alive.empty()) { W.sat = false; return false; }
+
+  // Back-project per-state s0(W12L) constraints onto W12L bits
+  U384 wL0p[32], wL1p[32];
+  for (int b = 0; b < 32; b++) {
+    wL0p[b] = wL0[b] & alive;
+    wL1p[b] = wL1[b] & alive;
+  }
+  for (int b = 0; b < 32; b++) {
+    const U384 q0 = s0f0[b] & alive;
+    const U384 q1 = s0f1[b] & alive;
+    if (q0 == alive && q1 == alive) continue;
+    const int i0 = (b + 7) & 31, i1 = (b + 18) & 31;
+    if (b >= 29) {
+      U384 r0, r1;
+      dw27_xor2(q0, q1, wL0[i1], wL1[i1], r0, r1);
+      wL0p[i0] &= r0; wL1p[i0] &= r1;
+      dw27_xor2(q0, q1, wL0[i0], wL1[i0], r0, r1);
+      wL0p[i1] &= r0; wL1p[i1] &= r1;
+    } else {
+      const int i2 = b + 3;
+      U384 p0, p1, r0, r1;
+      dw27_xor2(wL0[i1], wL1[i1], wL0[i2], wL1[i2], p0, p1);
+      dw27_xor2(q0, q1, p0, p1, r0, r1);
+      wL0p[i0] &= r0; wL1p[i0] &= r1;
+
+      dw27_xor2(wL0[i0], wL1[i0], wL0[i2], wL1[i2], p0, p1);
+      dw27_xor2(q0, q1, p0, p1, r0, r1);
+      wL0p[i1] &= r0; wL1p[i1] &= r1;
+
+      dw27_xor2(wL0[i0], wL1[i0], wL0[i1], wL1[i1], p0, p1);
+      dw27_xor2(q0, q1, p0, p1, r0, r1);
+      wL0p[i2] &= r0; wL1p[i2] &= r1;
+    }
+  }
+  for (int b = 0; b < 32; b++) {
+    alive &= (wL0p[b] | wL1p[b]);
+    if (alive.empty()) { W.sat = false; return false; }
+  }
+
+  for (int b = 0; b < 32; b++) W.nm17[b] = msk[S.s1_W17[b]];
+  for (int idx = 0; idx < 3; idx++) {
+    const int b = DW27_ACT17[idx];
+    Mask mm = W.nm17[b];
+    if ((alive & S.s17_bit[idx][0]).empty()) mm &= (Mask) ~4u;
+    if ((alive & S.s17_bit[idx][1]).empty()) mm &= (Mask) ~2u;
+    if (!mm) { W.sat = false; return false; }
+    W.nm17[b] = mm;
+  }
+
+  for (int b = 0; b < 32; b++) {
+    const Mask mm = msk[S.W12[b]];
+    Mask nmm = 0;
+    if ((mm & 1u) && (wL0p[b] & S.w12_ok[b][0] & alive).any()) nmm |= 1u;
+    if ((mm & 2u) && (wL1p[b] & S.w12_ok[b][1] & alive).any()) nmm |= 2u;
+    if ((mm & 4u) && (wL0p[b] & S.w12_ok[b][2] & alive).any()) nmm |= 4u;
+    if ((mm & 8u) && (wL1p[b] & S.w12_ok[b][3] & alive).any()) nmm |= 8u;
+    if (!nmm) { W.sat = false; return false; }
+    W.nmW12[b] = nmm;
+  }
+
+  W.sat = true;
+  return true;
+}
+
+bool ShaProp::run_dw27() {
+  if (!dw27.dirty) return false;
+  dw27.dirty = false;
+  const uint64_t t0 = ticks();
+  stats.dw27_evals++;
+
+  DW27Work W;
+  const bool need_bwd = !opt.dw27_conflict_only;
+  dw27_eval_core(dw27, mask.data(), need_bwd, W);
+  if (!W.gate_ok) {
+    stats.dw27_ticks += ticks() - t0;
+    return false;
+  }
+  if (!W.sat) {
+    stats.dw27_confl++;
+    conflict_dw27();
+    stats.dw27_ticks += ticks() - t0;
+    return true;
+  }
+  if (!need_bwd) {
+    stats.dw27_ticks += ticks() - t0;
+    return false;
+  }
+
+  const size_t before = pending.size();
+  Desc d_dw27;
+  d_dw27.type = RD_DW27;
+  const Mask *msk = mask.data();
+  for (int idx = 0; idx < 3; idx++) {
+    const int b = DW27_ACT17[idx];
+    if (W.nm17[b] != msk[dw27.s1_W17[b]]) emit(dw27.s1_W17[b], W.nm17[b], d_dw27);
+  }
+  for (int b = 0; b < 32; b++) {
+    if (((DW27_X16 >> b) & 1u) && W.nm16[b] != msk[dw27.s1_W16[b]])
+      emit(dw27.s1_W16[b], W.nm16[b], d_dw27);
+    if (W.nmW12[b] != msk[dw27.W12[b]])
+      emit(dw27.W12[b], W.nmW12[b], d_dw27);
+    if (W.nmS0[b] != msk[dw27.s0_W12[b]])
+      emit(dw27.s0_W12[b], W.nmS0[b], d_dw27);
+  }
+  const size_t emitted = pending.size() - before;
+  stats.dw27_props += emitted;
+  stats.dw27_ticks += ticks() - t0;
+  return emitted > 0;
+}
+
+void ShaProp::conflict_dw27() {
+  const uint64_t t0 = ticks();
+  explain_tl.clear();
+  explain_dw27(0, explain_tl);
+  if (__builtin_expect(need_wf, 0)) wf_eng.on_conflict_lits(explain_tl, stats.wf);
+  if (__builtin_expect(opt.sw.mode != SW_NONE, 0)) sw_eng.on_conflict_lits(explain_tl);
+  if (__builtin_expect(opt.seismic.active(), 0)) seismic_eng.on_conflict_lits(explain_tl, true, stats.seismic);
+  finish_conflict(explain_tl);
+  stats.ticks_explain += ticks() - t0;
+}
+
+void ShaProp::explain_dw27(int target, std::vector<int> &true_lits) {
+  const int tv = target < 0 ? -target : target;
+  uint32_t bound = UINT32_MAX;
+  int tpb = -1;
+  Mask forbidden = M_ALL;
+  if (target) {
+    bound = reason_bound(val[tv], target > 0 ? 1 : -1, stamp[tv]);
+    const int code = M.var_pb[tv];
+    tpb = code >> 2;
+    forbidden = ROLE_MASK[code & 3][target > 0 ? 0 : 1];
+  }
+
+  struct DCell { int pb; int var[3]; uint32_t st[3]; Mask rmask[3]; uint8_t cnt; uint8_t keep; uint8_t wgrp; };
+  std::vector<DCell> cells;
+  cells.reserve(136);
+  auto add_pb = [&](int pb, uint8_t wgrp) {
+    if (pb <= 0 || dw27.jpb_idx[(size_t) pb] >= 0) return;
+    dw27.jpb_idx[(size_t) pb] = (int) cells.size();
+    DCell c{};
+    c.pb = pb;
+    c.wgrp = wgrp;
+    const PairBit &p = M.pb[(size_t) pb];
+    const int vars[3] = {p.f, p.g, p.d};
+    Mask cur = M.base[(size_t) pb];
+    for (int r = 0; r < 3; r++) {
+      const int v = vars[r];
+      if (!v || v == tv || !val[v] || stamp[v] >= bound) continue;
+      const Mask rm = ROLE_MASK[r][val[v] > 0];
+      c.var[c.cnt] = v;
+      c.st[c.cnt] = stamp[v];
+      c.rmask[c.cnt] = rm;
+      c.keep |= (uint8_t) (1u << c.cnt);
+      c.cnt++;
+      cur &= rm;
+    }
+    dw27.jmask[(size_t) pb] = cur;
+    cells.push_back(c);
+  };
+  auto add_word = [&](const WordPB &w, uint8_t wgrp) {
+    for (int j = 0; j < 32; j++) add_pb(w[j], wgrp);
+  };
+
+  add_word(dw27.s1_W17, 1);
+  add_word(dw27.s1_W16, 2);
+  add_word(dw27.W12, 3);
+  add_word(dw27.s0_W12, 4);
+  if (tpb > 0) add_pb(tpb, 0);
+
+  DW27Work W;
+  auto holds = [&]() -> bool {
+    stats.explain_filter_calls++;
+    Mask saved = 0;
+    if (tpb > 0) {
+      saved = dw27.jmask[(size_t) tpb];
+      dw27.jmask[(size_t) tpb] = (Mask) (saved & forbidden);
+    }
+    dw27_eval_core(dw27, dw27.jmask.data(), /*need_bwd=*/true, W);
+    const bool ok = W.gate_ok && !W.sat;
+    if (tpb > 0) dw27.jmask[(size_t) tpb] = saved;
+    return ok;
+  };
+
+  if (!holds()) {
+    for (const DCell &c : cells) {
+      dw27.jpb_idx[(size_t) c.pb] = -1;
+      dw27.jmask[(size_t) c.pb] = M.base[(size_t) c.pb];
+    }
+    die("dw27 reason does not reproduce");
+  }
+
+  if (opt.minimize) {
+    const uint32_t lvl0_lim = lim.empty() ? 0u : lim[0];
+    std::vector<uint64_t> order;
+    order.reserve(cells.size() * 2);
+    for (size_t u = 0; u < cells.size(); u++) {
+      if (!cells[u].keep) continue;
+      for (int i = 0; i < cells[u].cnt; i++) {
+        if (!((cells[u].keep >> i) & 1u)) continue;
+        if (lvl0_lim > 0 && cells[u].st[i] <= lvl0_lim) continue;
+        order.push_back(((uint64_t) cells[u].st[i] << 16) | ((uint64_t) u << 2) | (uint64_t) i);
+      }
+    }
+    stats.reason_lits_before += order.size();
+    std::sort(order.begin(), order.end(), std::greater<uint64_t>());
+    for (uint64_t key : order) {
+      const size_t u = (size_t) ((key >> 2) & 0x3FFFu);
+      const int i = (int) (key & 3u);
+      DCell &c = cells[u];
+      const uint8_t bit = (uint8_t) (1u << i);
+      const Mask old = dw27.jmask[(size_t) c.pb];
+      c.keep &= (uint8_t) ~bit;
+      Mask nm = M.base[(size_t) c.pb];
+      if (c.keep & 1) nm &= c.rmask[0];
+      if (c.keep & 2) nm &= c.rmask[1];
+      if (c.keep & 4) nm &= c.rmask[2];
+      if (nm == old) continue;
+      dw27.jmask[(size_t) c.pb] = nm;
+      if (!holds()) {
+        c.keep |= bit;
+        dw27.jmask[(size_t) c.pb] = old;
+      }
+    }
+  }
+
+  for (const DCell &c : cells) {
+    uint8_t km = c.keep;
+    while (km) {
+      const int i = __builtin_ctz((unsigned) km);
+      km &= (uint8_t) (km - 1);
+      const int v = c.var[i];
+      true_lits.push_back(val[v] > 0 ? v : -v);
+    }
+    dw27.jpb_idx[(size_t) c.pb] = -1;
+    dw27.jmask[(size_t) c.pb] = M.base[(size_t) c.pb];
+  }
+  if (!target && true_lits.empty() && trail_sz > 0) {
+    const int v0 = trail_buf[0];
+    true_lits.push_back(val[v0] > 0 ? v0 : -v0);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Exact Step-18 Coupled dA18==H + dE18==0 Bit-Level DFA Propagator (--r18-dfa)
+// ---------------------------------------------------------------------------
+static bool r18_model_has_Maj(const Model &M, const WordPB &outw,
+                              const WordPB &aw, const WordPB &bw, const WordPB &cw) {
+  for (int j = 0; j < 32; j++) {
+    const int a = aw[j], b = bw[j], c = cw[j], o = outw[j];
+    bool found = false;
+    for (const Fn3Col &col : M.cols) {
+      if (col.fn != FN_MAJ || col.out != o) continue;
+      const int x = col.in[0], y = col.in[1], z = col.in[2];
+      if ((x == a && ((y == b && z == c) || (y == c && z == b))) ||
+          (x == b && ((y == a && z == c) || (y == c && z == a))) ||
+          (x == c && ((y == a && z == b) || (y == b && z == a)))) {
+        found = true;
+        break;
+      }
+    }
+    if (!found) return false;
+  }
+  return true;
+}
+
+static inline uint8_t r18_dm_add8(uint8_t S, uint8_t dm) {
+  const uint8_t r = (uint8_t) (((dm & 1u) ? (S >> 1) : 0u)
+                             | ((dm & 2u) ? S : 0u)
+                             | ((dm & 4u) ? (S << 1) : 0u));
+  return (uint8_t) (r & 0x7Fu);
+}
+
+static inline uint8_t r18_dm_sub8(uint8_t N, uint8_t dm) {
+  const uint8_t r = (uint8_t) (((dm & 1u) ? (N << 1) : 0u)
+                             | ((dm & 2u) ? N : 0u)
+                             | ((dm & 4u) ? (N >> 1) : 0u));
+  return (uint8_t) (r & 0x7Fu);
+}
+
+static inline uint16_t r18_dm_add16(uint16_t S, uint8_t dm) {
+  const uint16_t r = (uint16_t) (((dm & 1u) ? (S >> 1) : 0u)
+                               | ((dm & 2u) ? S : 0u)
+                               | ((dm & 4u) ? (S << 1) : 0u));
+  return (uint16_t) (r & 0x7FFFu);
+}
+
+static inline uint16_t r18_dm_sub16(uint16_t N, uint8_t dm) {
+  const uint16_t r = (uint16_t) (((dm & 1u) ? (N << 1) : 0u)
+                               | ((dm & 2u) ? N : 0u)
+                               | ((dm & 4u) ? (N >> 1) : 0u));
+  return (uint16_t) (r & 0x7FFFu);
+}
+
+static inline uint8_t r18_compact_odd7(uint16_t S) {
+  uint32_t x = ((uint32_t) S >> 1) & 0x5555u;
+  x = (x | (x >> 1)) & 0x3333u;
+  x = (x | (x >> 2)) & 0x0F0Fu;
+  x = (x | (x >> 4)) & 0x00FFu;
+  return (uint8_t) (x & 0x7Fu);
+}
+
+static inline uint16_t r18_expand_odd7(uint8_t B) {
+  uint32_t x = (uint32_t) B & 0x7Fu;
+  x = (x | (x << 4)) & 0x0F0Fu;
+  x = (x | (x << 2)) & 0x3333u;
+  x = (x | (x << 1)) & 0x5555u;
+  return (uint16_t) (x << 1);
+}
+
+// Exact 3-carry-state ({-1, 0, +1}) bit-parallel DP for t0 + t1 == target (0 or H).
+static bool r18_carry_dp_2(const uint8_t dm0[32], const uint8_t dm1[32], bool want_odd_msb,
+                           bool need_bwd, uint8_t out0[32], uint8_t out1[32]) {
+  uint8_t F[33];
+  F[0] = 0x02u; // c = 0 (bit 1 of {c=-1, c=0, c=+1})
+  bool any_tight = false;
+  for (int b = 0; b < 32; b++) {
+    const uint8_t d0 = dm0[b], d1 = dm1[b];
+    if ((d0 & d1) != 7u) any_tight = true;
+    const uint8_t S0 = (uint8_t) (F[b] << 2); // c in {-1,0,+1} -> bits {2,3,4} (offset +3)
+    const uint8_t S1 = r18_dm_add8(S0, d0);
+    const uint8_t S2 = r18_dm_add8(S1, d1);
+    if (b < 31) {
+      const uint8_t nf = (uint8_t) (((S2 >> 1) & 1u)
+                                  | (((S2 >> 3) & 1u) << 1)
+                                  | (((S2 >> 5) & 1u) << 2));
+      if (!nf) return false;
+      F[b + 1] = nf;
+    } else {
+      const uint8_t target_mask = want_odd_msb ? 0x55u : 0x2Au;
+      if (!(S2 & target_mask)) return false;
+    }
+  }
+  if (!need_bwd) return true;
+  if (!any_tight) {
+    for (int b = 0; b < 32; b++) { out0[b] = dm0[b]; out1[b] = dm1[b]; }
+    return true;
+  }
+  uint8_t Bnext = 0x07u;
+  for (int b = 31; b >= 0; b--) {
+    const uint8_t d0 = dm0[b], d1 = dm1[b];
+    if (b < 31 && F[b] == 0x07u && Bnext == 0x07u && d0 == 7u && d1 == 7u) {
+      out0[b] = 7u; out1[b] = 7u;
+      continue;
+    }
+    const uint8_t need_S = (b == 31)
+        ? (want_odd_msb ? 0x55u : 0x2Au)
+        : (uint8_t) (((Bnext & 1u) << 1)
+                   | (((Bnext >> 1) & 1u) << 3)
+                   | (((Bnext >> 2) & 1u) << 5));
+    const uint8_t S0 = (uint8_t) (F[b] << 2);
+    const uint8_t S1 = r18_dm_add8(S0, d0);
+    uint8_t ok1 = 0;
+    if ((d1 & 1u) && ((S1 >> 1) & need_S)) ok1 |= 1u;
+    if ((d1 & 2u) && (S1 & need_S))        ok1 |= 2u;
+    if ((d1 & 4u) && (((S1 << 1) & 0x7Fu) & need_S)) ok1 |= 4u;
+    if (!ok1) return false;
+    const uint8_t N1 = r18_dm_sub8(need_S, ok1);
+    uint8_t ok0 = 0;
+    if ((d0 & 1u) && ((S0 >> 1) & N1)) ok0 |= 1u;
+    if ((d0 & 2u) && (S0 & N1))        ok0 |= 2u;
+    if ((d0 & 4u) && (((S0 << 1) & 0x7Fu) & N1)) ok0 |= 4u;
+    if (!ok0) return false;
+    const uint8_t N0 = r18_dm_sub8(N1, ok0);
+    Bnext = (uint8_t) (((N0 >> 2) & 0x07u) & F[b]);
+    if (!Bnext) return false;
+    out0[b] = ok0;
+    out1[b] = ok1;
+  }
+  return (Bnext & 0x02u) != 0;
+}
+
+// Exact 7-carry-state ({-3..+3}) bit-parallel DP for t0 + t1 + t2 + t3 == target (0 or H).
+static bool r18_carry_dp_4(const uint8_t dm0[32], const uint8_t dm1[32],
+                           const uint8_t dm2[32], const uint8_t dm3[32], bool want_odd_msb,
+                           bool need_bwd, uint8_t out0[32], uint8_t out1[32], uint8_t out2[32], uint8_t out3[32]) {
+  uint8_t F[33];
+  F[0] = 0x08u; // c = 0 (bit 3 of {-3..+3})
+  bool any_tight = false;
+  for (int b = 0; b < 32; b++) {
+    const uint8_t d0 = dm0[b], d1 = dm1[b], d2 = dm2[b], d3 = dm3[b];
+    if ((d0 & d1 & d2 & d3) != 7u) any_tight = true;
+    const uint16_t S0 = (uint16_t) ((uint16_t) F[b] << 4); // offset +7 -> bits 4..10
+    const uint16_t S1 = r18_dm_add16(S0, d0);
+    const uint16_t S2 = r18_dm_add16(S1, d1);
+    const uint16_t S3 = r18_dm_add16(S2, d2);
+    const uint16_t S4 = r18_dm_add16(S3, d3);
+    if (b < 31) {
+      const uint8_t nf = r18_compact_odd7(S4);
+      if (!nf) return false;
+      F[b + 1] = nf;
+    } else {
+      const uint16_t target_mask = want_odd_msb ? 0x5555u : 0x2AAAu;
+      if (!(S4 & target_mask)) return false;
+    }
+  }
+  if (!need_bwd) return true;
+  if (!any_tight) {
+    for (int b = 0; b < 32; b++) { out0[b] = dm0[b]; out1[b] = dm1[b]; out2[b] = dm2[b]; out3[b] = dm3[b]; }
+    return true;
+  }
+  uint8_t Bnext = 0x7Fu;
+  for (int b = 31; b >= 0; b--) {
+    const uint8_t d0 = dm0[b], d1 = dm1[b], d2 = dm2[b], d3 = dm3[b];
+    if (b < 31 && F[b] == 0x7Fu && Bnext == 0x7Fu && (d0 & d1 & d2 & d3) == 7u) {
+      out0[b] = 7u; out1[b] = 7u; out2[b] = 7u; out3[b] = 7u;
+      continue;
+    }
+    const uint16_t N4 = (b == 31) ? (want_odd_msb ? 0x5555u : 0x2AAAu) : r18_expand_odd7(Bnext);
+    const uint16_t S0 = (uint16_t) ((uint16_t) F[b] << 4);
+    const uint16_t S1 = r18_dm_add16(S0, d0);
+    const uint16_t S2 = r18_dm_add16(S1, d1);
+    const uint16_t S3 = r18_dm_add16(S2, d2);
+    uint8_t ok3 = 0;
+    if ((d3 & 1u) && ((S3 >> 1) & N4)) ok3 |= 1u;
+    if ((d3 & 2u) && (S3 & N4))        ok3 |= 2u;
+    if ((d3 & 4u) && (((S3 << 1) & 0x7FFFu) & N4)) ok3 |= 4u;
+    if (!ok3) return false;
+    const uint16_t N3 = r18_dm_sub16(N4, ok3);
+    uint8_t ok2 = 0;
+    if ((d2 & 1u) && ((S2 >> 1) & N3)) ok2 |= 1u;
+    if ((d2 & 2u) && (S2 & N3))        ok2 |= 2u;
+    if ((d2 & 4u) && (((S2 << 1) & 0x7FFFu) & N3)) ok2 |= 4u;
+    if (!ok2) return false;
+    const uint16_t N2 = r18_dm_sub16(N3, ok2);
+    uint8_t ok1 = 0;
+    if ((d1 & 1u) && ((S1 >> 1) & N2)) ok1 |= 1u;
+    if ((d1 & 2u) && (S1 & N2))        ok1 |= 2u;
+    if ((d1 & 4u) && (((S1 << 1) & 0x7FFFu) & N2)) ok1 |= 4u;
+    if (!ok1) return false;
+    const uint16_t N1 = r18_dm_sub16(N2, ok1);
+    uint8_t ok0 = 0;
+    if ((d0 & 1u) && ((S0 >> 1) & N1)) ok0 |= 1u;
+    if ((d0 & 2u) && (S0 & N1))        ok0 |= 2u;
+    if ((d0 & 4u) && (((S0 << 1) & 0x7FFFu) & N1)) ok0 |= 4u;
+    if (!ok0) return false;
+    const uint16_t N0 = r18_dm_sub16(N1, ok0);
+    Bnext = (uint8_t) (((N0 >> 4) & 0x7Fu) & F[b]);
+    if (!Bnext) return false;
+    out0[b] = ok0;
+    out1[b] = ok1;
+    out2[b] = ok2;
+    out3[b] = ok3;
+  }
+  return (Bnext & 0x08u) != 0;
+}
+
+void ShaProp::r18_init() {
+  r18.active = false;
+  r18.dirty = 0;
+  r18.has_1a = false;
+  r18.has_1b = false;
+  r18.has_1c = false;
+  if (!M.is_quotient || M.q_words.empty()) return;
+  auto get_w = [&](const char *nm, WordPB &out) -> bool {
+    auto it = M.q_words.find(nm);
+    if (it == M.q_words.end()) return false;
+    out = it->second;
+    return true;
+  };
+
+  // Sub-DFA 1A: dMaj_18 - dA14 == H, Maj_18 = Maj(A17, A16, A15), A17 has L == R
+  if (get_w("A17", r18.A17) && get_w("A16", r18.A16) && get_w("A15", r18.A15) &&
+      get_w("A14", r18.A14) && get_w("Maj_18", r18.Maj_18) && get_w("C_H", r18.C_H)) {
+    bool a17_eq = true;
+    for (int b = 0; b < 32; b++) {
+      if ((M.base[(size_t) r18.A17[b]] & 0x6u) != 0) { a17_eq = false; break; }
+    }
+    if (a17_eq &&
+        m9_model_has_delta(M, {{r18.C_H, false}, {r18.A14, false}, {r18.Maj_18, true}}) &&
+        r18_model_has_Maj(M, r18.Maj_18, r18.A17, r18.A16, r18.A15)) {
+      r18.has_1a = true;
+    }
+  }
+
+  // Sub-DFA 1B: dS1_18 + dCh_18 + dE14 + dA14 == 0, Ch_18 = Ch(E17, E16, E15), S1_18 = S1(E17)
+  if (get_w("E17", r18.E17) && get_w("E16", r18.E16) && get_w("E15", r18.E15) &&
+      get_w("E14", r18.E14) && get_w("A14", r18.A14) && get_w("S1_18", r18.S1_18) &&
+      get_w("Ch_18", r18.Ch_18)) {
+    if (m9_model_has_delta(M, {{r18.A14, true}, {r18.E14, true}, {r18.S1_18, true}, {r18.Ch_18, true}}) &&
+        m9_model_has_Ch(M, r18.Ch_18, r18.E17, r18.E16, r18.E15) &&
+        m9_model_has_S1(M, r18.S1_18, r18.E17)) {
+      r18.has_1b = true;
+    }
+  }
+
+  // Sub-DFA 1C (exact algebraic sum of 1A + 1B): dS1_18 + dCh_18 + dE14 + dMaj_18 == H
+  r18.has_1c = r18.has_1a && r18.has_1b;
+
+  if (!r18.has_1a && !r18.has_1b) return;
+
+  r18.pb_watch.assign(M.pb.size(), 0);
+  auto watch_word = [&](const WordPB &w, uint8_t bit) {
+    for (int j = 0; j < 32; j++)
+      if (w[j] > 0 && (size_t) w[j] < r18.pb_watch.size()) r18.pb_watch[(size_t) w[j]] |= bit;
+  };
+  if (r18.has_1a) {
+    watch_word(r18.A17, 1u); watch_word(r18.A16, 1u); watch_word(r18.A15, 1u);
+    watch_word(r18.A14, 1u); watch_word(r18.Maj_18, 1u); watch_word(r18.C_H, 1u);
+  }
+  if (r18.has_1b) {
+    watch_word(r18.E17, 2u); watch_word(r18.E16, 2u); watch_word(r18.E15, 2u);
+    watch_word(r18.E14, 2u); watch_word(r18.A14, 2u); watch_word(r18.S1_18, 2u); watch_word(r18.Ch_18, 2u);
+  }
+
+  r18.jmask = M.base;
+  r18.jpb_idx.assign(M.pb.size(), -1);
+  r18.active = true;
+  r18.dirty = 3u;
+  printf("c r18-dfa: Step-18 coupled DFA ACTIVE (1a_maj=%d 1b_e18=%d 1c_sum=%d conflict_only=%d)\n",
+         r18.has_1a ? 1 : 0, r18.has_1b ? 1 : 0, r18.has_1c ? 1 : 0,
+         opt.r18_conflict_only ? 1 : 0);
+}
+
+struct R18Work {
+  bool gate_ok = false;
+  bool sat = true;
+  uint8_t used_mask = 0;
+  Mask wA17[32]{}, wA16[32]{}, wA15[32]{}, wA14[32]{}, wMaj18[32]{};
+  Mask wE17[32]{}, wE16[32]{}, wE15[32]{}, wE14[32]{}, wS1_18[32]{}, wCh18[32]{};
+};
+
+static bool r18_eval_core(const ShaProp::R18DfaState &S, const Mask * __restrict__ msk,
+                          uint8_t use_mask, bool need_bwd, R18Work &W) {
+  W.gate_ok = false;
+  W.sat = true;
+  W.used_mask = 0;
+  const bool do1a = S.has_1a && ((use_mask & 1u) != 0);
+  const bool do1b = S.has_1b && ((use_mask & 2u) != 0);
+  const bool do1c = S.has_1c && do1a && do1b && ((use_mask & 4u) != 0);
+  if (!do1a && !do1b) return true;
+
+  // 100% Soundness Gate: verify C_H == 0x80000000 and A17 has L == R in msk whenever 1A is used!
+  if (do1a) {
+    for (int b = 0; b < 32; b++) {
+      const Mask exp_ch = (b == 31) ? 0x4u : 0x1u;
+      if (msk[S.C_H[b]] != exp_ch) return true;
+      if ((msk[S.A17[b]] & 0x6u) != 0) return true;
+    }
+  }
+  W.gate_ok = true;
+
+  for (int b = 0; b < 32; b++) {
+    W.wA14[b] = msk[S.A14[b]];
+    if (!W.wA14[b]) { W.sat = false; W.used_mask = use_mask; return false; }
+  }
+  if (do1a) {
+    for (int b = 0; b < 32; b++) {
+      W.wA17[b] = msk[S.A17[b]];
+      W.wA16[b] = msk[S.A16[b]];
+      W.wA15[b] = msk[S.A15[b]];
+      W.wMaj18[b] = msk[S.Maj_18[b]];
+      if (!W.wA17[b] || !W.wA16[b] || !W.wA15[b] || !W.wMaj18[b]) {
+        W.sat = false; W.used_mask |= 1u; return false;
+      }
+    }
+  }
+  if (do1b) {
+    for (int b = 0; b < 32; b++) {
+      W.wE17[b] = msk[S.E17[b]];
+      W.wE16[b] = msk[S.E16[b]];
+      W.wE15[b] = msk[S.E15[b]];
+      W.wE14[b] = msk[S.E14[b]];
+      W.wS1_18[b] = msk[S.S1_18[b]];
+      W.wCh18[b] = msk[S.Ch_18[b]];
+      if (!W.wE17[b] || !W.wE16[b] || !W.wE15[b] || !W.wE14[b] || !W.wS1_18[b] || !W.wCh18[b]) {
+        W.sat = false; W.used_mask |= 2u; return false;
+      }
+    }
+  }
+
+  uint8_t dm0[32], dm1[32], dm2[32], dm3[32];
+  uint8_t ok0[32], ok1[32], ok2[32], ok3[32];
+
+  // Fast-path conflict-only mode: single forward pass preserving exact 3-element Maj/Ch/S1 masks (~0.3 us!)
+  if (!need_bwd) {
+    if (do1a) {
+      for (int b = 0; b < 32; b++) {
+        if (W.wA17[b] != 0x9u || W.wA16[b] != 0xFu || W.wA15[b] != 0xFu || W.wMaj18[b] != 0xFu) {
+          const unsigned r = fn3_eval_fast(FN_MAJ, W.wA17[b], W.wA16[b], W.wA15[b], W.wMaj18[b]);
+          if (!r) { W.sat = false; W.used_mask |= 1u; return false; }
+          W.wMaj18[b] = (Mask) (r >> 12);
+        }
+        dm0[b] = DMASK_NEG[W.wMaj18[b]];
+        dm1[b] = DMASK_POS[W.wA14[b]];
+      }
+      if (!r18_carry_dp_2(dm0, dm1, true, false, ok0, ok1)) {
+        W.sat = false; W.used_mask |= 1u; return false;
+      }
+    }
+    if (do1b) {
+      for (int b = 0; b < 32; b++) {
+        if ((W.wE17[b] & W.wE16[b] & W.wE15[b] & W.wCh18[b]) != 0xFu) {
+          const unsigned rc = fn3_eval_fast(FN_CH, W.wE17[b], W.wE16[b], W.wE15[b], W.wCh18[b]);
+          if (!rc) { W.sat = false; W.used_mask |= 2u; return false; }
+          W.wCh18[b] = (Mask) (rc >> 12);
+        }
+        const int i0 = (b + 6) & 31, i1 = (b + 11) & 31, i2 = (b + 25) & 31;
+        const int nopen = (W.wE17[i0] == 0xFu) + (W.wE17[i1] == 0xFu)
+                        + (W.wE17[i2] == 0xFu) + (W.wS1_18[b] == 0xFu);
+        if (nopen < 2) {
+          const unsigned rs = fn3_eval_fast(FN_XOR3, W.wE17[i0], W.wE17[i1], W.wE17[i2], W.wS1_18[b]);
+          if (!rs) { W.sat = false; W.used_mask |= 2u; return false; }
+          W.wS1_18[b] = (Mask) (rs >> 12);
+        }
+        dm0[b] = DMASK_NEG[W.wS1_18[b]];
+        dm1[b] = DMASK_NEG[W.wCh18[b]];
+        dm2[b] = DMASK_NEG[W.wE14[b]];
+        dm3[b] = DMASK_NEG[W.wA14[b]];
+      }
+      if (!r18_carry_dp_4(dm0, dm1, dm2, dm3, false, false, ok0, ok1, ok2, ok3)) {
+        W.sat = false; W.used_mask |= 2u; return false;
+      }
+    }
+    if (do1c) {
+      for (int b = 0; b < 32; b++) {
+        dm0[b] = DMASK_NEG[W.wS1_18[b]];
+        dm1[b] = DMASK_NEG[W.wCh18[b]];
+        dm2[b] = DMASK_NEG[W.wE14[b]];
+        dm3[b] = DMASK_NEG[W.wMaj18[b]];
+      }
+      if (!r18_carry_dp_4(dm0, dm1, dm2, dm3, true, false, ok0, ok1, ok2, ok3)) {
+        W.sat = false; W.used_mask |= 7u; return false;
+      }
+    }
+    W.sat = true;
+    return true;
+  }
+
+  // Full coupled fixed-point propagation (max 3 iters) preserving exact 3-element masks
+  for (int iter = 0; iter < 3; iter++) {
+    bool changed = false;
+
+    if (do1a) {
+      for (int b = 0; b < 32; b++) {
+        if (W.wA17[b] != 0x9u || W.wA16[b] != 0xFu || W.wA15[b] != 0xFu || W.wMaj18[b] != 0xFu) {
+          const unsigned r = fn3_eval_fast(FN_MAJ, W.wA17[b], W.wA16[b], W.wA15[b], W.wMaj18[b]);
+          if (!r) { W.sat = false; W.used_mask |= 1u; return false; }
+          const Mask na = (Mask) (r & 0xFu), nb = (Mask) ((r >> 4) & 0xFu),
+                     nc = (Mask) ((r >> 8) & 0xFu), no = (Mask) (r >> 12);
+          if (na != W.wA17[b] || nb != W.wA16[b] || nc != W.wA15[b] || no != W.wMaj18[b]) {
+            W.wA17[b] = na; W.wA16[b] = nb; W.wA15[b] = nc; W.wMaj18[b] = no;
+            W.used_mask |= 1u;
+          }
+        }
+        dm0[b] = DMASK_NEG[W.wMaj18[b]]; // +dMaj_18 = Maj_R - Maj_L
+        dm1[b] = DMASK_POS[W.wA14[b]];   // -dA14    = A14_L - A14_R
+      }
+      if (!r18_carry_dp_2(dm0, dm1, /*want_odd_msb=*/true, /*need_bwd=*/true, ok0, ok1)) {
+        W.sat = false; W.used_mask |= 1u; return false;
+      }
+      bool maj_tight = false;
+      for (int b = 0; b < 32; b++) {
+        const Mask nmM = (Mask) (W.wMaj18[b] & MASK_OF_DM_NEG[ok0[b]]);
+        const Mask nmA = (Mask) (W.wA14[b]   & MASK_OF_DM_POS[ok1[b]]);
+        if (!nmM || !nmA) { W.sat = false; W.used_mask |= 1u; return false; }
+        if (nmM != W.wMaj18[b]) { W.wMaj18[b] = nmM; maj_tight = true; changed = true; W.used_mask |= 1u; }
+        if (nmA != W.wA14[b])   { W.wA14[b]   = nmA; changed = true; W.used_mask |= 1u; }
+      }
+      if (maj_tight) {
+        for (int b = 0; b < 32; b++) {
+          if (W.wMaj18[b] == 0xFu && W.wA17[b] == 0x9u && W.wA16[b] == 0xFu && W.wA15[b] == 0xFu) continue;
+          const unsigned r = fn3_eval_fast(FN_MAJ, W.wA17[b], W.wA16[b], W.wA15[b], W.wMaj18[b]);
+          if (!r) { W.sat = false; W.used_mask |= 1u; return false; }
+          const Mask na = (Mask) (r & 0xFu), nb = (Mask) ((r >> 4) & 0xFu),
+                     nc = (Mask) ((r >> 8) & 0xFu), no = (Mask) (r >> 12);
+          if (na != W.wA17[b] || nb != W.wA16[b] || nc != W.wA15[b] || no != W.wMaj18[b]) {
+            W.wA17[b] = na; W.wA16[b] = nb; W.wA15[b] = nc; W.wMaj18[b] = no;
+            changed = true;
+          }
+        }
+      }
+    }
+
+    if (do1b) {
+      for (int b = 0; b < 32; b++) {
+        if ((W.wE17[b] & W.wE16[b] & W.wE15[b] & W.wCh18[b]) != 0xFu) {
+          const unsigned rc = fn3_eval_fast(FN_CH, W.wE17[b], W.wE16[b], W.wE15[b], W.wCh18[b]);
+          if (!rc) { W.sat = false; W.used_mask |= 2u; return false; }
+          const Mask na = (Mask) (rc & 0xFu), nb = (Mask) ((rc >> 4) & 0xFu),
+                     nc = (Mask) ((rc >> 8) & 0xFu), no = (Mask) (rc >> 12);
+          if (na != W.wE17[b] || nb != W.wE16[b] || nc != W.wE15[b] || no != W.wCh18[b]) {
+            W.wE17[b] = na; W.wE16[b] = nb; W.wE15[b] = nc; W.wCh18[b] = no;
+            W.used_mask |= 2u;
+          }
+        }
+      }
+      for (int b = 0; b < 32; b++) {
+        const int i0 = (b + 6) & 31, i1 = (b + 11) & 31, i2 = (b + 25) & 31;
+        const int nopen = (W.wE17[i0] == 0xFu) + (W.wE17[i1] == 0xFu)
+                        + (W.wE17[i2] == 0xFu) + (W.wS1_18[b] == 0xFu);
+        if (nopen < 2) {
+          const unsigned rs = fn3_eval_fast(FN_XOR3, W.wE17[i0], W.wE17[i1], W.wE17[i2], W.wS1_18[b]);
+          if (!rs) { W.sat = false; W.used_mask |= 2u; return false; }
+          const Mask n0 = (Mask) (rs & 0xFu), n1 = (Mask) ((rs >> 4) & 0xFu),
+                     n2 = (Mask) ((rs >> 8) & 0xFu), no = (Mask) (rs >> 12);
+          if (n0 != W.wE17[i0] || n1 != W.wE17[i1] || n2 != W.wE17[i2] || no != W.wS1_18[b]) {
+            W.wE17[i0] = n0; W.wE17[i1] = n1; W.wE17[i2] = n2; W.wS1_18[b] = no;
+            W.used_mask |= 2u;
+          }
+        }
+      }
+      for (int b = 0; b < 32; b++) {
+        dm0[b] = DMASK_NEG[W.wS1_18[b]];
+        dm1[b] = DMASK_NEG[W.wCh18[b]];
+        dm2[b] = DMASK_NEG[W.wE14[b]];
+        dm3[b] = DMASK_NEG[W.wA14[b]];
+      }
+      if (!r18_carry_dp_4(dm0, dm1, dm2, dm3, /*want_odd_msb=*/false, /*need_bwd=*/true, ok0, ok1, ok2, ok3)) {
+        W.sat = false; W.used_mask |= 2u; return false;
+      }
+      for (int b = 0; b < 32; b++) {
+        const Mask nS1 = (Mask) (W.wS1_18[b] & MASK_OF_DM_NEG[ok0[b]]);
+        const Mask nCh = (Mask) (W.wCh18[b]  & MASK_OF_DM_NEG[ok1[b]]);
+        const Mask nE  = (Mask) (W.wE14[b]   & MASK_OF_DM_NEG[ok2[b]]);
+        const Mask nA  = (Mask) (W.wA14[b]   & MASK_OF_DM_NEG[ok3[b]]);
+        if (!nS1 || !nCh || !nE || !nA) { W.sat = false; W.used_mask |= 2u; return false; }
+        if (nS1 != W.wS1_18[b]) { W.wS1_18[b] = nS1; changed = true; W.used_mask |= 2u; }
+        if (nCh != W.wCh18[b])  { W.wCh18[b]  = nCh; changed = true; W.used_mask |= 2u; }
+        if (nE  != W.wE14[b])   { W.wE14[b]   = nE;  changed = true; W.used_mask |= 2u; }
+        if (nA  != W.wA14[b])   { W.wA14[b]   = nA;  changed = true; W.used_mask |= 2u; }
+      }
+    }
+
+    if (do1c) {
+      for (int b = 0; b < 32; b++) {
+        dm0[b] = DMASK_NEG[W.wS1_18[b]];
+        dm1[b] = DMASK_NEG[W.wCh18[b]];
+        dm2[b] = DMASK_NEG[W.wE14[b]];
+        dm3[b] = DMASK_NEG[W.wMaj18[b]];
+      }
+      if (!r18_carry_dp_4(dm0, dm1, dm2, dm3, /*want_odd_msb=*/true, /*need_bwd=*/true, ok0, ok1, ok2, ok3)) {
+        W.sat = false; W.used_mask |= 7u; return false;
+      }
+      for (int b = 0; b < 32; b++) {
+        const Mask nS1 = (Mask) (W.wS1_18[b] & MASK_OF_DM_NEG[ok0[b]]);
+        const Mask nCh = (Mask) (W.wCh18[b]  & MASK_OF_DM_NEG[ok1[b]]);
+        const Mask nE  = (Mask) (W.wE14[b]   & MASK_OF_DM_NEG[ok2[b]]);
+        const Mask nM  = (Mask) (W.wMaj18[b] & MASK_OF_DM_NEG[ok3[b]]);
+        if (!nS1 || !nCh || !nE || !nM) { W.sat = false; W.used_mask |= 7u; return false; }
+        if (nS1 != W.wS1_18[b]) { W.wS1_18[b] = nS1; changed = true; W.used_mask |= 7u; }
+        if (nCh != W.wCh18[b])  { W.wCh18[b]  = nCh; changed = true; W.used_mask |= 7u; }
+        if (nE  != W.wE14[b])   { W.wE14[b]   = nE;  changed = true; W.used_mask |= 7u; }
+        if (nM  != W.wMaj18[b]) { W.wMaj18[b] = nM;  changed = true; W.used_mask |= 7u; }
+      }
+    }
+
+    if (!changed) break;
+  }
+
+  W.sat = true;
+  return true;
+}
+
+bool ShaProp::run_r18() {
+  const uint8_t dmask = r18.dirty;
+  if (!dmask) return false;
+  r18.dirty = 0;
+  const uint64_t t0 = ticks();
+  stats.r18_evals++;
+
+  const uint8_t full_mask = (uint8_t) ((r18.has_1a ? 1u : 0u)
+                                     | (r18.has_1b ? 2u : 0u)
+                                     | (r18.has_1c ? 4u : 0u));
+  // Run only the dirty sub-DFA(s); include 1C whenever both 1A and 1B are active
+  uint8_t run_mask = (uint8_t) (dmask & full_mask);
+  if (r18.has_1c && (run_mask != 0)) run_mask = full_mask;
+  if (!run_mask) {
+    stats.r18_ticks += ticks() - t0;
+    return false;
+  }
+  const bool need_bwd = !opt.r18_conflict_only;
+  R18Work W;
+  r18_eval_core(r18, mask.data(), run_mask, need_bwd, W);
+  if (!W.gate_ok) {
+    stats.r18_ticks += ticks() - t0;
+    return false;
+  }
+  if (!W.sat) {
+    stats.r18_confl++;
+    conflict_r18(W.used_mask ? W.used_mask : run_mask);
+    stats.r18_ticks += ticks() - t0;
+    return true;
+  }
+  if (!need_bwd) {
+    stats.r18_ticks += ticks() - t0;
+    return false;
+  }
+
+  const size_t before = pending.size();
+  Desc d_r18;
+  d_r18.type = RD_R18_DFA;
+  d_r18.aux = W.used_mask ? W.used_mask : run_mask;
+  const Mask *msk = mask.data();
+  for (int b = 0; b < 32; b++) {
+    if (W.wA14[b] != msk[r18.A14[b]]) emit(r18.A14[b], W.wA14[b], d_r18);
+  }
+  if (run_mask & 1u) {
+    for (int b = 0; b < 32; b++) {
+      if (W.wA17[b]   != msk[r18.A17[b]])    emit(r18.A17[b],    W.wA17[b],   d_r18);
+      if (W.wA16[b]   != msk[r18.A16[b]])    emit(r18.A16[b],    W.wA16[b],   d_r18);
+      if (W.wA15[b]   != msk[r18.A15[b]])    emit(r18.A15[b],    W.wA15[b],   d_r18);
+      if (W.wMaj18[b] != msk[r18.Maj_18[b]]) emit(r18.Maj_18[b], W.wMaj18[b], d_r18);
+    }
+  }
+  if (run_mask & 2u) {
+    for (int b = 0; b < 32; b++) {
+      if (W.wE17[b]   != msk[r18.E17[b]])   emit(r18.E17[b],   W.wE17[b],   d_r18);
+      if (W.wE16[b]   != msk[r18.E16[b]])   emit(r18.E16[b],   W.wE16[b],   d_r18);
+      if (W.wE15[b]   != msk[r18.E15[b]])   emit(r18.E15[b],   W.wE15[b],   d_r18);
+      if (W.wE14[b]   != msk[r18.E14[b]])   emit(r18.E14[b],   W.wE14[b],   d_r18);
+      if (W.wS1_18[b] != msk[r18.S1_18[b]]) emit(r18.S1_18[b], W.wS1_18[b], d_r18);
+      if (W.wCh18[b]  != msk[r18.Ch_18[b]]) emit(r18.Ch_18[b], W.wCh18[b],  d_r18);
+    }
+  }
+  const size_t emitted = pending.size() - before;
+  stats.r18_props += emitted;
+  stats.r18_ticks += ticks() - t0;
+  return emitted > 0;
+}
+
+void ShaProp::conflict_r18(uint8_t used_mask) {
+  const uint64_t t0 = ticks();
+  explain_tl.clear();
+  explain_r18(0, used_mask, explain_tl);
+  if (__builtin_expect(need_wf, 0)) wf_eng.on_conflict_lits(explain_tl, stats.wf);
+  if (__builtin_expect(opt.sw.mode != SW_NONE, 0)) sw_eng.on_conflict_lits(explain_tl);
+  if (__builtin_expect(opt.seismic.active(), 0)) seismic_eng.on_conflict_lits(explain_tl, true, stats.seismic);
+  finish_conflict(explain_tl);
+  stats.ticks_explain += ticks() - t0;
+}
+
+void ShaProp::explain_r18(int target, uint8_t used_mask, std::vector<int> &true_lits) {
+  const int tv = target < 0 ? -target : target;
+  uint32_t bound = UINT32_MAX;
+  int tpb = -1;
+  Mask forbidden = M_ALL;
+  if (target) {
+    bound = reason_bound(val[tv], target > 0 ? 1 : -1, stamp[tv]);
+    const int code = M.var_pb[tv];
+    tpb = code >> 2;
+    forbidden = ROLE_MASK[code & 3][target > 0 ? 0 : 1];
+  }
+
+  struct RCell { int pb; int var[3]; uint32_t st[3]; Mask rmask[3]; uint8_t cnt; uint8_t keep; uint8_t wgrp; };
+  std::vector<RCell> cells;
+  cells.reserve(392);
+  auto add_pb = [&](int pb, uint8_t wgrp) {
+    if (pb <= 0 || r18.jpb_idx[(size_t) pb] >= 0) return;
+    r18.jpb_idx[(size_t) pb] = (int) cells.size();
+    RCell c{};
+    c.pb = pb;
+    c.wgrp = wgrp;
+    const PairBit &p = M.pb[(size_t) pb];
+    const int vars[3] = {p.f, p.g, p.d};
+    Mask cur = M.base[(size_t) pb];
+    for (int r = 0; r < 3; r++) {
+      const int v = vars[r];
+      if (!v || v == tv || !val[v] || stamp[v] >= bound) continue;
+      const Mask rm = ROLE_MASK[r][val[v] > 0];
+      c.var[c.cnt] = v;
+      c.st[c.cnt] = stamp[v];
+      c.rmask[c.cnt] = rm;
+      c.keep |= (uint8_t) (1u << c.cnt);
+      c.cnt++;
+      cur &= rm;
+    }
+    r18.jmask[(size_t) pb] = cur;
+    cells.push_back(c);
+  };
+  auto add_word = [&](const WordPB &w, uint8_t wgrp) {
+    for (int j = 0; j < 32; j++) add_pb(w[j], wgrp);
+  };
+
+  const uint8_t full_mask = (uint8_t) ((r18.has_1a ? 1u : 0u)
+                                     | (r18.has_1b ? 2u : 0u)
+                                     | (r18.has_1c ? 4u : 0u));
+  if (r18.has_1a) {
+    add_word(r18.C_H, 0);
+    add_word(r18.A17, 1); add_word(r18.A16, 2); add_word(r18.A15, 3); add_word(r18.Maj_18, 4);
+  }
+  add_word(r18.A14, 5);
+  if (r18.has_1b) {
+    add_word(r18.E17, 6); add_word(r18.E16, 7); add_word(r18.E15, 8);
+    add_word(r18.E14, 9); add_word(r18.S1_18, 10); add_word(r18.Ch_18, 11);
+  }
+  if (tpb > 0) add_pb(tpb, 0);
+
+  R18Work W;
+  uint8_t eff_mask = (uint8_t) (used_mask & full_mask);
+  if (!eff_mask) eff_mask = full_mask;
+  const bool ex_need_bwd = (target != 0) || !opt.r18_conflict_only;
+  auto holds_m = [&](uint8_t um) -> bool {
+    stats.explain_filter_calls++;
+    Mask saved = 0;
+    if (tpb > 0) {
+      saved = r18.jmask[(size_t) tpb];
+      r18.jmask[(size_t) tpb] = (Mask) (saved & forbidden);
+    }
+    r18_eval_core(r18, r18.jmask.data(), um, ex_need_bwd, W);
+    const bool ok = W.gate_ok && !W.sat;
+    if (tpb > 0) r18.jmask[(size_t) tpb] = saved;
+    return ok;
+  };
+
+  // Narrow eff_mask to smallest reproducing sub-DFA (1A alone, 1B alone, or full)
+  if (r18.has_1a && holds_m(1u)) eff_mask = 1u;
+  else if (r18.has_1b && holds_m(2u)) eff_mask = 2u;
+  else if (!holds_m(eff_mask)) {
+    eff_mask = full_mask;
+    if (!holds_m(eff_mask)) {
+      for (const RCell &c : cells) {
+        r18.jpb_idx[(size_t) c.pb] = -1;
+        r18.jmask[(size_t) c.pb] = M.base[(size_t) c.pb];
+      }
+      die("r18 reason does not reproduce");
+    }
+  }
+
+  auto holds = [&]() -> bool { return holds_m(eff_mask); };
+
+  if (opt.minimize) {
+    const uint32_t lvl0_lim = lim.empty() ? 0u : lim[0];
+    std::vector<uint8_t> saved_keep(cells.size());
+    std::vector<Mask> saved_mask(cells.size());
+    for (int wg = 11; wg >= 1; wg--) {
+      bool any_in = false;
+      for (size_t u = 0; u < cells.size(); u++) {
+        if (cells[u].wgrp == wg && cells[u].keep) { any_in = true; break; }
+      }
+      if (!any_in) continue;
+      for (size_t u = 0; u < cells.size(); u++) {
+        if (cells[u].wgrp == wg) {
+          saved_keep[u] = cells[u].keep;
+          saved_mask[u] = r18.jmask[(size_t) cells[u].pb];
+          uint8_t keep0 = 0;
+          Mask nm = M.base[(size_t) cells[u].pb];
+          for (int i = 0; i < cells[u].cnt; i++) {
+            if (((cells[u].keep >> i) & 1u) && lvl0_lim > 0 && cells[u].st[i] <= lvl0_lim) {
+              keep0 |= (uint8_t) (1u << i);
+              nm &= cells[u].rmask[i];
+            }
+          }
+          cells[u].keep = keep0;
+          r18.jmask[(size_t) cells[u].pb] = nm;
+        }
+      }
+      if (!holds()) {
+        for (size_t u = 0; u < cells.size(); u++) {
+          if (cells[u].wgrp == wg) {
+            cells[u].keep = saved_keep[u];
+            r18.jmask[(size_t) cells[u].pb] = saved_mask[u];
+          }
+        }
+      }
+    }
+
+    std::vector<uint64_t> order;
+    order.reserve(cells.size() * 2);
+    for (size_t u = 0; u < cells.size(); u++) {
+      if (!cells[u].keep) continue;
+      for (int i = 0; i < cells[u].cnt; i++) {
+        if (!((cells[u].keep >> i) & 1u)) continue;
+        if (lvl0_lim > 0 && cells[u].st[i] <= lvl0_lim) continue;
+        order.push_back(((uint64_t) cells[u].st[i] << 16) | ((uint64_t) u << 2) | (uint64_t) i);
+      }
+    }
+    stats.reason_lits_before += order.size();
+    std::sort(order.begin(), order.end(), std::greater<uint64_t>());
+    for (uint64_t key : order) {
+      const size_t u = (size_t) ((key >> 2) & 0x3FFFu);
+      const int i = (int) (key & 3u);
+      RCell &c = cells[u];
+      const uint8_t bit = (uint8_t) (1u << i);
+      const Mask old = r18.jmask[(size_t) c.pb];
+      c.keep &= (uint8_t) ~bit;
+      Mask nm = M.base[(size_t) c.pb];
+      if (c.keep & 1) nm &= c.rmask[0];
+      if (c.keep & 2) nm &= c.rmask[1];
+      if (c.keep & 4) nm &= c.rmask[2];
+      if (nm == old) continue;
+      r18.jmask[(size_t) c.pb] = nm;
+      if (!holds()) {
+        c.keep |= bit;
+        r18.jmask[(size_t) c.pb] = old;
+      }
+    }
+  }
+
+  for (const RCell &c : cells) {
+    uint8_t km = c.keep;
+    while (km) {
+      const int i = __builtin_ctz((unsigned) km);
+      km &= (uint8_t) (km - 1);
+      const int v = c.var[i];
+      true_lits.push_back(val[v] > 0 ? v : -v);
+    }
+    r18.jpb_idx[(size_t) c.pb] = -1;
+    r18.jmask[(size_t) c.pb] = M.base[(size_t) c.pb];
+  }
+  if (!target && true_lits.empty() && trail_sz > 0) {
+    const int v0 = trail_buf[0];
+    true_lits.push_back(val[v0] > 0 ? v0 : -v0);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Exact 256-Byte 2,048-State M9 Tuple Bitset Propagator (--m9-exact-2048)
+// ---------------------------------------------------------------------------
+static constexpr uint32_t M9EX_DE9_ADD = 0x13102040u;
+static constexpr uint32_t M9EX_DA9_ADD = 0x33142240u;
+static constexpr uint32_t M9EX_ME9_ACT_MASK =
+    (1u << 7) | (1u << 14) | (1u << 21) | (1u << 25) | (1u << 26) | (1u << 29) | (1u << 31);
+static constexpr uint32_t M9EX_MA9_ACT_MASK =
+    M9EX_ME9_ACT_MASK | (1u << 10) | (1u << 19) | (1u << 30);
+static constexpr uint32_t M9EX_S1_ACT_MASK = (1u << 6) | (1u << 20) | (1u << 25);
+static constexpr uint32_t M9EX_S0_ACT_MASK = (1u << 9) | (1u << 18) | (1u << 29);
+static constexpr uint32_t M9EX_W16_ACT_MASK = (1u << 13) | (1u << 24) | (1u << 28);
+static constexpr int M9EX_E_ME9_BIT[7] = {7, 14, 21, 25, 26, 29, 31};
+static constexpr int M9EX_A_MA9_BIT[3] = {10, 19, 30};
+static constexpr int M9EX_S1_BIT[3]    = {6, 20, 25};
+static constexpr int M9EX_S1_EIDX[3]   = {0, 2, 4};
+static constexpr int M9EX_W16_BIT[3]   = {13, 24, 28};
+static constexpr int M9EX_W16_EIDX[3]  = {1, 3, 5};
+static constexpr int M9EX_S0_BIT[3]    = {9, 18, 29};
+
+static bool m9_model_has_S0(const Model &M, const WordPB &outw, const WordPB &inw) {
+  for (int j = 0; j < 32; j++) {
+    const int a = inw[(j + 2) & 31], b = inw[(j + 13) & 31], c = inw[(j + 22) & 31], o = outw[j];
+    bool found = false;
+    for (const Fn3Col &col : M.cols) {
+      if (col.fn != FN_XOR3 || col.out != o) continue;
+      const int x = col.in[0], y = col.in[1], z = col.in[2];
+      if ((x == a && ((y == b && z == c) || (y == c && z == b))) ||
+          (x == b && ((y == a && z == c) || (y == c && z == a))) ||
+          (x == c && ((y == a && z == b) || (y == b && z == a)))) {
+        found = true; break;
+      }
+    }
+    if (!found) return false;
+  }
+  return true;
+}
+
+void ShaProp::m9ex_init() {
+  m9ex.active = false;
+  m9ex.has_r13 = false;
+  m9ex.has_s1_10 = false;
+  m9ex.has_s0_10 = false;
+  if (!M.is_quotient || M.q_words.empty()) return;
+  auto get_w = [&](const char *nm, WordPB &out) -> bool {
+    auto it = M.q_words.find(nm);
+    if (it == M.q_words.end()) return false;
+    out = it->second;
+    return true;
+  };
+  if (!get_w("E9", m9ex.E9) || !get_w("A9", m9ex.A9) ||
+      !get_w("Me9_cf", m9ex.Me9_cf) || !get_w("Ma9_cf", m9ex.Ma9_cf) ||
+      !get_w("C_DE9ADD", m9ex.C_DE9ADD) || !get_w("C_DA9ADD", m9ex.C_DA9ADD) ||
+      !get_w("S1_9", m9ex.S1_9) || !get_w("S0_9", m9ex.S0_9) || !get_w("W16", m9ex.W16) ||
+      !get_w("Flg31_ch9", m9ex.Flg31_ch9) || !get_w("Flg31_maj9", m9ex.Flg31_maj9))
+    return;
+
+  // Strictly verify ALL 4 core M9 algebraic equations in M.deltas!
+  if (!m9_model_has_delta(M, {{m9ex.E9, false}, {m9ex.C_DE9ADD, false}, {m9ex.Me9_cf, true}}))
+    return;
+  if (!m9_model_has_delta(M, {{m9ex.A9, false}, {m9ex.C_DA9ADD, false}, {m9ex.Ma9_cf, true}}))
+    return;
+  if (!m9_model_has_delta(M, {{m9ex.E9, false}, {m9ex.S1_9, true}, {m9ex.W16, true}, {m9ex.Flg31_ch9, true}}))
+    return;
+  if (!m9_model_has_delta(M, {{m9ex.A9, false}, {m9ex.E9, true}, {m9ex.S0_9, true}, {m9ex.Flg31_maj9, true}}))
+    return;
+
+  // Optional strictly verified R13, S1_10(E9), and S0_10(A9) couplings
+  if (get_w("E13", m9ex.E13) && get_w("S1_13", m9ex.S1_13) && get_w("Ch_13", m9ex.Ch_13) &&
+      m9_model_has_delta(M, {{m9ex.E13, false}, {m9ex.A9, true}, {m9ex.E9, true},
+                             {m9ex.S1_13, true}, {m9ex.Ch_13, true}})) {
+    m9ex.has_r13 = true;
+  }
+  if (get_w("S1_10", m9ex.S1_10) && m9_model_has_S1(M, m9ex.S1_10, m9ex.E9))
+    m9ex.has_s1_10 = true;
+  if (get_w("S0_10", m9ex.S0_10) && m9_model_has_S0(M, m9ex.S0_10, m9ex.A9))
+    m9ex.has_s0_10 = true;
+
+  // Precompute 128-state dE9 tables and 2048-state (dA9, dA9+dE9) bitsets
+  for (int b = 0; b < 32; b++) {
+    m9ex.de9_bit[b] = {0, 0}; m9ex.de9_nbit[b] = {0, 0};
+    m9ex.da9_bit[b] = {};     m9ex.da9_nbit[b] = {};
+    m9ex.sum_ae_one[b] = {};  m9ex.sum_ae_zero[b] = {};
+  }
+  for (int i = 0; i < 7; i++) { m9ex.e_basis_one[i] = {0, 0}; m9ex.e_basis_zero[i] = {0, 0}; }
+  for (int i = 0; i < 4; i++) { m9ex.a_basis_one[i] = 0;      m9ex.a_basis_zero[i] = 0; }
+
+  uint32_t de9_tbl[128];
+  for (int e = 0; e < 128; e++) {
+    uint32_t me9 = 0;
+    for (int i = 0; i < 7; i++) {
+      const bool on = ((e >> i) & 1) != 0;
+      if (on) me9 |= (1u << M9EX_E_ME9_BIT[i]);
+      if (e < 64) {
+        if (on) m9ex.e_basis_one[i].lo |= (1ULL << e);
+        else    m9ex.e_basis_zero[i].lo |= (1ULL << e);
+      } else {
+        if (on) m9ex.e_basis_one[i].hi |= (1ULL << (e - 64));
+        else    m9ex.e_basis_zero[i].hi |= (1ULL << (e - 64));
+      }
+    }
+    const uint32_t de9 = me9 - M9EX_DE9_ADD;
+    de9_tbl[e] = de9;
+    for (int b = 0; b < 32; b++) {
+      const bool on = ((de9 >> b) & 1u) != 0;
+      if (e < 64) {
+        if (on) m9ex.de9_bit[b].lo |= (1ULL << e);
+        else    m9ex.de9_nbit[b].lo |= (1ULL << e);
+      } else {
+        if (on) m9ex.de9_bit[b].hi |= (1ULL << (e - 64));
+        else    m9ex.de9_nbit[b].hi |= (1ULL << (e - 64));
+      }
+    }
+  }
+
+  for (int a = 0; a < 16; a++) {
+    for (int i = 0; i < 4; i++) {
+      if ((a >> i) & 1) m9ex.a_basis_one[i]  |= (uint16_t) (1u << a);
+      else              m9ex.a_basis_zero[i] |= (uint16_t) (1u << a);
+    }
+    const uint32_t a_add = (((uint32_t) ((a >> 0) & 1)) << 10)
+                         | (((uint32_t) ((a >> 1) & 1)) << 19)
+                         | (((uint32_t) ((a >> 2) & 1)) << 30);
+    const uint32_t flg_maj = (uint32_t) ((a >> 3) & 1);
+    for (int e = 0; e < 128; e++) {
+      const int s = (a << 7) | e;
+      uint32_t me9_lo6 = 0;
+      for (int i = 0; i < 6; i++)
+        if ((e >> i) & 1) me9_lo6 |= (1u << M9EX_E_ME9_BIT[i]);
+      const uint32_t flg_ch = (uint32_t) ((e >> 6) & 1);
+      const uint32_t ma9 = me9_lo6 | a_add | ((flg_ch ^ flg_maj) << 31);
+      const uint32_t da9 = ma9 - M9EX_DA9_ADD;
+      const uint32_t sum_ae = da9 + de9_tbl[e];
+      for (int b = 0; b < 32; b++) {
+        if ((da9 >> b) & 1u) m9ex.da9_bit[b].set_bit(s);
+        else                 m9ex.da9_nbit[b].set_bit(s);
+        if ((sum_ae >> b) & 1u) m9ex.sum_ae_one[b].set_bit(s);
+        else                    m9ex.sum_ae_zero[b].set_bit(s);
+      }
+    }
+  }
+
+  m9ex.pb_watch.assign(M.pb.size(), 0);
+  auto watch_word = [&](const WordPB &w) {
+    for (int j = 0; j < 32; j++)
+      if (w[j] > 0 && (size_t) w[j] < m9ex.pb_watch.size()) m9ex.pb_watch[(size_t) w[j]] = 1;
+  };
+  watch_word(m9ex.E9); watch_word(m9ex.A9);
+  watch_word(m9ex.Me9_cf); watch_word(m9ex.Ma9_cf);
+  watch_word(m9ex.C_DE9ADD); watch_word(m9ex.C_DA9ADD);
+  watch_word(m9ex.S1_9); watch_word(m9ex.S0_9); watch_word(m9ex.W16);
+  watch_word(m9ex.Flg31_ch9); watch_word(m9ex.Flg31_maj9);
+  if (m9ex.has_r13) { watch_word(m9ex.E13); watch_word(m9ex.S1_13); watch_word(m9ex.Ch_13); }
+  if (m9ex.has_s1_10) watch_word(m9ex.S1_10);
+  if (m9ex.has_s0_10) watch_word(m9ex.S0_10);
+
+  m9ex.jmask = M.base;
+  m9ex.jpb_idx.assign(M.pb.size(), -1);
+  m9ex.active = true;
+  m9ex.dirty = true;
+  printf("c m9-exact-2048: exact 2048-state M9 tuple bitset propagator ACTIVE (r13=%d s1_10=%d s0_10=%d conflict_only=%d)\n",
+         m9ex.has_r13 ? 1 : 0, m9ex.has_s1_10 ? 1 : 0, m9ex.has_s0_10 ? 1 : 0,
+         opt.m9_exact_conflict_only ? 1 : 0);
+}
+
+struct M9ExWork {
+  bool gate_ok = false;
+  bool sat = true;
+  uint8_t used_flags = 0; // bit 0: R13, bit 1: S1_10, bit 2: S0_10
+  ShaProp::U2048 alive{};
+  ShaProp::U128 e_live{};
+  uint16_t a_live = 0;
+  Mask nmE9[32]{};
+  Mask nmA9[32]{};
+  Mask nmS1_10[32]{};
+  Mask nmS0_10[32]{};
+};
+
+static bool m9ex_eval_core(const ShaProp::M9Exact2048State &S, const Mask * __restrict__ msk,
+                           uint8_t opt_flags, bool need_bwd, M9ExWork &W) {
+  using U128 = ShaProp::U128;
+  using U2048 = ShaProp::U2048;
+  W.gate_ok = false;
+  W.sat = true;
+  W.used_flags = 0;
+  const bool use_r13   = ((opt_flags & 1u) != 0) && S.has_r13;
+  const bool use_s1_10 = ((opt_flags & 2u) != 0) && S.has_s1_10;
+  const bool use_s0_10 = ((opt_flags & 4u) != 0) && S.has_s0_10;
+
+  // 100% Soundness Gate: verify constants and structural flip masks in msk!
+  for (int b = 0; b < 32; b++) {
+    const Mask exp_de = ((M9EX_DE9_ADD >> b) & 1u) ? 0x4u : 0x1u;
+    const Mask exp_da = ((M9EX_DA9_ADD >> b) & 1u) ? 0x4u : 0x1u;
+    if (msk[S.C_DE9ADD[b]] != exp_de) return true;
+    if (msk[S.C_DA9ADD[b]] != exp_da) return true;
+    const Mask mme = msk[S.Me9_cf[b]];
+    if ((M9EX_ME9_ACT_MASK >> b) & 1u) { if (mme & ~0x5u) return true; }
+    else { if (mme != 0x1u) return true; }
+    const Mask mma = msk[S.Ma9_cf[b]];
+    if ((M9EX_MA9_ACT_MASK >> b) & 1u) { if (mma & ~0x5u) return true; }
+    else { if (mma != 0x1u) return true; }
+    const Mask mfc = msk[S.Flg31_ch9[b]];
+    const Mask mfm = msk[S.Flg31_maj9[b]];
+    if (b == 31) {
+      if ((mfc & ~0x5u) || (mfm & ~0x5u)) return true;
+    } else {
+      if (mfc != 0x1u || mfm != 0x1u) return true;
+    }
+    const Mask ms1 = msk[S.S1_9[b]];
+    if ((M9EX_S1_ACT_MASK >> b) & 1u) { if (ms1 & ~0x6u) return true; }
+    else { if (ms1 & ~0x9u) return true; }
+    const Mask ms0 = msk[S.S0_9[b]];
+    if ((M9EX_S0_ACT_MASK >> b) & 1u) { if (ms0 & ~0x6u) return true; }
+    else { if (ms0 & ~0x9u) return true; }
+    const Mask mw = msk[S.W16[b]];
+    if ((M9EX_W16_ACT_MASK >> b) & 1u) { if (mw & ~0x6u) return true; }
+    else { if (mw & ~0x9u) return true; }
+  }
+  W.gate_ok = true;
+
+  // Stage A: Filter 128 e-states and 16 a-states from all 11 basis words
+  U128 e_alive = {~0ULL, ~0ULL};
+  for (int i = 0; i < 7; i++) {
+    const Mask mm = msk[S.Me9_cf[M9EX_E_ME9_BIT[i]]];
+    if (!(mm & 0x1u)) e_alive &= S.e_basis_one[i];
+    if (!(mm & 0x4u)) e_alive &= S.e_basis_zero[i];
+  }
+  for (int i = 0; i < 6; i++) {
+    const Mask mm = msk[S.Ma9_cf[M9EX_E_ME9_BIT[i]]];
+    if (!(mm & 0x1u)) e_alive &= S.e_basis_one[i];
+    if (!(mm & 0x4u)) e_alive &= S.e_basis_zero[i];
+  }
+  {
+    const Mask mfc = msk[S.Flg31_ch9[31]];
+    if (!(mfc & 0x1u)) e_alive &= S.e_basis_one[6];
+    if (!(mfc & 0x4u)) e_alive &= S.e_basis_zero[6];
+  }
+  for (int k = 0; k < 3; k++) {
+    const Mask ms1 = msk[S.S1_9[M9EX_S1_BIT[k]]];
+    const int ei = M9EX_S1_EIDX[k];
+    if (!(ms1 & 0x2u)) e_alive &= S.e_basis_one[ei];
+    if (!(ms1 & 0x4u)) e_alive &= S.e_basis_zero[ei];
+    const Mask mw = msk[S.W16[M9EX_W16_BIT[k]]];
+    const int wi = M9EX_W16_EIDX[k];
+    if (!(mw & 0x2u)) e_alive &= S.e_basis_one[wi];
+    if (!(mw & 0x4u)) e_alive &= S.e_basis_zero[wi];
+  }
+  if (e_alive.empty()) { W.sat = false; return false; }
+
+  uint16_t a_alive = 0xFFFFu;
+  for (int k = 0; k < 3; k++) {
+    const Mask mma = msk[S.Ma9_cf[M9EX_A_MA9_BIT[k]]];
+    if (!(mma & 0x1u)) a_alive &= S.a_basis_one[k];
+    if (!(mma & 0x4u)) a_alive &= S.a_basis_zero[k];
+    const Mask ms0 = msk[S.S0_9[M9EX_S0_BIT[k]]];
+    if (!(ms0 & 0x2u)) a_alive &= S.a_basis_one[k];
+    if (!(ms0 & 0x4u)) a_alive &= S.a_basis_zero[k];
+  }
+  {
+    const Mask mfm = msk[S.Flg31_maj9[31]];
+    if (!(mfm & 0x1u)) a_alive &= S.a_basis_one[3];
+    if (!(mfm & 0x4u)) a_alive &= S.a_basis_zero[3];
+  }
+  if (!a_alive) { W.sat = false; return false; }
+
+  // Fast-skip checks for E9, A9, S1_10, S0_10
+  bool any_e9_nonF = false, any_a9_nonF = false;
+  uint32_t s1_nonF = 0, s0_nonF = 0;
+  for (int b = 0; b < 32; b++) {
+    if (msk[S.E9[b]] != 0xFu) any_e9_nonF = true;
+    if (msk[S.A9[b]] != 0xFu) any_a9_nonF = true;
+    if (use_s1_10 && msk[S.S1_10[b]] != 0xFu) s1_nonF |= (1u << b);
+    if (use_s0_10 && msk[S.S0_10[b]] != 0xFu) s0_nonF |= (1u << b);
+  }
+
+  // Stage B: Exact 32-bit E9L + dE9[e] == E9R carry DP on 128 e-states + S1_10(E9) filter!
+  U128 ef0[33], ef1[33];
+  const bool run_e9 = any_e9_nonF || (s1_nonF != 0) || need_bwd;
+  if (run_e9) {
+    ef0[0] = e_alive;
+    ef1[0] = {0, 0};
+    for (int b = 0; b < 32; b++) {
+      const Mask me = msk[S.E9[b]];
+      const U128 &D = S.de9_bit[b];
+      const U128 &ND = S.de9_nbit[b];
+      U128 nf0 = {0, 0}, nf1 = {0, 0};
+      if (me & 0x9u) { nf0 |= ef0[b] & ND; nf1 |= ef1[b] & D; }
+      if (me & 0x4u) { nf0 |= (ef1[b] & ND) | (ef0[b] & D); }
+      if (me & 0x2u) { nf1 |= (ef1[b] & ND) | (ef0[b] & D); }
+      ef0[b + 1] = nf0;
+      ef1[b + 1] = nf1;
+    }
+    e_alive = ef0[32] | ef1[32];
+    if (e_alive.empty()) { W.sat = false; return false; }
+
+    if (s1_nonF != 0) {
+      U128 e9_k[32][4];
+      U128 b0n = e_alive, b1n = e_alive;
+      for (int b = 31; b >= 0; b--) {
+        const Mask me = msk[S.E9[b]];
+        const U128 &D = S.de9_bit[b], &ND = S.de9_nbit[b];
+        U128 b0c = {0, 0}, b1c = {0, 0};
+        if (me & 0x9u) { b0c |= b0n & ND; b1c |= b1n & D; }
+        if (me & 0x4u) { b0c |= b0n & D;  b1c |= b0n & ND; }
+        if (me & 0x2u) { b0c |= b1n & D;  b1c |= b1n & ND; }
+        const U128 ok0_in = ef0[b] & b0c, ok1_in = ef1[b] & b1c;
+        const U128 ok0_out = ef0[b + 1] & b0n, ok1_out = ef1[b + 1] & b1n;
+        const U128 eq = (ok0_in & ND & ok0_out) | (ok1_in & D & ok1_out);
+        const U128 ne = (ok1_in & ND) | (ok0_in & D);
+        e9_k[b][0] = (me & 1u) ? eq : U128{0, 0};
+        e9_k[b][3] = (me & 8u) ? eq : U128{0, 0};
+        e9_k[b][1] = (me & 2u) ? (ne & ok1_out) : U128{0, 0};
+        e9_k[b][2] = (me & 4u) ? (ne & ok0_out) : U128{0, 0};
+        b0n = b0c; b1n = b1c;
+      }
+      for (uint32_t bm = s1_nonF; bm; bm &= bm - 1) {
+        const int b = __builtin_ctz(bm);
+        U128 tmp[4], s1[4];
+        m9_xor2_128(e9_k[(b + 6) & 31], e9_k[(b + 11) & 31], tmp);
+        m9_xor2_128(tmp, e9_k[(b + 25) & 31], s1);
+        const Mask mS1 = msk[S.S1_10[b]];
+        U128 ok = {0, 0};
+        if (mS1 & 1u) ok |= s1[0];
+        if (mS1 & 2u) ok |= s1[1];
+        if (mS1 & 4u) ok |= s1[2];
+        if (mS1 & 8u) ok |= s1[3];
+        const U128 ne = e_alive & ok;
+        if (ne.lo != e_alive.lo || ne.hi != e_alive.hi) {
+          W.used_flags |= 2u;
+          e_alive = ne;
+          if (e_alive.empty()) { W.sat = false; return false; }
+        }
+      }
+    }
+  }
+
+  // Stage C: Expand (e_alive, a_alive) into 256-byte U2048 alive + apply Ma9_cf[31] == m6 ^ a3
+  U2048 alive{};
+  const Mask mma31 = msk[S.Ma9_cf[31]];
+  const bool allow_ma31_0 = (mma31 & 0x1u) != 0;
+  const bool allow_ma31_1 = (mma31 & 0x4u) != 0;
+  uint64_t any_c = 0;
+  for (int a = 0; a < 16; a++) {
+    if (!((a_alive >> a) & 1u)) continue;
+    const int a3 = (a >> 3) & 1;
+    const bool keep_lo = a3 ? allow_ma31_1 : allow_ma31_0;
+    const bool keep_hi = a3 ? allow_ma31_0 : allow_ma31_1;
+    alive.w[2 * a]     = keep_lo ? e_alive.lo : 0ULL;
+    alive.w[2 * a + 1] = keep_hi ? e_alive.hi : 0ULL;
+    any_c |= alive.w[2 * a] | alive.w[2 * a + 1];
+  }
+  if (!any_c) { W.sat = false; return false; }
+
+  // Stage D: Optional R13 coupling (+dE13 - dS1_13 - dCh_13 == dA9 + dE9)
+  if (use_r13) {
+    bool any_r13_nonF = false;
+    for (int b = 0; b < 32; b++) {
+      if ((msk[S.E13[b]] & msk[S.S1_13[b]] & msk[S.Ch_13[b]]) != 0xFu) { any_r13_nonF = true; break; }
+    }
+    if (any_r13_nonF) {
+      uint8_t t13[32];
+      for (int b = 0; b < 32; b++) t13[b] = 3u;
+      const WordPB *ws[3] = {&S.E13, &S.S1_13, &S.Ch_13};
+      const uint8_t pr[3] = {1u, 0u, 0u};
+      bool tight = false;
+      f1_diff_dp_intersect(msk, 3, ws, pr, t13, tight);
+      if (tight) {
+        for (int b = 0; b < 32; b++) {
+          if (t13[b] == 0u) { W.used_flags |= 1u; W.sat = false; return false; }
+          if (t13[b] == 1u) {
+            uint64_t diff = 0, any = 0;
+            for (int i = 0; i < 32; i++) {
+              const uint64_t nw = alive.w[i] & S.sum_ae_zero[b].w[i];
+              diff |= alive.w[i] ^ nw;
+              alive.w[i] = nw;
+              any |= nw;
+            }
+            if (diff) W.used_flags |= 1u;
+            if (!any) { W.sat = false; return false; }
+          } else if (t13[b] == 2u) {
+            uint64_t diff = 0, any = 0;
+            for (int i = 0; i < 32; i++) {
+              const uint64_t nw = alive.w[i] & S.sum_ae_one[b].w[i];
+              diff |= alive.w[i] ^ nw;
+              alive.w[i] = nw;
+              any |= nw;
+            }
+            if (diff) W.used_flags |= 1u;
+            if (!any) { W.sat = false; return false; }
+          }
+        }
+      }
+    }
+  }
+
+  // Stage E: Exact 32-bit A9L + dA9[s] == A9R carry DP + S0_10(A9) block-by-block!
+  U128 e_live = {0, 0};
+  uint16_t a_live = 0;
+  const bool run_a9 = any_a9_nonF || (s0_nonF != 0) || need_bwd;
+  if (!run_a9) {
+    for (int a = 0; a < 16; a++) {
+      U128 blk = {alive.w[2 * a], alive.w[2 * a + 1]};
+      if (blk.empty()) continue;
+      a_live |= (uint16_t) (1u << a);
+      e_live |= blk;
+    }
+  } else {
+    if (need_bwd) {
+      for (int b = 0; b < 32; b++) {
+        W.nmA9[b] = 0;
+        W.nmS0_10[b] = 0;
+      }
+    }
+    const bool need_a9k = (s0_nonF != 0) || need_bwd;
+    U128 af0[33], af1[33];
+    U128 a9_k[32][4];
+    for (int a = 0; a < 16; a++) {
+      U128 blk = {alive.w[2 * a], alive.w[2 * a + 1]};
+      if (blk.empty()) continue;
+      af0[0] = blk;
+      af1[0] = {0, 0};
+      for (int b = 0; b < 32; b++) {
+        const Mask ma = msk[S.A9[b]];
+        const U128 D  = {S.da9_bit[b].w[2 * a],  S.da9_bit[b].w[2 * a + 1]};
+        const U128 ND = {S.da9_nbit[b].w[2 * a], S.da9_nbit[b].w[2 * a + 1]};
+        U128 nf0 = {0, 0}, nf1 = {0, 0};
+        if (ma & 0x9u) { nf0 |= af0[b] & ND; nf1 |= af1[b] & D; }
+        if (ma & 0x4u) { nf0 |= (af1[b] & ND) | (af0[b] & D); }
+        if (ma & 0x2u) { nf1 |= (af1[b] & ND) | (af0[b] & D); }
+        af0[b + 1] = nf0;
+        af1[b + 1] = nf1;
+      }
+      U128 ok_a = af0[32] | af1[32];
+      if (ok_a.empty()) { alive.w[2 * a] = alive.w[2 * a + 1] = 0ULL; continue; }
+
+      if (need_a9k) {
+        U128 b0n = ok_a, b1n = ok_a;
+        for (int b = 31; b >= 0; b--) {
+          const Mask ma = msk[S.A9[b]];
+          const U128 D  = {S.da9_bit[b].w[2 * a],  S.da9_bit[b].w[2 * a + 1]};
+          const U128 ND = {S.da9_nbit[b].w[2 * a], S.da9_nbit[b].w[2 * a + 1]};
+          U128 b0c = {0, 0}, b1c = {0, 0};
+          if (ma & 0x9u) { b0c |= b0n & ND; b1c |= b1n & D; }
+          if (ma & 0x4u) { b0c |= b0n & D;  b1c |= b0n & ND; }
+          if (ma & 0x2u) { b0c |= b1n & D;  b1c |= b1n & ND; }
+          const U128 ok0_in = af0[b] & b0c, ok1_in = af1[b] & b1c;
+          const U128 ok0_out = af0[b + 1] & b0n, ok1_out = af1[b + 1] & b1n;
+          const U128 eq = (ok0_in & ND & ok0_out) | (ok1_in & D & ok1_out);
+          const U128 ne = (ok1_in & ND) | (ok0_in & D);
+          a9_k[b][0] = (ma & 1u) ? eq : U128{0, 0};
+          a9_k[b][3] = (ma & 8u) ? eq : U128{0, 0};
+          a9_k[b][1] = (ma & 2u) ? (ne & ok1_out) : U128{0, 0};
+          a9_k[b][2] = (ma & 4u) ? (ne & ok0_out) : U128{0, 0};
+          b0n = b0c; b1n = b1c;
+        }
+        if (s0_nonF != 0) {
+          for (uint32_t bm = s0_nonF; bm; bm &= bm - 1) {
+            const int b = __builtin_ctz(bm);
+            U128 tmp[4], s0[4];
+            m9_xor2_128(a9_k[(b + 2) & 31], a9_k[(b + 13) & 31], tmp);
+            m9_xor2_128(tmp, a9_k[(b + 22) & 31], s0);
+            const Mask mS0 = msk[S.S0_10[b]];
+            U128 ok = {0, 0};
+            if (mS0 & 1u) ok |= s0[0];
+            if (mS0 & 2u) ok |= s0[1];
+            if (mS0 & 4u) ok |= s0[2];
+            if (mS0 & 8u) ok |= s0[3];
+            const U128 na = ok_a & ok;
+            if (na.lo != ok_a.lo || na.hi != ok_a.hi) {
+              W.used_flags |= 4u;
+              ok_a = na;
+              if (ok_a.empty()) break;
+            }
+          }
+          if (ok_a.empty()) { alive.w[2 * a] = alive.w[2 * a + 1] = 0ULL; continue; }
+        }
+        if (need_bwd) {
+          for (int b = 0; b < 32; b++) {
+            Mask mb = 0;
+            if ((a9_k[b][0] & ok_a).any()) mb |= 1u;
+            if ((a9_k[b][1] & ok_a).any()) mb |= 2u;
+            if ((a9_k[b][2] & ok_a).any()) mb |= 4u;
+            if ((a9_k[b][3] & ok_a).any()) mb |= 8u;
+            W.nmA9[b] |= mb;
+          }
+          if (use_s0_10 && (any_a9_nonF || s0_nonF != 0)) {
+            for (int b = 0; b < 32; b++) {
+              U128 tmp[4], s0[4];
+              m9_xor2_128(a9_k[(b + 2) & 31], a9_k[(b + 13) & 31], tmp);
+              m9_xor2_128(tmp, a9_k[(b + 22) & 31], s0);
+              const Mask mS0 = msk[S.S0_10[b]];
+              Mask ms = 0;
+              if ((mS0 & 1u) && (s0[0] & ok_a).any()) ms |= 1u;
+              if ((mS0 & 2u) && (s0[1] & ok_a).any()) ms |= 2u;
+              if ((mS0 & 4u) && (s0[2] & ok_a).any()) ms |= 4u;
+              if ((mS0 & 8u) && (s0[3] & ok_a).any()) ms |= 8u;
+              W.nmS0_10[b] |= ms;
+            }
+          }
+        }
+      }
+
+      alive.w[2 * a]     = ok_a.lo;
+      alive.w[2 * a + 1] = ok_a.hi;
+      a_live |= (uint16_t) (1u << a);
+      e_live |= ok_a;
+    }
+  }
+  if (!a_live) { W.sat = false; return false; }
+
+  W.alive = alive;
+  W.e_live = e_live;
+  W.a_live = a_live;
+
+  // Stage F: Exact backward pass on E9 (128-bit) + S1_10(E9) projection when need_bwd is true
+  if (need_bwd) {
+    U128 e9_k[32][4];
+    U128 b0_next = e_live, b1_next = e_live;
+    for (int b = 31; b >= 0; b--) {
+      const Mask me = msk[S.E9[b]];
+      const U128 &D = S.de9_bit[b];
+      const U128 &ND = S.de9_nbit[b];
+      U128 b0_cur = {0, 0}, b1_cur = {0, 0};
+      if (me & 0x9u) { b0_cur |= b0_next & ND; b1_cur |= b1_next & D; }
+      if (me & 0x4u) { b0_cur |= b0_next & D;  b1_cur |= b0_next & ND; }
+      if (me & 0x2u) { b0_cur |= b1_next & D;  b1_cur |= b1_next & ND; }
+      const U128 ok0_in = ef0[b] & b0_cur;
+      const U128 ok1_in = ef1[b] & b1_cur;
+      const U128 ok0_out = ef0[b + 1] & b0_next;
+      const U128 ok1_out = ef1[b + 1] & b1_next;
+      const U128 eq = (ok0_in & ND & ok0_out) | (ok1_in & D & ok1_out);
+      const U128 ne_in = (ok1_in & ND) | (ok0_in & D);
+      e9_k[b][0] = (me & 0x1u) ? eq : U128{0, 0};
+      e9_k[b][3] = (me & 0x8u) ? eq : U128{0, 0};
+      e9_k[b][1] = (me & 0x2u) ? (ne_in & ok1_out) : U128{0, 0};
+      e9_k[b][2] = (me & 0x4u) ? (ne_in & ok0_out) : U128{0, 0};
+      Mask mbit = 0;
+      if (e9_k[b][0].any()) mbit |= 0x1u;
+      if (e9_k[b][1].any()) mbit |= 0x2u;
+      if (e9_k[b][2].any()) mbit |= 0x4u;
+      if (e9_k[b][3].any()) mbit |= 0x8u;
+      if (!mbit) { W.sat = false; return false; }
+      W.nmE9[b] = mbit;
+      b0_next = b0_cur;
+      b1_next = b1_cur;
+    }
+    if (use_s1_10) {
+      for (int b = 0; b < 32; b++) {
+        U128 tmp[4], s1[4];
+        m9_xor2_128(e9_k[(b + 6) & 31], e9_k[(b + 11) & 31], tmp);
+        m9_xor2_128(tmp, e9_k[(b + 25) & 31], s1);
+        const Mask mS1 = msk[S.S1_10[b]];
+        Mask ms = 0;
+        if ((mS1 & 1u) && (s1[0] & e_live).any()) ms |= 1u;
+        if ((mS1 & 2u) && (s1[1] & e_live).any()) ms |= 2u;
+        if ((mS1 & 4u) && (s1[2] & e_live).any()) ms |= 4u;
+        if ((mS1 & 8u) && (s1[3] & e_live).any()) ms |= 8u;
+        W.nmS1_10[b] = ms;
+      }
+    }
+  }
+
+  W.sat = true;
+  return true;
+}
+
+bool ShaProp::run_m9ex() {
+  if (!m9ex.dirty) return false;
+  m9ex.dirty = false;
+  const uint64_t t0 = ticks();
+  stats.m9ex_evals++;
+
+  const uint8_t opt_flags = (uint8_t) ((m9ex.has_r13 ? 1u : 0u)
+                                     | (m9ex.has_s1_10 ? 2u : 0u)
+                                     | (m9ex.has_s0_10 ? 4u : 0u));
+  M9ExWork W;
+  const bool need_bwd = !opt.m9_exact_conflict_only;
+  m9ex_eval_core(m9ex, mask.data(), opt_flags, need_bwd, W);
+  if (!W.gate_ok) {
+    stats.m9ex_ticks += ticks() - t0;
+    return false;
+  }
+  if (!W.sat) {
+    stats.m9ex_confl++;
+    conflict_m9ex(W.used_flags);
+    stats.m9ex_ticks += ticks() - t0;
+    return true;
+  }
+  if (!need_bwd) {
+    stats.m9ex_ticks += ticks() - t0;
+    return false;
+  }
+
+  const size_t before = pending.size();
+  Desc d_m9;
+  d_m9.type = RD_M9_EX2048;
+  d_m9.aux = W.used_flags;
+  const Mask *msk = mask.data();
+
+  // Emit on all 7 e-basis bits (Me9_cf, Ma9_cf[0..5], S1_9, W16, Flg31_ch9)
+  for (int i = 0; i < 7; i++) {
+    const bool has0 = (W.e_live & m9ex.e_basis_zero[i]).any();
+    const bool has1 = (W.e_live & m9ex.e_basis_one[i]).any();
+    const Mask cf_m = (Mask) ((has0 ? 0x1u : 0u) | (has1 ? 0x4u : 0u));
+    const int pb_me = m9ex.Me9_cf[M9EX_E_ME9_BIT[i]];
+    if ((msk[pb_me] & cf_m) != msk[pb_me]) emit(pb_me, (Mask) (msk[pb_me] & cf_m), d_m9);
+    if (i < 6) {
+      const int pb_ma = m9ex.Ma9_cf[M9EX_E_ME9_BIT[i]];
+      if ((msk[pb_ma] & cf_m) != msk[pb_ma]) emit(pb_ma, (Mask) (msk[pb_ma] & cf_m), d_m9);
+    } else {
+      const int pb_fc = m9ex.Flg31_ch9[31];
+      if ((msk[pb_fc] & cf_m) != msk[pb_fc]) emit(pb_fc, (Mask) (msk[pb_fc] & cf_m), d_m9);
+    }
+  }
+  for (int k = 0; k < 3; k++) {
+    const int ei = M9EX_S1_EIDX[k];
+    const Mask s1_m = (Mask) (((W.e_live & m9ex.e_basis_zero[ei]).any() ? 0x2u : 0u)
+                            | ((W.e_live & m9ex.e_basis_one[ei]).any()  ? 0x4u : 0u));
+    const int pb_s1 = m9ex.S1_9[M9EX_S1_BIT[k]];
+    if ((msk[pb_s1] & s1_m) != msk[pb_s1]) emit(pb_s1, (Mask) (msk[pb_s1] & s1_m), d_m9);
+
+    const int wi = M9EX_W16_EIDX[k];
+    const Mask w_m = (Mask) (((W.e_live & m9ex.e_basis_zero[wi]).any() ? 0x2u : 0u)
+                           | ((W.e_live & m9ex.e_basis_one[wi]).any()  ? 0x4u : 0u));
+    const int pb_w = m9ex.W16[M9EX_W16_BIT[k]];
+    if ((msk[pb_w] & w_m) != msk[pb_w]) emit(pb_w, (Mask) (msk[pb_w] & w_m), d_m9);
+  }
+
+  // Emit on all 4 a-basis bits (Ma9_cf[10,19,30], S0_9[9,18,29], Flg31_maj9[31]) + Ma9_cf[31]
+  for (int k = 0; k < 3; k++) {
+    const bool has0 = (W.a_live & m9ex.a_basis_zero[k]) != 0;
+    const bool has1 = (W.a_live & m9ex.a_basis_one[k]) != 0;
+    const Mask cf_m = (Mask) ((has0 ? 0x1u : 0u) | (has1 ? 0x4u : 0u));
+    const int pb_ma = m9ex.Ma9_cf[M9EX_A_MA9_BIT[k]];
+    if ((msk[pb_ma] & cf_m) != msk[pb_ma]) emit(pb_ma, (Mask) (msk[pb_ma] & cf_m), d_m9);
+    const Mask s0_m = (Mask) ((has0 ? 0x2u : 0u) | (has1 ? 0x4u : 0u));
+    const int pb_s0 = m9ex.S0_9[M9EX_S0_BIT[k]];
+    if ((msk[pb_s0] & s0_m) != msk[pb_s0]) emit(pb_s0, (Mask) (msk[pb_s0] & s0_m), d_m9);
+  }
+  {
+    const bool has0 = (W.a_live & m9ex.a_basis_zero[3]) != 0;
+    const bool has1 = (W.a_live & m9ex.a_basis_one[3]) != 0;
+    const Mask fm_m = (Mask) ((has0 ? 0x1u : 0u) | (has1 ? 0x4u : 0u));
+    const int pb_fm = m9ex.Flg31_maj9[31];
+    if ((msk[pb_fm] & fm_m) != msk[pb_fm]) emit(pb_fm, (Mask) (msk[pb_fm] & fm_m), d_m9);
+  }
+  {
+    uint64_t m31_0 = 0, m31_1 = 0;
+    for (int a = 0; a < 16; a++) {
+      if (a < 8) { m31_0 |= W.alive.w[2 * a];     m31_1 |= W.alive.w[2 * a + 1]; }
+      else       { m31_1 |= W.alive.w[2 * a];     m31_0 |= W.alive.w[2 * a + 1]; }
+    }
+    const Mask m31 = (Mask) ((m31_0 ? 0x1u : 0u) | (m31_1 ? 0x4u : 0u));
+    const int pb_m31 = m9ex.Ma9_cf[31];
+    if ((msk[pb_m31] & m31) != msk[pb_m31]) emit(pb_m31, (Mask) (msk[pb_m31] & m31), d_m9);
+  }
+
+  // Emit on E9[0..31], A9[0..31], S1_10[0..31], S0_10[0..31]
+  for (int b = 0; b < 32; b++) {
+    if (W.nmE9[b] != msk[m9ex.E9[b]]) emit(m9ex.E9[b], W.nmE9[b], d_m9);
+    if (W.nmA9[b] != msk[m9ex.A9[b]]) emit(m9ex.A9[b], W.nmA9[b], d_m9);
+  }
+  if (m9ex.has_s1_10) {
+    Desc d_s1 = d_m9; d_s1.aux |= 2u;
+    for (int b = 0; b < 32; b++) {
+      if (W.nmS1_10[b] != msk[m9ex.S1_10[b]]) emit(m9ex.S1_10[b], W.nmS1_10[b], d_s1);
+    }
+  }
+  if (m9ex.has_s0_10) {
+    Desc d_s0 = d_m9; d_s0.aux |= 4u;
+    for (int b = 0; b < 32; b++) {
+      if (W.nmS0_10[b] && W.nmS0_10[b] != msk[m9ex.S0_10[b]]) emit(m9ex.S0_10[b], W.nmS0_10[b], d_s0);
+    }
+  }
+
+  const size_t emitted = pending.size() - before;
+  stats.m9ex_props += emitted;
+  stats.m9ex_ticks += ticks() - t0;
+  return emitted > 0;
+}
+
+void ShaProp::conflict_m9ex(uint8_t used_flags) {
+  const uint64_t t0 = ticks();
+  explain_tl.clear();
+  explain_m9ex(0, used_flags, explain_tl);
+  if (__builtin_expect(need_wf, 0)) wf_eng.on_conflict_lits(explain_tl, stats.wf);
+  if (__builtin_expect(opt.sw.mode != SW_NONE, 0)) sw_eng.on_conflict_lits(explain_tl);
+  if (__builtin_expect(opt.seismic.active(), 0)) seismic_eng.on_conflict_lits(explain_tl, true, stats.seismic);
+  finish_conflict(explain_tl);
+  stats.ticks_explain += ticks() - t0;
+}
+
+void ShaProp::explain_m9ex(int target, uint8_t used_flags, std::vector<int> &true_lits) {
+  const int tv = target < 0 ? -target : target;
+  uint32_t bound = UINT32_MAX;
+  int tpb = -1;
+  Mask forbidden = M_ALL;
+  if (target) {
+    bound = reason_bound(val[tv], target > 0 ? 1 : -1, stamp[tv]);
+    const int code = M.var_pb[tv];
+    tpb = code >> 2;
+    forbidden = ROLE_MASK[code & 3][target > 0 ? 0 : 1];
+  }
+
+  struct ECell { int pb; int var[3]; uint32_t st[3]; Mask rmask[3]; uint8_t cnt; uint8_t keep; uint8_t wgrp; };
+  std::vector<ECell> cells;
+  cells.reserve(520);
+  auto add_pb = [&](int pb, uint8_t wgrp) {
+    if (pb <= 0 || m9ex.jpb_idx[(size_t) pb] >= 0) return;
+    m9ex.jpb_idx[(size_t) pb] = (int) cells.size();
+    ECell c{};
+    c.pb = pb;
+    c.wgrp = wgrp;
+    const PairBit &p = M.pb[(size_t) pb];
+    const int vars[3] = {p.f, p.g, p.d};
+    Mask cur = M.base[(size_t) pb];
+    for (int r = 0; r < 3; r++) {
+      const int v = vars[r];
+      if (!v || v == tv || !val[v] || stamp[v] >= bound) continue;
+      const Mask rm = ROLE_MASK[r][val[v] > 0];
+      c.var[c.cnt] = v;
+      c.st[c.cnt] = stamp[v];
+      c.rmask[c.cnt] = rm;
+      c.keep |= (uint8_t) (1u << c.cnt);
+      c.cnt++;
+      cur &= rm;
+    }
+    m9ex.jmask[(size_t) pb] = cur;
+    cells.push_back(c);
+  };
+  auto add_word = [&](const WordPB &w, uint8_t wgrp) {
+    for (int j = 0; j < 32; j++) add_pb(w[j], wgrp);
+  };
+
+  add_word(m9ex.C_DE9ADD, 0);
+  add_word(m9ex.C_DA9ADD, 0);
+  add_word(m9ex.Me9_cf, 1);
+  add_word(m9ex.Ma9_cf, 2);
+  add_word(m9ex.Flg31_ch9, 3);
+  add_word(m9ex.Flg31_maj9, 4);
+  add_word(m9ex.S1_9, 5);
+  add_word(m9ex.S0_9, 6);
+  add_word(m9ex.W16, 7);
+  add_word(m9ex.E9, 8);
+  add_word(m9ex.A9, 9);
+  if ((used_flags & 1u) && m9ex.has_r13) {
+    add_word(m9ex.E13, 10);
+    add_word(m9ex.S1_13, 11);
+    add_word(m9ex.Ch_13, 12);
+  }
+  if ((used_flags & 2u) && m9ex.has_s1_10) add_word(m9ex.S1_10, 13);
+  if ((used_flags & 4u) && m9ex.has_s0_10) add_word(m9ex.S0_10, 14);
+  if (tpb > 0) add_pb(tpb, 0);
+
+  M9ExWork W;
+  const uint8_t full_opt = (uint8_t) ((m9ex.has_r13 ? 1u : 0u)
+                                    | (m9ex.has_s1_10 ? 2u : 0u)
+                                    | (m9ex.has_s0_10 ? 4u : 0u));
+  uint8_t eff_flags = (uint8_t) (used_flags & full_opt);
+  auto holds_f = [&](uint8_t fl) -> bool {
+    stats.explain_filter_calls++;
+    Mask saved = 0;
+    if (tpb > 0) {
+      saved = m9ex.jmask[(size_t) tpb];
+      m9ex.jmask[(size_t) tpb] = (Mask) (saved & forbidden);
+    }
+    m9ex_eval_core(m9ex, m9ex.jmask.data(), fl, /*need_bwd=*/false, W);
+    const bool ok = W.gate_ok && !W.sat;
+    if (tpb > 0) m9ex.jmask[(size_t) tpb] = saved;
+    return ok;
+  };
+
+  if (holds_f(0u)) eff_flags = 0u;
+  else if (!holds_f(eff_flags)) {
+    eff_flags = full_opt;
+    if (!holds_f(eff_flags)) {
+      for (const ECell &c : cells) {
+        m9ex.jpb_idx[(size_t) c.pb] = -1;
+        m9ex.jmask[(size_t) c.pb] = M.base[(size_t) c.pb];
+      }
+      die("m9ex reason does not reproduce");
+    }
+  }
+
+  auto holds = [&]() -> bool { return holds_f(eff_flags); };
+
+  if (opt.minimize) {
+    const uint32_t lvl0_lim = lim.empty() ? 0u : lim[0];
+    // Word-group drop for non-gate words (E9=8..S0_10=14)
+    std::vector<uint8_t> saved_keep(cells.size());
+    std::vector<Mask> saved_mask(cells.size());
+    for (int wg = 14; wg >= 8; wg--) {
+      bool any_in = false;
+      for (size_t u = 0; u < cells.size(); u++) {
+        if (cells[u].wgrp == wg && cells[u].keep) { any_in = true; break; }
+      }
+      if (!any_in) continue;
+      for (size_t u = 0; u < cells.size(); u++) {
+        if (cells[u].wgrp == wg) {
+          saved_keep[u] = cells[u].keep;
+          saved_mask[u] = m9ex.jmask[(size_t) cells[u].pb];
+          uint8_t keep0 = 0;
+          Mask nm = M.base[(size_t) cells[u].pb];
+          for (int i = 0; i < cells[u].cnt; i++) {
+            if (((cells[u].keep >> i) & 1u) && lvl0_lim > 0 && cells[u].st[i] <= lvl0_lim) {
+              keep0 |= (uint8_t) (1u << i);
+              nm &= cells[u].rmask[i];
+            }
+          }
+          cells[u].keep = keep0;
+          m9ex.jmask[(size_t) cells[u].pb] = nm;
+        }
+      }
+      if (!holds()) {
+        for (size_t u = 0; u < cells.size(); u++) {
+          if (cells[u].wgrp == wg) {
+            cells[u].keep = saved_keep[u];
+            m9ex.jmask[(size_t) cells[u].pb] = saved_mask[u];
+          }
+        }
+      }
+    }
+
+    std::vector<uint64_t> order;
+    order.reserve(cells.size() * 2);
+    for (size_t u = 0; u < cells.size(); u++) {
+      if (!cells[u].keep) continue;
+      for (int i = 0; i < cells[u].cnt; i++) {
+        if (!((cells[u].keep >> i) & 1u)) continue;
+        if (lvl0_lim > 0 && cells[u].st[i] <= lvl0_lim) continue;
+        order.push_back(((uint64_t) cells[u].st[i] << 16) | ((uint64_t) u << 2) | (uint64_t) i);
+      }
+    }
+    stats.reason_lits_before += order.size();
+    std::sort(order.begin(), order.end(), std::greater<uint64_t>());
+    for (uint64_t key : order) {
+      const size_t u = (size_t) ((key >> 2) & 0x3FFFu);
+      const int i = (int) (key & 3u);
+      ECell &c = cells[u];
+      const uint8_t bit = (uint8_t) (1u << i);
+      const Mask old = m9ex.jmask[(size_t) c.pb];
+      c.keep &= (uint8_t) ~bit;
+      Mask nm = M.base[(size_t) c.pb];
+      if (c.keep & 1) nm &= c.rmask[0];
+      if (c.keep & 2) nm &= c.rmask[1];
+      if (c.keep & 4) nm &= c.rmask[2];
+      if (nm == old) continue;
+      m9ex.jmask[(size_t) c.pb] = nm;
+      if (!holds()) {
+        c.keep |= bit;
+        m9ex.jmask[(size_t) c.pb] = old;
+      }
+    }
+  }
+
+  for (const ECell &c : cells) {
+    uint8_t km = c.keep;
+    while (km) {
+      const int i = __builtin_ctz((unsigned) km);
+      km &= (uint8_t) (km - 1);
+      const int v = c.var[i];
+      true_lits.push_back(val[v] > 0 ? v : -v);
+    }
+    m9ex.jpb_idx[(size_t) c.pb] = -1;
+    m9ex.jmask[(size_t) c.pb] = M.base[(size_t) c.pb];
+  }
+  if (!target && true_lits.empty() && trail_sz > 0) {
+    const int v0 = trail_buf[0];
+    true_lits.push_back(val[v0] > 0 ? v0 : -v0);
+  }
 }
 
 std::vector<CaDiCaL::ShaVarMeta> build_sha_var_meta(const Model &M, int nvars) {

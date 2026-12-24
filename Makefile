@@ -135,6 +135,10 @@ build/test_dw18_modnaf1_inv: tests/test_dw18_modnaf1_inv.c include/dw18_modnaf1_
 	@mkdir -p build
 	$(CC) -std=c99 -O2 -Wall -Wextra -Wpedantic -Werror -Iinclude -o $@ tests/test_dw18_modnaf1_inv.c
 
+build/test_r39_propagators: tests/test_r39_propagators.cpp src/pairtab.cpp src/pairtab.hpp
+	@mkdir -p build
+	$(CXX) -O2 -std=c++17 -Wall -Wextra -Werror -Isrc -o $@ tests/test_r39_propagators.cpp src/pairtab.cpp
+
 # Propagator unit test using a stub CaDiCaL interface (no CaDiCaL build required).
 PROP_SRC = src/shaprop.cpp src/wordwise.cpp src/wavefront_mcao.cpp src/seismic_optics.cpp \
            src/carry_knife.cpp src/bangbang_switch.cpp src/ew_adder.cpp src/model.cpp src/pairtab.cpp
@@ -159,7 +163,7 @@ test-tools:
 	python3 -O -B tests/test_defensive_regressions.py -v
 	python3 -O -B tests/test_verify_r40_universal.py -v
 
-test: build/test_pairtab build/test_ew_adder build/test_ww_v2 build/test_neural_heuristics build/test_lean4_guard_pack build/test_lean4_guard_pack_v2 build/test_s3_exact_128 build/test_dw18_modnaf1_inv build/test_closer_v7p8 test-wordwise test-ww-prop test-tools
+test: build/test_pairtab build/test_ew_adder build/test_ww_v2 build/test_neural_heuristics build/test_lean4_guard_pack build/test_lean4_guard_pack_v2 build/test_s3_exact_128 build/test_dw18_modnaf1_inv build/test_r39_propagators build/test_closer_v7p8 test-wordwise test-ww-prop test-tools
 	build/test_pairtab
 	build/test_ew_adder
 	build/test_ww_v2
@@ -168,10 +172,11 @@ test: build/test_pairtab build/test_ew_adder build/test_ww_v2 build/test_neural_
 	build/test_lean4_guard_pack_v2
 	build/test_s3_exact_128
 	build/test_dw18_modnaf1_inv
+	build/test_r39_propagators
 	build/test_closer_v7p8
 
 .PHONY: all plugins plugins-prod plugins-all uf_distill_miner test test-wordwise test-ww-prop test-tools test-fiber-plugins clean
 
 clean:
-	rm -f build/*.o build/shaman build/libfiber_*.so build/test_pairtab build/test_ew_adder build/test_ww_v2 build/test_neural_heuristics build/test_lean4_guard_pack build/test_lean4_guard_pack_v2 build/test_s3_exact_128 build/test_dw18_modnaf1_inv build/test_closer_v7p8 build/test_wordwise build/test_ww_prop build/test_fiber_w45_abi build/test_fiber_w79_abi build/audit build/uf_distill_miner
+	rm -f build/*.o build/shaman build/libfiber_*.so build/test_pairtab build/test_ew_adder build/test_ww_v2 build/test_neural_heuristics build/test_lean4_guard_pack build/test_lean4_guard_pack_v2 build/test_s3_exact_128 build/test_dw18_modnaf1_inv build/test_r39_propagators build/test_closer_v7p8 build/test_wordwise build/test_ww_prop build/test_fiber_w45_abi build/test_fiber_w79_abi build/audit build/uf_distill_miner
 	rm -rf build/base

@@ -2,6 +2,17 @@
 
 All notable changes to `shaman` are documented in this file.
 
+## [0.3.2] - 2026-12-24
+
+### Added
+- **Exact R=39 Coupled Modular & Bit-Automaton Propagators (`src/shaprop.hpp`, `src/shaprop.cpp`, `src/model.hpp`, `src/model.cpp`, `src/main.cpp`):** All strictly opt-in (`0.00%` overhead when omitted) and structurally auto-gated on verified CNF model equations before activating:
+  - **`--r10ab-only` / `--m9-r10-prop` / `--m9-cb-decide`:** Synthesizes verified eliminated modular-delta relations (`R10ab` eliminating `E10`, `R11ab` eliminating `E11`, `R12ab` eliminating `E12`), an exact 128-state bit-parallel `M9 <-> R10 (dA6=0) <-> Ma9 <-> R13` automaton, and an optional bounded LSB-to-MSB `E9L` + `Me9_cf` `cb_decide` priority heuristic.
+  - **`--f1-r12-dfa` / `--f1-conflict-only`:** Exact 1-byte (8-state, max 5 live) `dE10`-coupled existential Step-12 `Ch` DFA propagator with an optional forward-only conflict fast path.
+  - **`--dw27-prop` / `--dw27-conflict-only`:** Exact 336-state coupled `dW19 + s0(W12) + dW27` (`ds0(W12) == ds1(W16)`) bit-automaton propagator enforcing exact Step-27 schedule closure.
+  - **`--r18-dfa` / `--r18-conflict-only`:** Exact Step-18 coupled `dA18 == H` + `dE18 == 0` bit-level DFA propagator (Sub-DFAs 1A/1B/1C preserving 3-element pair masks across `Maj_18`, `Ch_18`, `S1_18`, `A14`, and `E14` in a coupled fixed-point loop).
+  - **`--m9-exact-2048` / `--m9-exact-conflict-only`:** Exact 256-byte (`32 x uint64_t`) 2,048-state factored `M9` tuple bitset propagator coupling all 4 core `M9` equations (`E9`, `A9`, `Me9_cf`, `Ma9_cf`, `S1_9`, `S0_9`, `W16`, `Flg31_ch9`, `Flg31_maj9`) with `R13`, `S1_10(E9)`, and `S0_10(A9)`.
+- **Standalone C++ Propagator Soundness Suite (`tests/test_r39_propagators.cpp`, `Makefile`):** Exhaustive + 90,000+ fuzz verification covering all 2,048 `M9` states, `R18-DFA` Sub-DFAs 1A/1B/1C, and random partial-mask projections (`0` false kills, `0` false prunes, `0` missed invalid states), wired into `make test`.
+
 ## [0.3.1] - 2026-12-23
 
 ### Changed

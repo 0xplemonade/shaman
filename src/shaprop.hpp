@@ -107,6 +107,17 @@ struct PropOptions {
   bool joint_mc = false;      // joint (Maj+Sigma0 -> A/V) and (Ch+Sigma1 -> T) bit-column coupling
   bool joint_delta = false;   // coupled 4-column (S1+Ch / S0+Maj) probing on fdeltas
   bool gauss_stride2 = false; // O(1) GF(2) s1 stride-2 & cross-step s0 chain propagation
+  bool m9_r10_prop = false;   // exact 128-state M9 <-> R10 (dA6=0) bit-automaton propagator
+  bool r10ab_only = false;    // derived R10ab/R11ab/R12ab DeltaRels only (0% 128-state overhead)
+  bool m9_cb_decide = false;  // prioritize E9L LSB-to-MSB + Me9_cf in cb_decide (bounded release)
+  bool f1_r12_dfa = false;    // exact 1-byte (8-state) dE10-coupled existential Step-12 Ch DFA
+  bool f1_conflict_only = false; // with --f1-r12-dfa: forward 8-state conflict pass only (skip backward unit projection)
+  bool dw27_prop = false;     // exact 336-state coupled dW19 + s0(W12) + dW27 (ds0(W12)==ds1(W16)) propagator
+  bool dw27_conflict_only = false; // with --dw27-prop: forward conflict pass only (skip backward unit projection)
+  bool r18_dfa = false;       // exact Step-18 coupled dA18==H + dE18==0 bit-level DFA propagator
+  bool r18_conflict_only = false; // with --r18-dfa: conflict-only pass (skip unit emission)
+  bool m9_exact_2048 = false; // exact 256-byte 2048-state M9 tuple bitset propagator
+  bool m9_exact_conflict_only = false; // with --m9-exact-2048: conflict-only pass (skip unit emission)
   // shaman v2.1 unified breakthroughs (all default off = byte-identical shaman_v2):
   // 1. WeightCraft-SHANet int8 AVX2 neural opening heuristic (--wc-prior)
   bool wc_prior = false;
@@ -272,6 +283,19 @@ struct PropStats {
   uint64_t joint_delta_evals = 0, joint_delta_checks = 0, props_joint_delta = 0, confl_joint_delta = 0;
   uint64_t ticks_joint_delta = 0;
   uint64_t s2_runs = 0, s2_implied = 0, s2_confl = 0;
+  // Exact 128-state M9 <-> R10 bit-automaton telemetry (--m9-r10-prop)
+  uint64_t m9r10_evals = 0, m9r10_props = 0, m9r10_confl = 0, m9r10_ticks = 0;
+  uint64_t m9r10_r10a_kills = 0, m9r10_r10ab_kills = 0, m9r10_ma9_kills = 0, m9r10_r13_kills = 0;
+  // M9 cb_decide telemetry (--m9-cb-decide)
+  uint64_t m9_cb_decisions = 0, m9_cb_e9l_dec = 0, m9_cb_me9_dec = 0, m9_cb_ticks = 0;
+  // Exact 1-byte (8-state) dE10-coupled Step-12 Ch DFA telemetry (--f1-r12-dfa)
+  uint64_t f1_evals = 0, f1_props = 0, f1_confl = 0, f1_ticks = 0;
+  // Exact 336-state coupled dW19 + s0(W12) + dW27 propagator telemetry (--dw27-prop)
+  uint64_t dw27_evals = 0, dw27_props = 0, dw27_confl = 0, dw27_ticks = 0;
+  // Exact Step-18 coupled dA18==H + dE18==0 DFA propagator telemetry (--r18-dfa)
+  uint64_t r18_evals = 0, r18_props = 0, r18_confl = 0, r18_ticks = 0;
+  // Exact 256-byte 2048-state M9 tuple bitset propagator telemetry (--m9-exact-2048)
+  uint64_t m9ex_evals = 0, m9ex_props = 0, m9ex_confl = 0, m9ex_ticks = 0;
   uint64_t imported = 0, import_skipped = 0; // clauses taken from `import`, and those left out
   uint64_t short_reasons_kept = 0; // short reason clauses promoted to permanent external clauses
   // shaman v2.1 telemetry
@@ -373,11 +397,163 @@ public:
   std::vector<int> *audit = nullptr;
   // The profile of opt.char_profile so far (a conflict whose backtracks are
   // not over yet is counted as it stands).
+  struct U128 {
+    uint64_t lo = 0, hi = 0;
+    inline bool any() const { return (lo | hi) != 0; }
+    inline bool empty() const { return (lo | hi) == 0; }
+    inline U128 operator&(const U128 &o) const { return {lo & o.lo, hi & o.hi}; }
+    inline U128 operator|(const U128 &o) const { return {lo | o.lo, hi | o.hi}; }
+    inline U128 operator~() const { return {~lo, ~hi}; }
+    inline U128 &operator&=(const U128 &o) { lo &= o.lo; hi &= o.hi; return *this; }
+    inline U128 &operator|=(const U128 &o) { lo |= o.lo; hi |= o.hi; return *this; }
+  };
+  struct M9R10State {
+    bool active = false;
+    bool dirty = false;
+    bool has_r10ab = false;
+    bool has_ma9 = false;
+    bool has_r13 = false;
+    WordPB E9{}, Me9_cf{}, C_DE9ADD{}, E10{}, S1_10{}, Ch_10{}, E8{}, E7{}, C_H{};
+    WordPB A10{}, S0_10{}, Maj_10{};
+    WordPB A9{}, S0_9{}, Flg31_maj9{};
+    WordPB E13{}, S1_13{}, Ch_13{};
+    U128 d_bit[32]{};
+    U128 nd_bit[32]{};
+    U128 idx_one[7]{};
+    U128 idx_zero[7]{};
+    std::vector<uint8_t> pb_watch;
+    std::vector<Mask> jmask;
+    std::vector<int> jpb_idx;
+  };
+  struct M9DecideState {
+    bool active = false;
+    bool has_me9 = false;
+    bool root_captured = false;
+    uint32_t root_trail_sz = 0;
+    uint32_t call_counter = 0;
+    uint32_t burst_used = 0;
+    uint64_t last_bt_seen = UINT64_MAX;
+    std::vector<int> e9l_vars;   // E9L[6..31], then E9L[0..5]
+    std::vector<int> me9_vars;   // Me9_cf[7,14,21,25,26,29,31]
+    std::vector<int> watch_vars; // E9/Me9/S1_10/Ch_10 vars signaling E9-neighborhood activity
+  };
+  struct F1R12State {
+    bool active = false;
+    bool dirty = false;
+    bool has_r10b = false;
+    bool has_r10a = false;
+    bool has_m9 = false;
+    bool has_ma9 = false;
+    bool has_r12ab = false;
+    WordPB E11{}, E10{}, E9{}, Ch_12{};
+    WordPB E12{}, S1_12{}, s1_W17{};
+    WordPB A10{}, S0_10{}, Maj_10{};
+    WordPB S1_10{}, Ch_10{}, C_H{};
+    WordPB Me9_cf{}, C_DE9ADD{};
+    WordPB A9{}, S0_9{}, Flg31_maj9{};
+    WordPB A12{}, A8{}, S0_12{}, Maj_12{};
+    std::vector<uint8_t> pb_watch;
+    std::vector<Mask> jmask;
+    std::vector<int> jpb_idx;
+  };
+  struct U384 {
+    uint64_t w[6] = {0, 0, 0, 0, 0, 0};
+    inline bool any() const { return (w[0] | w[1] | w[2] | w[3] | w[4] | w[5]) != 0; }
+    inline bool empty() const { return !any(); }
+    inline bool operator==(const U384 &o) const {
+      return ((w[0] ^ o.w[0]) | (w[1] ^ o.w[1]) | (w[2] ^ o.w[2]) |
+              (w[3] ^ o.w[3]) | (w[4] ^ o.w[4]) | (w[5] ^ o.w[5])) == 0;
+    }
+    inline U384 operator&(const U384 &o) const {
+      return {{w[0] & o.w[0], w[1] & o.w[1], w[2] & o.w[2],
+               w[3] & o.w[3], w[4] & o.w[4], w[5] & o.w[5]}};
+    }
+    inline U384 operator|(const U384 &o) const {
+      return {{w[0] | o.w[0], w[1] | o.w[1], w[2] | o.w[2],
+               w[3] | o.w[3], w[4] | o.w[4], w[5] | o.w[5]}};
+    }
+    inline U384 &operator&=(const U384 &o) {
+      w[0] &= o.w[0]; w[1] &= o.w[1]; w[2] &= o.w[2];
+      w[3] &= o.w[3]; w[4] &= o.w[4]; w[5] &= o.w[5];
+      return *this;
+    }
+    inline U384 &operator|=(const U384 &o) {
+      w[0] |= o.w[0]; w[1] |= o.w[1]; w[2] |= o.w[2];
+      w[3] |= o.w[3]; w[4] |= o.w[4]; w[5] |= o.w[5];
+      return *this;
+    }
+    inline void set_bit(int i) { w[i >> 6] |= (1ULL << (i & 63)); }
+  };
+  struct DW27State {
+    bool active = false;
+    bool dirty = false;
+    int n_states = 0;
+    WordPB W12{}, s0_W12{}, s1_W16{}, s1_W17{};
+    U384 all_mask{};
+    U384 s17_bit[3][2]{};
+    U384 w12_ok[32][4]{};
+    U384 s0x_one[32]{};
+    U384 s0x_zero[32]{};
+    std::vector<uint8_t> pb_watch;
+    std::vector<Mask> jmask;
+    std::vector<int> jpb_idx;
+  };
+  struct R18DfaState {
+    bool active = false;
+    uint8_t dirty = 0; // bit 0: 1A dirty, bit 1: 1B dirty
+    bool has_1a = false;
+    bool has_1b = false;
+    bool has_1c = false;
+    WordPB A17{}, A16{}, A15{}, A14{}, Maj_18{}, C_H{};
+    WordPB E17{}, E16{}, E15{}, E14{}, S1_18{}, Ch_18{};
+    std::vector<uint8_t> pb_watch; // bit 0: 1A, bit 1: 1B
+    std::vector<Mask> jmask;
+    std::vector<int> jpb_idx;
+  };
+  struct alignas(32) U2048 {
+    uint64_t w[32] = {};
+    inline bool any() const {
+      uint64_t acc = 0;
+      for (int i = 0; i < 32; i++) acc |= w[i];
+      return acc != 0;
+    }
+    inline bool empty() const { return !any(); }
+    inline U2048 &operator&=(const U2048 &o) {
+      for (int i = 0; i < 32; i++) w[i] &= o.w[i];
+      return *this;
+    }
+    inline void set_bit(int i) { w[i >> 6] |= (1ULL << (i & 63)); }
+  };
+  struct M9Exact2048State {
+    bool active = false;
+    bool dirty = false;
+    bool has_r13 = false;
+    bool has_s1_10 = false;
+    bool has_s0_10 = false;
+    WordPB E9{}, A9{}, Me9_cf{}, Ma9_cf{}, C_DE9ADD{}, C_DA9ADD{};
+    WordPB S1_9{}, S0_9{}, W16{}, Flg31_ch9{}, Flg31_maj9{};
+    WordPB E13{}, S1_13{}, Ch_13{};
+    WordPB S1_10{}, S0_10{};
+    U128 de9_bit[32]{};
+    U128 de9_nbit[32]{};
+    U128 e_basis_one[7]{};
+    U128 e_basis_zero[7]{};
+    uint16_t a_basis_one[4]{};
+    uint16_t a_basis_zero[4]{};
+    U2048 da9_bit[32]{};
+    U2048 da9_nbit[32]{};
+    U2048 sum_ae_one[32]{};
+    U2048 sum_ae_zero[32]{};
+    std::vector<uint8_t> pb_watch;
+    std::vector<Mask> jmask;
+    std::vector<int> jpb_idx;
+  };
   const CharProfile &char_profile();
 
 private:
   enum { RD_NONE = 0, RD_FN3 = 1, RD_ADD = 2, RD_STORED = 3, RD_GAUSS = 4,
-         RD_DELTA = 5, RD_JOINT = 6, RD_STRIDE2 = 7, RD_EW = 8, RD_JOINT_DELTA = 9 };
+         RD_DELTA = 5, RD_JOINT = 6, RD_STRIDE2 = 7, RD_EW = 8, RD_JOINT_DELTA = 9,
+         RD_M9_R10 = 10, RD_F1_R12 = 11, RD_DW27 = 12, RD_R18_DFA = 13, RD_M9_EX2048 = 14 };
   // RD_GAUSS: id = XOR system, col = role, aux = the equations summed
   // RD_DELTA: id = DeltaRel index, lo..hi = window, col = hint column
   // RD_JOINT: id = JointGroup index, col = bit j (0..31)
@@ -595,6 +771,66 @@ private:
   bool run_stride2();
   void conflict_stride2(uint32_t eid);
   void explain_stride2(uint32_t eid, int target, std::vector<int> &true_lits);
+
+  // Exact 128-state bit-parallel M9 <-> R10 (dA6=0) <-> Ma9 <-> R13 automaton (--m9-r10-prop)
+  M9R10State m9r10;
+  void m9_r10_init();
+  inline void m9_r10_touch(int pb) {
+    if (__builtin_expect(m9r10.active && (size_t) pb < m9r10.pb_watch.size() && m9r10.pb_watch[(size_t) pb], 0))
+      m9r10.dirty = true;
+  }
+  bool run_m9_r10();
+  void conflict_m9_r10(uint8_t stages);
+  void explain_m9_r10(int target, uint8_t stages, std::vector<int> &true_lits);
+
+  // Smart E9L LSB-to-MSB + Me9_cf cb_decide (--m9-cb-decide)
+  M9DecideState m9dec;
+  void m9_decide_init();
+  int m9_decide();
+
+  // Exact 1-byte (8-state, max 5 live) dE10-coupled existential Step-12 Ch DFA (--f1-r12-dfa)
+  F1R12State f1r12;
+  void f1_r12_init();
+  inline void f1_r12_touch(int pb) {
+    if (__builtin_expect(f1r12.active && (size_t) pb < f1r12.pb_watch.size() && f1r12.pb_watch[(size_t) pb], 0))
+      f1r12.dirty = true;
+  }
+  bool run_f1_r12();
+  void conflict_f1_r12(uint8_t used_src);
+  void explain_f1_r12(int target, uint8_t used_src, std::vector<int> &true_lits);
+
+  // Exact 336-state coupled dW19 + s0(W12) + dW27 propagator (--dw27-prop)
+  DW27State dw27;
+  void dw27_init();
+  inline void dw27_touch(int pb) {
+    if (__builtin_expect(dw27.active && (size_t) pb < dw27.pb_watch.size() && dw27.pb_watch[(size_t) pb], 0))
+      dw27.dirty = true;
+  }
+  bool run_dw27();
+  void conflict_dw27();
+  void explain_dw27(int target, std::vector<int> &true_lits);
+
+  // Exact Step-18 coupled dA18==H + dE18==0 bit-level DFA propagator (--r18-dfa)
+  R18DfaState r18;
+  void r18_init();
+  inline void r18_touch(int pb) {
+    if (__builtin_expect(r18.active && (size_t) pb < r18.pb_watch.size(), 0))
+      r18.dirty |= r18.pb_watch[(size_t) pb];
+  }
+  bool run_r18();
+  void conflict_r18(uint8_t used_mask);
+  void explain_r18(int target, uint8_t used_mask, std::vector<int> &true_lits);
+
+  // Exact 256-byte 2048-state M9 tuple bitset propagator (--m9-exact-2048)
+  M9Exact2048State m9ex;
+  void m9ex_init();
+  inline void m9ex_touch(int pb) {
+    if (__builtin_expect(m9ex.active && (size_t) pb < m9ex.pb_watch.size() && m9ex.pb_watch[(size_t) pb], 0))
+      m9ex.dirty = true;
+  }
+  bool run_m9ex();
+  void conflict_m9ex(uint8_t used_flags);
+  void explain_m9ex(int target, uint8_t used_flags, std::vector<int> &true_lits);
 
   struct LSys { int npb; int pb[64]; uint64_t eq[32]; };
   std::vector<LSys> lsys;

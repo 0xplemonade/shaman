@@ -7,7 +7,7 @@ authors:
 repository-code: "https://github.com/0xplemonade/shaman"
 url: "https://github.com/0xplemonade/shaman"
 license: MIT
-version: 0.3.1
+version: 0.3.2
 keywords:
   - sha256
   - blake3

@@ -129,6 +129,7 @@ struct Model {
   // Where every pair bit is used (CSR): entries are (id << 6 | column) for
   // adders with the top bit set, plain column index into `cols` otherwise.
   std::vector<uint32_t> use_begin, use;
+  std::map<std::string, WordPB> q_words; // named quotient words (populated when is_quotient)
   std::string describe() const;
 };
 
@@ -145,6 +146,7 @@ bool build_nejati_model(const Cnf &cnf, Model &m, std::string &err, bool ae_rela
                         bool elim_e2 = false, bool comp7 = false, bool ew_adder = false,
                         bool w_elim = false, bool dual_e2 = false);
 bool build_quotient_model(const Cnf &cnf, Model &m, std::string &err);
+int add_m9_r10_derived_deltas(Model &m);
 
 // Check that the clauses of the CNF imply every constraint of the model
 // (each bit-slice relation in each computation, and d = f xor g).  This is
