@@ -89,10 +89,12 @@ ShaProp::ShaProp(CaDiCaL::Solver *s, const Model &m, const PropOptions &o)
     for (uint32_t i = M.use_begin[pb]; i < M.use_begin[pb + 1]; i++) {
       const uint32_t u = M.use[i];
       if (u & USE_ADDER) {
-        const uint32_t a = (u & ~USE_ADDER) >> 6;
-        const uint32_t j = u & 63;
-        pb_add.push_back((uint16_t) ((a << 5) | j));
-      } else {
+        if (opt.chain) {
+          const uint32_t a = (u & ~USE_ADDER) >> 6;
+          const uint32_t j = u & 63;
+          pb_add.push_back((uint16_t) ((a << 5) | j));
+        }
+      } else if (opt.bitslice) {
         pb_col.push_back((uint16_t) u);
       }
     }
@@ -127,11 +129,15 @@ ShaProp::ShaProp(CaDiCaL::Solver *s, const Model &m, const PropOptions &o)
     cs.F[0] = 1;
   }
   if (M.is_quotient) {
-    for (size_t c = 0; c < M.cols.size(); c++) { col_inq[c] = 1; colq_buf[colq_sz++] = (uint32_t) c; }
-    for (size_t a = 0; a < M.adders.size(); a++) { add_inq[a] = 1; addq_buf[addq_sz++] = (uint32_t) a; }
+    if (opt.bitslice)
+      for (size_t c = 0; c < M.cols.size(); c++) { col_inq[c] = 1; colq_buf[colq_sz++] = (uint32_t) c; }
+    if (opt.chain)
+      for (size_t a = 0; a < M.adders.size(); a++) { add_inq[a] = 1; addq_buf[addq_sz++] = (uint32_t) a; }
   } else if (M.q_pb_start > 0) {
-    for (size_t c = M.q_col_start; c < M.cols.size(); c++) { col_inq[c] = 1; colq_buf[colq_sz++] = (uint32_t) c; }
-    for (size_t a = M.q_add_start; a < M.adders.size(); a++) { add_inq[a] = 1; addq_buf[addq_sz++] = (uint32_t) a; }
+    if (opt.bitslice)
+      for (size_t c = M.q_col_start; c < M.cols.size(); c++) { col_inq[c] = 1; colq_buf[colq_sz++] = (uint32_t) c; }
+    if (opt.chain)
+      for (size_t a = M.q_add_start; a < M.adders.size(); a++) { add_inq[a] = 1; addq_buf[addq_sz++] = (uint32_t) a; }
   }
   are_reasons_forgettable = opt.forgettable;
   if (opt.char_profile) {
@@ -283,8 +289,8 @@ ShaProp::ShaProp(CaDiCaL::Solver *s, const Model &m, const PropOptions &o)
   if (opt.joint_delta) joint_delta_init();
   if (opt.gauss_stride2) stride2_init();
 
-  // Exact O(1) 6-operand derived virtual EW adders (--ew-adder)
-  if (!M.ews.empty()) {
+  // Exact O(1) 6-operand derived virtual EW adders (--ew-adder / --ew / --no-ew)
+  if (opt.use_ew && !M.ews.empty()) {
     const size_t ne = M.ews.size();
     fews.resize(ne);
     ewdirty.resize(ne);
@@ -354,7 +360,7 @@ ShaProp::ShaProp(CaDiCaL::Solver *s, const Model &m, const PropOptions &o)
   if (opt.m9_exact_2048) m9ex_init();
 
   fast_notify_ok = opt.propagate && !opt.ww && !opt.char_profile && !opt.gauss
-                   && !opt.gauss_stride2 && M.ews.empty()
+                   && !opt.gauss_stride2
                    && opt.dir != PincerDir::ENTROPY_PINCER && !opt.nnue
                    && !m9r10.active && !f1r12.active && !dw27.active
                    && !r18.active && !m9ex.active;
@@ -473,7 +479,7 @@ inline void ShaProp::touch(int pb) {
   if (__builtin_expect(opt.joint_mc, 0)) joint_touch(pb);
   if (__builtin_expect(opt.joint_delta, 0)) joint_delta_touch(pb);
   if (__builtin_expect(!M.deltas.empty(), 0)) delta_touch(pb, true);
-  if (__builtin_expect(!M.ews.empty(), 0)) ew_touch(pb, true);
+  if (__builtin_expect(opt.use_ew && !M.ews.empty(), 0)) ew_touch(pb, true);
   if (__builtin_expect(m9r10.active, 0)) m9_r10_touch(pb);
   if (__builtin_expect(f1r12.active, 0)) f1_r12_touch(pb);
   if (__builtin_expect(dw27.active, 0)) dw27_touch(pb);
@@ -509,7 +515,7 @@ void ShaProp::clear_queues() {
     for (uint32_t i = 0; i < deltaq_sz; i++) delta_inq[deltaq_buf[i]] = 0;
     deltaq_sz = 0;
   }
-  if (__builtin_expect(!M.ews.empty(), 0)) {
+  if (__builtin_expect(opt.use_ew && !M.ews.empty(), 0)) {
     for (uint32_t i = 0; i < ewq_sz; i++) ew_inq[ewq_buf[i]] = 0;
     ewq_sz = 0;
   }
@@ -576,6 +582,213 @@ void ShaProp::clear_queues() {
   pending_head = 0;
 }
 
+static uint64_t r3max_splitmix64(uint64_t x) {
+  x += 0x9e3779b97f4a7c15ULL;
+  x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+  x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+  return x ^ (x >> 31);
+}
+
+void ShaProp::r3max_apply_v_phases(int nvars) {
+  r40_phased_vars.clear();
+  r40_need_unphase.clear();
+  r40_unphase_cursor = 0;
+  r40_r3_unphase_cursor = 0;
+  r40_unphase_remaining = 0;
+  r40_phases_released = false;
+  r40_phase_confl_init = false;
+  r40_phase_confl0 = 0;
+  if (!opt.r40_v_init_phase || opt.r40_phase_release == 0 || nvars <= 0) return;
+  const bool per_var_first = (opt.r40_phase_release < 0);
+  if (per_var_first) r40_need_unphase.assign((size_t) nvars + 1u, 0);
+  const uint64_t sbase = ((uint64_t) (uint32_t) opt.r40_seed) << 32;
+  for (int v = 1; v <= nvars; v++) {
+    if ((size_t) v < static_forced_phase.size() && static_forced_phase[(size_t) v] != 0) continue;
+    const bool in_pb = ((size_t) v < M.var_pb.size() && M.var_pb[(size_t) v] >= 0);
+    const bool in_r3 = ((size_t) v < r3max_obs.size() && r3max_obs[(size_t) v] != 0);
+    if (per_var_first && !in_pb && !in_r3) continue;
+    if (!opt.r40_all_flip && in_pb && (M.var_pb[(size_t) v] & 3) == 2) continue;
+    if (r3max_splitmix64(sbase ^ (uint64_t) (uint32_t) v) & 1ULL) {
+      solver->phase(v);
+      if (per_var_first) {
+        r40_need_unphase[(size_t) v] = 1;
+        r40_unphase_remaining++;
+      } else {
+        r40_phased_vars.push_back(v);
+      }
+    }
+  }
+}
+
+void ShaProp::r3max_release_v_phases() {
+  if ((opt.r40_phase_release < 0 || kc2_eng.active()) && r40_unphase_remaining > 0) {
+    while (r40_unphase_cursor < trail_sz) {
+      const int v = trail_buf[r40_unphase_cursor++];
+      if (v > 0 && (size_t) v < r40_need_unphase.size() && r40_need_unphase[(size_t) v]) {
+        r40_need_unphase[(size_t) v] = 0;
+        r40_unphase_remaining--;
+        restore_var_phase(v);
+      }
+    }
+    while (r40_r3_unphase_cursor < r3max_trail.size()) {
+      const int v = r3max_trail[r40_r3_unphase_cursor++];
+      if (v > 0 && (size_t) v < r40_need_unphase.size() && r40_need_unphase[(size_t) v]) {
+        r40_need_unphase[(size_t) v] = 0;
+        r40_unphase_remaining--;
+        restore_var_phase(v);
+      }
+    }
+  }
+  const int rel_confl = (kc2_eng.active() && opt.kc2.px_release_confl > 0)
+                            ? opt.kc2.px_release_confl
+                            : (kc2_eng.active() ? 0 : opt.r40_phase_release);
+  if (r40_phases_released || r40_phased_vars.empty() || rel_confl <= 0) return;
+  const int64_t confl = solver->get_statistic_value("conflicts");
+  if (!r40_phase_confl_init) {
+    r40_phase_confl_init = true;
+    r40_phase_confl0 = confl;
+  }
+  if (confl - r40_phase_confl0 < (int64_t) rel_confl) return;
+  for (int v : r40_phased_vars) {
+    if ((size_t) v < r40_px_locked.size()) {
+      if (!r40_px_locked[(size_t) v]) continue;
+      r40_px_locked[(size_t) v] = 0;
+    }
+    restore_var_phase(v);
+  }
+  r40_phased_vars.clear();
+  r40_phases_released = true;
+  r40_px_released_at = confl;
+}
+
+bool ShaProp::attach_r3max(const Cnf &cnf, bool verify_xors, std::string &err) {
+  r40_nvars = cnf.nvars;
+  if (!opt.r3max_xor && !opt.r40_cone_prop && opt.topo_prior_path.empty() &&
+      !opt.r40_v_init_phase && opt.kc2.mode == Kc2Mode::OFF)
+    return true;
+  const size_t nro = (size_t) std::max(cnf.nvars, (int) M.var_pb.size() - 1) + 1u;
+  if (opt.r3max_xor) {
+    R3MaxXorOptions xopt = r3max_xor.options();
+    xopt.enable_ge = opt.r3max_xor_ge;
+    r3max_xor.set_options(xopt);
+    if (!r3max_xor.load_from_cnf(cnf, err)) return false;
+    if (verify_xors && r3max_xor.active()) {
+      if (!r3max_xor.verify_against_cnf(cnf, err)) return false;
+    }
+  }
+  if (opt.r40_cone_prop) {
+    r40_cone.init_from_model(M, cnf.nvars, opt.r40_cone_sh, opt.r40_dual_r17, &cnf,
+                             opt.r40_cone_b, opt.r40_mod_sigma);
+  }
+  if (!opt.topo_prior_path.empty()) {
+    TopoPriorConfig tcfg;
+    tcfg.apply_phases = opt.topo_phase;
+    tcfg.phase_release_confl = opt.topo_phase_release;
+    tcfg.enable_decide = opt.topo_decide;
+    tcfg.max_confl = opt.topo_max_confl;
+    topo_prior.set_config(tcfg);
+    if (!topo_prior.load(opt.topo_prior_path, cnf.nvars, err, &M)) return false;
+    if (dphase.size() < nro) dphase.resize(nro, -1);
+    if (static_dphase.size() < nro) static_dphase.resize(nro, -1);
+    topo_prior.apply_phases(solver, dphase);
+  }
+  r3max_has_extra_obs = false;
+  if (r3max_xor.active() || r40_cone.active() || topo_prior.decide_active()) {
+    const bool need_all_r3 = topo_prior.decide_active();
+    r3max_obs.assign(nro, 0);
+    r3max_val.assign(nro, 0);
+    r3max_rdesc.assign(nro, Desc());
+    auto observe = [&](int v) {
+      if (v <= 0 || (size_t) v >= nro) return;
+      const bool in_pb = ((size_t) v < M.var_pb.size() && M.var_pb[(size_t) v] >= 0);
+      if (!in_pb) solver->add_observed_var(v);
+      if (!in_pb || need_all_r3) {
+        r3max_obs[(size_t) v] = 1;
+        if (!in_pb) r3max_has_extra_obs = true;
+      }
+    };
+    if (r3max_xor.active())
+      for (int v : r3max_xor.observed_vars()) observe(v);
+    if (r40_cone.active())
+      for (int v : r40_cone.observed_vars()) observe(v);
+    if (need_all_r3) {
+      r3max_has_extra_obs = true;
+      for (size_t v = 1; v < M.var_pb.size() && v < nro; v++)
+        if (M.var_pb[v] >= 0) r3max_obs[v] = 1;
+      for (const TopoPriorEntry &e : topo_prior.entries()) observe(e.var);
+    }
+    if (r3max_xor.has_root_unsat() || r40_cone.has_root_unsat()) r3max_root_unsat_pending = true;
+  }
+  if (opt.kc2.mode != Kc2Mode::OFF) {
+    r40_phased_vars.clear();
+    r40_px_locked.assign((size_t) cnf.nvars + 1u, 0);
+    r40_phases_released = false;
+    r40_phase_confl_init = false;
+    r40_phase_confl0 = 0;
+    r40_px_locked_cnt = 0;
+    r40_px_released_at = -1;
+    Kc2Config kcfg = opt.kc2;
+    kcfg.seed = (uint32_t) opt.r40_seed;
+    std::vector<int8_t> init_sg;
+    kc2_eng.init_root(cnf, M, mask.data(), r3max_xor.active() ? &r3max_xor : nullptr,
+                      kcfg, init_sg, &static_forced_phase);
+    if (r40_need_unphase.size() < (size_t) cnf.nvars + 1u)
+      r40_need_unphase.resize((size_t) cnf.nvars + 1u, 0);
+    for (int v = 1; v <= cnf.nvars && (size_t) v < init_sg.size(); v++) {
+      if (init_sg[(size_t) v] == 0) continue;
+      if ((size_t) v < static_forced_phase.size() && static_forced_phase[(size_t) v] != 0) continue;
+      solver->phase(init_sg[(size_t) v] > 0 ? v : -v);
+      if (opt.kc2.protect_x_v0_lock && init_sg[(size_t) v] < 0) {
+        // Keep v=0 cavities & Zone A x=0 actively phase-locked past first assign (released on
+        // --kc2-px-release=N, KC-2 override, or daemon on_new_cube()).
+        r40_phased_vars.push_back(v);
+        r40_px_locked[(size_t) v] = 1;
+      } else if (opt.r40_phase_release != 0 && !r40_need_unphase[(size_t) v]) {
+        r40_need_unphase[(size_t) v] = 1;
+        r40_unphase_remaining++;
+      }
+    }
+    r40_px_locked_cnt = r40_phased_vars.size();
+  } else if (opt.r40_v_init_phase && opt.r40_phase_release != 0) {
+    r3max_apply_v_phases(cnf.nvars);
+  }
+  r3max_attached = r3max_active();
+  return true;
+}
+
+bool ShaProp::run_r3max_events(int kind) {
+  r3_ev_buf.clear();
+  bool any = false;
+  if (kind == 0) any = r3max_xor.propagate_2wl(r3_ev_buf);
+  else if (kind == 1) any = r40_cone.propagate(r3_ev_buf);
+  else any = r3max_xor.propagate_ge(r3_ev_buf);
+  if (!any || r3_ev_buf.empty()) return false;
+  // Conflict precedence: ignore preceding unit events if any conflict exists in this batch.
+  for (const R3PropEvent &ev : r3_ev_buf) {
+    if (ev.is_conflict) {
+      if (ev.clause.empty()) {
+        r3max_root_unsat_pending = true;
+        clear_queues();
+        return false;
+      }
+      stored_clause = ev.clause;
+      clear_queues();
+      Desc d;
+      d.type = RD_STORED;
+      pending.push_back({ev.lit ? ev.lit : ev.clause[0], d});
+      return true;
+    }
+  }
+  const uint8_t dtype = (kind == 1) ? (uint8_t) RD_R40_CONE : (uint8_t) RD_R3MAX_XOR;
+  for (const R3PropEvent &ev : r3_ev_buf) {
+    Desc d;
+    d.type = dtype;
+    d.id = ev.tag;
+    pending.push_back({ev.lit, d});
+  }
+  return !pending.empty();
+}
+
 void ShaProp::attach_fiber(FiberEngine *eng, int worker_id) {
   if (!eng || !eng->is_initialized()) return;
   fiber_tracker.reset(new FiberTracker(eng, worker_id));
@@ -588,7 +801,7 @@ bool ShaProp::cb_check_found_model(const std::vector<int> &model) {
   return true;
 }
 
-template <bool HAS_DELTA, bool HAS_JOINT, bool HAS_JD, bool SAVE_DPHASE>
+template <bool HAS_DELTA, bool HAS_EW, bool HAS_JOINT, bool HAS_JD, bool SAVE_DPHASE>
 void ShaProp::notify_assignment_fast(const std::vector<int> &lits) {
   const uint64_t t0 = ticks();
   const size_t nv = val.size();
@@ -634,6 +847,7 @@ void ShaProp::notify_assignment_fast(const std::vector<int> &lits) {
       if constexpr (HAS_JOINT) joint_touch(pb);
       if constexpr (HAS_JD) joint_delta_touch(pb);
       if constexpr (HAS_DELTA) delta_touch(pb, true);
+      if constexpr (HAS_EW) ew_touch(pb, true);
       const PbUseSpan s0 = pbu[pb], s1 = pbu[pb + 1];
       for (uint32_t i = s0.cb; i < s1.cb; i++) {
         const uint32_t c = pbc[i];
@@ -657,27 +871,56 @@ void ShaProp::notify_assignment_fast(const std::vector<int> &lits) {
 void ShaProp::notify_assignment(const std::vector<int> &lits) {
   if (__builtin_expect(fiber_tracker != nullptr, 0))
     fiber_tracker->notify_assignment(lits);
+  if (__builtin_expect(r3max_attached, 0)) {
+    if (r3max_xor.active()) r3max_xor.notify_assignments(lits);
+    if (r40_cone.active()) r40_cone.notify_assignments(lits);
+    if (r3max_has_extra_obs && !r3max_obs.empty()) {
+      const size_t nro = r3max_obs.size();
+      for (int lit : lits) {
+        const int v = lit < 0 ? -lit : lit;
+        if (v > 0 && (size_t) v < nro && r3max_obs[(size_t) v]) {
+          const int8_t s = lit > 0 ? 1 : -1;
+          if (r3max_val[(size_t) v] == s) continue;
+          if (r3max_val[(size_t) v]) die("r3max variable notified with both values");
+          r3max_val[(size_t) v] = s;
+          r3max_trail.push_back(v);
+        }
+      }
+    }
+  }
   if (!opt.propagate && !opt.decide && !opt.ww && !opt.char_profile
       && !opt.wc_prior && !opt.spectral_sat && opt.dir == PincerDir::DEFAULT
       && !opt.pincer_any() && !opt.seismic.active() && !need_wf && !need_ck
-      && opt.sw.mode == SW_NONE && !opt.automod_sha_carry_phase && !opt.nnue) return;
+      && opt.sw.mode == SW_NONE && !opt.automod_sha_carry_phase && !opt.nnue
+      && !r3max_attached) return;
   if (__builtin_expect(fast_notify_ok, 1)) {
     const bool hd = !M.deltas.empty();
+    const bool he = opt.use_ew && !M.ews.empty();
     const bool hj = opt.joint_mc;
     const bool hjd = opt.joint_delta;
-    if (!hd && !hj && !hjd) {
-      if (save_dphase_hot) notify_assignment_fast<false, false, false, true>(lits);
-      else notify_assignment_fast<false, false, false, false>(lits);
+    if (!hj && !hjd) {
+      if (!hd && !he) {
+        if (save_dphase_hot) notify_assignment_fast<false, false, false, false, true>(lits);
+        else notify_assignment_fast<false, false, false, false, false>(lits);
+        return;
+      }
+      if (hd && !he) {
+        if (save_dphase_hot) notify_assignment_fast<true, false, false, false, true>(lits);
+        else notify_assignment_fast<true, false, false, false, false>(lits);
+        return;
+      }
+      if (!hd && he) {
+        if (save_dphase_hot) notify_assignment_fast<false, true, false, false, true>(lits);
+        else notify_assignment_fast<false, true, false, false, false>(lits);
+        return;
+      }
+      if (save_dphase_hot) notify_assignment_fast<true, true, false, false, true>(lits);
+      else notify_assignment_fast<true, true, false, false, false>(lits);
       return;
     }
-    if (hd && hj && hjd) {
-      if (save_dphase_hot) notify_assignment_fast<true, true, true, true>(lits);
-      else notify_assignment_fast<true, true, true, false>(lits);
-      return;
-    }
-    if (hd && !hj && !hjd) {
-      if (save_dphase_hot) notify_assignment_fast<true, false, false, true>(lits);
-      else notify_assignment_fast<true, false, false, false>(lits);
+    if (hd && !he && hj && hjd) {
+      if (save_dphase_hot) notify_assignment_fast<true, false, true, true, true>(lits);
+      else notify_assignment_fast<true, false, true, true, false>(lits);
       return;
     }
   }
@@ -738,10 +981,16 @@ void ShaProp::notify_assignment(const std::vector<int> &lits) {
 void ShaProp::notify_new_decision_level() {
   if (__builtin_expect(fiber_tracker != nullptr, 0))
     fiber_tracker->notify_new_decision_level();
+  if (__builtin_expect(r3max_attached, 0)) {
+    if (r3max_xor.active()) r3max_xor.notify_new_decision_level();
+    if (r40_cone.active()) r40_cone.notify_new_decision_level();
+    if (!r3max_obs.empty()) r3max_lim.push_back(r3max_trail.size());
+  }
   if (!opt.propagate && !opt.decide && !opt.ww && !opt.char_profile
       && !opt.wc_prior && !opt.spectral_sat && opt.dir == PincerDir::DEFAULT
       && !opt.pincer_any() && !opt.seismic.active() && !need_wf && !need_ck
-      && opt.sw.mode == SW_NONE && !opt.automod_sha_carry_phase && !opt.nnue) return;
+      && opt.sw.mode == SW_NONE && !opt.automod_sha_carry_phase && !opt.nnue
+      && !r3max_attached) return;
   // the first decision: what is open now is the open characteristic
   if (opt.char_profile && !char_ready) char_snapshot();
   lim.push_back(trail_sz);
@@ -752,7 +1001,7 @@ void ShaProp::notify_new_decision_level() {
   }
 }
 
-template <bool HAS_DELTA>
+template <bool HAS_DELTA, bool HAS_EW>
 void ShaProp::notify_backtrack_fast(size_t new_level) {
   const uint64_t t0 = ticks();
   const size_t old_level = lim.size();
@@ -781,6 +1030,7 @@ void ShaProp::notify_backtrack_fast(size_t new_level) {
     if (nm != msk[pb]) {
       msk[pb] = nm;
       if constexpr (HAS_DELTA) delta_touch(pb, false);
+      if constexpr (HAS_EW) ew_touch(pb, false);
       const uint32_t ab = pbu[pb].ab, ae = pbu[pb + 1].ab;
       for (uint32_t i = ab; i < ae; i++) {
         const uint32_t u = pba[i];
@@ -797,6 +1047,7 @@ void ShaProp::notify_backtrack_fast(size_t new_level) {
   if (__builtin_expect(need_wf, 0)) wf_eng.on_backtrack(new_level);
   if (__builtin_expect(need_ck, 0)) ck_on_backtrack(old_level, new_level, popped_dec_var);
   if (__builtin_expect(opt.sw.mode != SW_NONE, 0)) sw_eng.on_backtrack(new_level, trail_sz, stats.sw);
+  if (r40_unphase_cursor > trail_sz) r40_unphase_cursor = trail_sz;
   clear_queues();
   stats.backtracks++;
   stats.ticks_notify += ticks() - t0;
@@ -805,14 +1056,33 @@ void ShaProp::notify_backtrack_fast(size_t new_level) {
 void ShaProp::notify_backtrack(size_t new_level) {
   if (__builtin_expect(fiber_tracker != nullptr, 0))
     fiber_tracker->notify_backtrack(new_level);
+  if (__builtin_expect(r3max_attached, 0)) {
+    if (r3max_xor.active()) r3max_xor.notify_backtrack(new_level);
+    if (r40_cone.active()) r40_cone.notify_backtrack(new_level);
+    if (topo_prior.active()) topo_prior.on_backtrack();
+    if (r3max_has_extra_obs && !r3max_obs.empty() && new_level < r3max_lim.size()) {
+      const size_t tgt = r3max_lim[new_level];
+      while (r3max_trail.size() > tgt) {
+        r3max_val[(size_t) r3max_trail.back()] = 0;
+        r3max_trail.pop_back();
+      }
+      r3max_lim.resize(new_level);
+      if (r40_r3_unphase_cursor > r3max_trail.size()) r40_r3_unphase_cursor = r3max_trail.size();
+    }
+  }
   if (!opt.propagate && !opt.decide && !opt.ww && !opt.char_profile
       && !opt.wc_prior && !opt.spectral_sat && opt.dir == PincerDir::DEFAULT
       && !opt.pincer_any() && !opt.seismic.active() && !need_wf && !need_ck
-      && opt.sw.mode == SW_NONE && !opt.automod_sha_carry_phase && !opt.nnue) return;
+      && opt.sw.mode == SW_NONE && !opt.automod_sha_carry_phase && !opt.nnue
+      && !r3max_attached) return;
   if (new_level >= lim.size()) return;
   if (__builtin_expect(fast_notify_ok && !opt.gauss, 1)) {
-    if (M.deltas.empty()) notify_backtrack_fast<false>(new_level);
-    else notify_backtrack_fast<true>(new_level);
+    const bool hd = !M.deltas.empty();
+    const bool he = opt.use_ew && !M.ews.empty();
+    if (!hd && !he) notify_backtrack_fast<false, false>(new_level);
+    else if (hd && !he) notify_backtrack_fast<true, false>(new_level);
+    else if (!hd && he) notify_backtrack_fast<false, true>(new_level);
+    else notify_backtrack_fast<true, true>(new_level);
     return;
   }
   uint64_t t0 = ticks();
@@ -859,7 +1129,7 @@ void ShaProp::notify_backtrack(size_t new_level) {
       mask[pb] = nm;
       if (opt.gauss) sys_touch(pb);
       if (!M.deltas.empty()) delta_touch(pb, false);
-      if (!M.ews.empty()) ew_touch(pb, false);
+      if (opt.use_ew && !M.ews.empty()) ew_touch(pb, false);
       const uint32_t ab = pb_use[pb].ab, ae = pb_use[pb + 1].ab;
       for (uint32_t i = ab; i < ae; i++) {
         const uint32_t u = pb_add[i];
@@ -883,6 +1153,7 @@ void ShaProp::notify_backtrack(size_t new_level) {
     nnue_bad_streak = 0;
     stats.ticks_nnue_update += ticks() - tn0;
   }
+  if (r40_unphase_cursor > trail_sz) r40_unphase_cursor = trail_sz;
   clear_queues();
   stats.backtracks++;
   stats.ticks_notify += ticks() - t0;
@@ -1153,6 +1424,12 @@ int ShaProp::update_adder(uint32_t a) {
     stats.chain_fwd_steps += fsteps;
     cd.fdirty = 0;
   }
+  if (opt.virt_conflict_only && fa.virt) {
+    cd.bneed = 0;
+    cd.bdirty = 0;
+    if (opt.selfcheck) check_adder(a);
+    return 0;
+  }
   if (bn) {
     cs.A[32] = cs.F[32];
     size_t before = pending.size();
@@ -1184,14 +1461,34 @@ int ShaProp::update_adder(uint32_t a) {
             alive_in = Fj;
           } else {
             uint64_t reach = 0, Aop = 0;
-            alive_in = step_bwd_full<false>(Fj, P, OK, reach, Aop);
+            alive_in = step_bwd_full<true>(Fj, P, OK, reach, Aop);
             if (__builtin_expect(!alive_in, 0)) die("carry-state sets are inconsistent");
+            const uint32_t zpb = fa.col[j].z;
+            if (zpb && (M.pb[zpb].f | M.pb[zpb].g | M.pb[zpb].d)) {
+              Mask nz, nt, nT;
+              extract_reach_masks(reach, nz, nt, nT);
+              if (nz != msk[zpb]) {
+                Desc d;
+                d.type = RD_ADD; d.id = a; d.lo = 0; d.hi = 31; d.col = (uint8_t) j;
+                emit((int) zpb, nz, d);
+              }
+            }
             if (__builtin_expect((P & ~Aop) != 0, 0)) emit_adder_operands(a, fa, j, Aop);
           }
         } else {
           uint64_t reach = 0, Aop = 0;
-          alive_in = step_bwd_slow<false>(Fj, P, OK, A1, reach, Aop);
+          alive_in = step_bwd_slow<true>(Fj, P, OK, A1, reach, Aop);
           if (__builtin_expect(!alive_in, 0)) die("carry-state sets are inconsistent");
+          const uint32_t zpb = fa.col[j].z;
+          if (zpb && (M.pb[zpb].f | M.pb[zpb].g | M.pb[zpb].d)) {
+            Mask nz, nt, nT;
+            extract_reach_masks(reach, nz, nt, nT);
+            if (nz != msk[zpb]) {
+              Desc d;
+              d.type = RD_ADD; d.id = a; d.lo = 0; d.hi = 31; d.col = (uint8_t) j;
+              emit((int) zpb, nz, d);
+            }
+          }
           if (__builtin_expect((P & ~Aop) != 0, 0)) emit_adder_operands(a, fa, j, Aop);
         }
         if (alive_in != cs.A[j]) {
@@ -1273,6 +1570,7 @@ void ShaProp::check_adder(uint32_t a) {
     F[j + 1] = step_fwd(F[j], S, ok);
     if (F[j + 1] != cs.F[j + 1]) die("selfcheck: F differs");
   }
+  if (opt.virt_conflict_only && ad.virt) return;
   A[32] = F[32];
   for (int j = 31; j >= 0; j--) {
     uint64_t G[2][2];
@@ -1680,6 +1978,12 @@ int ShaProp::update_ew(uint32_t e) {
     }
     cd.fdirty = 0;
   }
+  if (opt.ew_conflict_only) {
+    cd.bneed = 0;
+    cd.bdirty = 0;
+    if (opt.selfcheck) check_ew(e);
+    return 0;
+  }
   if (bn) {
     es.A[32] = es.F[32];
     const size_t before = pending.size();
@@ -1688,7 +1992,8 @@ int ShaProp::update_ew(uint32_t e) {
       const int j = 31 - __builtin_clz(bn);
       const uint32_t jbit = 1u << j;
       bn &= ~jbit;
-      const uint64_t Fj = es.F[j], A1 = es.A[j + 1];
+      const uint64_t Fj = es.F[j];
+      const uint64_t A1 = opt.ew_bwd_local ? es.F[j + 1] : es.A[j + 1];
       const Mask mz = msk[fe.col[j].z];
       if (!(bd & jbit) && es.lastF[j] == Fj && es.lastA1[j] == A1 && es.lastZ[j] == mz) continue;
       bd &= ~jbit;
@@ -1698,9 +2003,27 @@ int ShaProp::update_ew(uint32_t e) {
       const uint64_t Pj = es.P[j];
       uint64_t alive_in = 0, need_P = 0;
       Mask nz = 0;
-      ew_step_bwd(Fj, Pj, mz, A1, alive_in, need_P, nz);
+      const uint64_t q2p = Pj & ((Pj & ~COL0) >> 1);
+      const bool p_has_2x2 = (q2p & (q2p >> 8)) != 0;
+      bool bwd_trivial = false;
+      if (__builtin_expect(A1 == es.F[j + 1] && p_has_2x2, 1)) {
+        if (mz == 0xFu) {
+          bwd_trivial = true;
+        } else {
+          static constexpr uint64_t EW_C0 = 0x0000000041041041ULL;
+          const uint64_t q2f = Fj & ((Fj & ~EW_C0) >> 1);
+          if ((q2f & (q2f >> 6)) != 0) bwd_trivial = true;
+        }
+      }
+      if (bwd_trivial) {
+        alive_in = Fj;
+        need_P = Pj;
+        nz = mz;
+      } else {
+        ew_step_bwd(Fj, Pj, mz, A1, alive_in, need_P, nz);
+      }
       if (need_P != Pj || nz != mz) emit_ew_operands(e, fe, j, need_P, nz);
-      if (alive_in != es.A[j]) {
+      if (!opt.ew_bwd_local && alive_in != es.A[j]) {
         es.A[j] = alive_in;
         if (j > 0) bn |= 1u << (j - 1);
       }
@@ -1730,6 +2053,7 @@ void ShaProp::check_ew(uint32_t e) {
     F[j + 1] = ew_step_fwd(F[j], P[j], mask[c.z]);
     if (F[j + 1] != es.F[j + 1]) die("selfcheck: EW F differs");
   }
+  if (opt.ew_conflict_only || opt.ew_bwd_local) return;
   A[32] = F[32];
   for (int j = 31; j >= 0; j--) {
     uint64_t alive_in = 0, need_P = 0;
@@ -2879,6 +3203,33 @@ void ShaProp::on_new_cube(int first_step, int last_step, int cut_lo, int cut_hi)
     for (int v : polar_phased_vars) restore_var_phase(v);
     polar_phased_vars.clear();
   }
+  if (!r40_phased_vars.empty()) {
+    for (int v : r40_phased_vars) restore_var_phase(v);
+    r40_phased_vars.clear();
+  }
+  std::fill(r40_px_locked.begin(), r40_px_locked.end(), 0);
+  if (r40_unphase_remaining > 0) {
+    for (size_t v = 1; v < r40_need_unphase.size(); ++v) {
+      if (r40_need_unphase[v]) {
+        r40_need_unphase[v] = 0;
+        restore_var_phase((int) v);
+      }
+    }
+    r40_unphase_remaining = 0;
+  }
+  r40_unphase_cursor = 0;
+  r40_r3_unphase_cursor = 0;
+  r40_phases_released = false;
+  r40_phase_confl_init = false;
+  r40_phase_confl0 = 0;
+  r40_px_released_at = -1;
+  if (r3max_attached) {
+    if (kc2_eng.active()) kc2_eng.reset_cube();
+    if (topo_prior.has_phased_vars() || topo_prior.decide_active())
+      topo_prior.reset_cube(solver, dphase, static_dphase, static_forced_phase);
+    if (opt.r40_v_init_phase && opt.r40_phase_release > 0)
+      r3max_apply_v_phases(r40_nvars);
+  }
   // Permanent M1/M2 fix: restore full dynamic dphase snapshot across cube boundaries!
   dphase = static_dphase;
 
@@ -3047,8 +3398,10 @@ bool ShaProp::nnue_maybe_restart() {
   return false;
 }
 
-void ShaProp::seismic_on_learn(const std::vector<int> &lits) {
-  if (!opt.seismic.needs_learner()) return;
+void ShaProp::on_learn_clause(const std::vector<int> &lits) {
+  const bool need_s = opt.seismic.needs_learner();
+  const bool need_k = kc2_eng.active();
+  if (!need_s && !need_k) return;
   const size_t nlev = lim.size() + 1;
   if (lbd_seen.size() < nlev + 4) lbd_seen.resize(nlev + 64, 0);
   if (++lbd_epoch == 0) {
@@ -3069,7 +3422,12 @@ void ShaProp::seismic_on_learn(const std::vector<int> &lits) {
     }
   }
   if (lbd <= 0) lbd = 1;
-  seismic_eng.on_learn_clause(lbd, (int) lits.size(), lim.size(), stats.seismic);
+  if (need_s) seismic_eng.on_learn_clause(lbd, (int) lits.size(), lim.size(), stats.seismic);
+  if (need_k) kc2_eng.on_learn_clause(lits, lbd, M);
+}
+
+void ShaProp::seismic_on_learn(const std::vector<int> &lits) {
+  on_learn_clause(lits);
 }
 
 void ShaProp::detect_bridge_bounds() {
@@ -3867,6 +4225,47 @@ int ShaProp::pincer_decide() {
 }
 
 int ShaProp::cb_decide() {
+  const bool has_phased_rel = !r40_phased_vars.empty() &&
+      ((kc2_eng.active() && opt.kc2.px_release_confl > 0) ||
+       (!kc2_eng.active() && opt.r40_phase_release > 0));
+  if (__builtin_expect(has_phased_rel ||
+                       (r40_unphase_remaining > 0 && (opt.r40_phase_release < 0 || kc2_eng.active())), 0))
+    r3max_release_v_phases();
+  if (__builtin_expect(kc2_eng.active(), 0)) {
+    const int64_t confl = solver->get_statistic_value("conflicts");
+    std::vector<std::pair<int, int8_t>> kc_upd;
+    bool kc_rst = false;
+    if (kc2_eng.maybe_adapt(confl, lim.size(), trail_sz, (uint32_t) M.var_pb.size(), kc_upd, kc_rst)) {
+      if (r40_need_unphase.size() < (size_t) r40_nvars + 1u)
+        r40_need_unphase.resize((size_t) r40_nvars + 1u, 0);
+      for (const auto &kv : kc_upd) {
+        const int v = kv.first;
+        if (v <= 0 || v > r40_nvars) continue;
+        if ((size_t) v < static_forced_phase.size() && static_forced_phase[(size_t) v] != 0) continue;
+        if ((size_t) v < r40_px_locked.size()) r40_px_locked[(size_t) v] = 0;
+        solver->phase(kv.second > 0 ? v : -v);
+        if (opt.r40_phase_release != 0 && !r40_need_unphase[(size_t) v]) {
+          r40_need_unphase[(size_t) v] = 1;
+          r40_unphase_remaining++;
+        }
+      }
+      if (kc_rst && !lim.empty()) {
+        solver->force_backtrack(0);
+        return 0;
+      }
+    }
+    if (opt.kc2.mode == Kc2Mode::FULL) {
+      if (int lit = kc2_eng.decide_burst(confl, lim.size(), val)) return lit;
+    }
+  }
+  if (__builtin_expect(topo_prior.active(), 0)) {
+    const int64_t confl = solver->get_statistic_value("conflicts");
+    topo_prior.maybe_release_phases(solver, confl, static_forced_phase);
+    if (topo_prior.decide_active()) {
+      const std::vector<int8_t> &tv = !r3max_val.empty() ? r3max_val : val;
+      if (int lit = topo_prior.decide(tv, dphase, confl)) return lit;
+    }
+  }
   if (__builtin_expect(!bounds_ready && (opt.dir != PincerDir::DEFAULT || opt.wc_prior || opt.spectral_sat || opt.pincer_any() || opt.automod_sha_carry_phase), 0)) {
     detect_bridge_bounds();
     if (opt.dir != PincerDir::DEFAULT) dir_init_once();
@@ -3988,7 +4387,8 @@ void ShaProp::ww_init() {
     std::array<int, 32> a;
     for (int j = 0; j < 32; j++) {
       const PairBit &p = M.pb[pbs[j]];
-      if (!p.f || !p.g || !p.d || ww_of_pb[pbs[j]] >= 0) die("word-wise: a word without CNF variables");
+      if (!p.f || !p.g || !p.d || ww_of_pb[pbs[j]] >= 0)
+        die("word-wise: requires 3-variable (f,g,d) encoding (use --r40-preset / --topo-prior on (v,x) CNFs)");
       ww_of_pb[pbs[j]] = w << 5 | j;
       a[j] = pbs[j];
     }
@@ -4340,28 +4740,76 @@ int ShaProp::cb_propagate() {
   int res = 0;
   for (;;) {
     while (pending_head < pending.size()) {
+      // V5-L2: conflict/clash preemption — scan ahead when multiple events are queued so an
+      // already-falsified literal or RD_STORED conflict fires before redundant unit round-trips.
+      // Swap into pending[pending_head] (never skip pending_head to end!) so clear_queues()
+      // still re-dirties every unpopped entry on backtrack (preserving P1-1 invariant).
+      if (pending.size() - pending_head > 1u) {
+        size_t prio = SIZE_MAX;
+        for (size_t k = pending_head; k < pending.size(); ++k) {
+          const Pending &pk = pending[k];
+          if (pk.d.type == RD_STORED) { prio = k; break; }
+          if (prio != SIZE_MAX) continue;
+          const int kv = pk.lit < 0 ? -pk.lit : pk.lit;
+          const int8_t ks = pk.lit > 0 ? 1 : -1;
+          const bool kr3 = (pk.d.type == RD_R3MAX_XOR || pk.d.type == RD_R40_CONE);
+          const bool kin = ((size_t) kv < M.var_pb.size() && M.var_pb[(size_t) kv] >= 0);
+          const int8_t kc = (kr3 && !kin)
+              ? (((size_t) kv < r3max_val.size()) ? r3max_val[(size_t) kv] : 0)
+              : val[kv];
+          if (kc == -ks) prio = k;
+        }
+        if (prio != SIZE_MAX && prio != pending_head)
+          std::swap(pending[pending_head], pending[prio]);
+      }
       const Pending &p = pending[pending_head++];
       int v = p.lit < 0 ? -p.lit : p.lit;
       int8_t s = p.lit > 0 ? 1 : -1;
-      if (val[v] == s) continue; // the solver got there first
-      if (val[v]) {
+      if (p.d.type == RD_STORED) {
+        clash_lit = p.lit;
+        clash_desc = p.d;
+        char_clash = true;
+        res = p.lit;
+        goto done;
+      }
+      const bool is_r3 = (p.d.type == RD_R3MAX_XOR || p.d.type == RD_R40_CONE);
+      const bool in_pb = ((size_t) v < M.var_pb.size() && M.var_pb[(size_t) v] >= 0);
+      const int8_t cur_s = (is_r3 && !in_pb)
+          ? (((size_t) v < r3max_val.size()) ? r3max_val[(size_t) v] : 0)
+          : val[v];
+      if (cur_s == s) continue; // the solver got there first
+      if (cur_s) {
         // The implied literal is already false: a conflict.  The solver asks
         // for this clause at once; the variable's own descriptor (it may be
         // one of our earlier propagations) must stay untouched.
+        if (p.d.type == RD_R3MAX_XOR) r3max_xor.commit_clash(p.lit, p.d.id);
+        else if (p.d.type == RD_R40_CONE) r40_cone.commit_clash(p.lit, p.d.id);
         clash_lit = p.lit;
         clash_desc = p.d;
         char_clash = true; // for --char-profile: the next backtrack is this conflict's
-      } else
-        rdesc[v] = p.d;
+      } else {
+        if (is_r3) {
+          if (p.d.type == RD_R3MAX_XOR) r3max_xor.commit_unit(p.lit, p.d.id);
+          else r40_cone.commit_unit(p.lit, p.d.id);
+          r3max_rdesc[(size_t) v] = p.d;
+        } else {
+          if ((size_t) v < r3max_rdesc.size()) r3max_rdesc[(size_t) v].type = RD_NONE;
+          rdesc[v] = p.d;
+        }
+      }
       res = p.lit;
       goto done;
     }
     pending.clear();
     pending_head = 0;
-    if (run_fn3()) continue;
-    if (run_adders()) continue;
-    if (!M.deltas.empty() && run_deltas()) continue;
-    if (!M.ews.empty() && run_ews()) continue;
+    if (__builtin_expect(r3max_xor.has_2wl_work(), 0) && run_r3max_events(0)) continue;
+    if (opt.bitslice && run_fn3()) continue;
+    if (__builtin_expect(r40_cone.has_work(), 0) && run_r3max_events(1)) continue;
+    if (opt.chain && addq_sz && run_adders()) continue;
+    if (!M.deltas.empty() && deltaq_sz && run_deltas()) continue;
+    if (opt.use_ew && !M.ews.empty() && ewq_sz && run_ews()) continue;
+    if (__builtin_expect(r3max_xor.has_ge_work(), 0) && run_r3max_events(2)) continue;
+    if (r3max_root_unsat_pending) break;
     if (opt.joint_mc && run_joint_mc()) continue;
     if (opt.joint_delta && run_joint_delta()) continue;
     if (opt.gauss_stride2 && run_stride2()) continue;
@@ -4389,6 +4837,15 @@ bool ShaProp::cb_has_external_clause(bool &is_forgettable) {
     }
   }
   ext_from_fiber = false;
+  if ((r3max_root_unsat_pending || r3max_xor.has_root_unsat() || r40_cone.has_root_unsat()) &&
+      !r3max_root_unsat_emitted) {
+    r3max_root_unsat_emitted = true;
+    r3max_root_unsat_pending = false;
+    ext_clause.clear();
+    ext_pos = 0;
+    is_forgettable = false;
+    return true;
+  }
   // Promote bounded short minimized reason clauses (--keep-short-reasons=K) as
   // permanent external clauses at decision level 0 (after restarts).
   if (!short_reason_queue.empty() && lim.empty()) {
@@ -4463,8 +4920,8 @@ void ShaProp::char_snapshot() {
       }
       for (int j = 0; j < 32; j++) {
         const PairBit &p = M.pb[ws[k][j]];
-        if (!p.d || !p.f || !p.g) continue;
-        const int dv = val[p.d], fv = val[p.f], gv = val[p.g];
+        if (!p.d || !p.f) continue;
+        const int dv = val[p.d], fv = val[p.f], gv = p.g ? val[p.g] : 0;
         if (dv && (dv < 0 || fv || gv)) { // fixed already: the reference must agree
           const bool f1 = fv ? fv > 0 : gv < 0;
           if (ref[p.d] && ((dv > 0) != (ref[p.d] > 0) || (dv > 0 && ref[p.f] && f1 != (ref[p.f] > 0))))
@@ -4515,7 +4972,7 @@ ShaProp::CharState ShaProp::char_state() {
     uint32_t when = stamp[b.d], wrong_since = when;
     bool fixed = true, wrong = b.rd && diff != (b.rd > 0);
     if (diff) {
-      const int fv = val[b.f], gv = val[b.g];
+      const int fv = val[b.f], gv = b.g ? val[b.g] : 0;
       if (!fv && !gv) fixed = false; // a difference without a sign
       else {
         const uint32_t sign = fv && gv ? std::min(stamp[b.f], stamp[b.g]) : fv ? stamp[b.f] : stamp[b.g];
@@ -4661,24 +5118,27 @@ void ShaProp::explain_fn3(uint32_t ci, int target, std::vector<int> &true_lits) 
   const int pbs[4] = {c.in[0], c.in[1], c.in[2], c.out};
   int tv = target < 0 ? -target : target;
   uint32_t bound = UINT32_MAX;
+  int tpb = 0;
   int tslot = -1;
   Mask forbidden = 0;
   if (target) {
     bound = reason_bound(val[tv], target > 0 ? 1 : -1, stamp[tv]);
     int code = M.var_pb[tv];
+    tpb = code >> 2;
     for (int k = 0; k < 4; k++)
-      if (pbs[k] == (code >> 2)) tslot = k;
+      if (pbs[k] == tpb) tslot = k;
     if (tslot < 0) die("fn3 reason: target not in column");
     forbidden = ROLE_MASK[code & 3][target > 0 ? 0 : 1];
   }
   std::vector<Cand> cands;
   Mask m[4];
-  for (int k = 0; k < 4; k++) m[k] = mask_at(pbs[k], tv, bound, &cands, k);
+  for (int k = 0; k < 4; k++) {
+    m[k] = mask_at(pbs[k], tv, bound, &cands, k);
+    if (target && pbs[k] == tpb) m[k] &= forbidden;
+  }
   auto holds = [&]() {
     unsigned r = fn3_eval_fast(c.fn, m[0], m[1], m[2], m[3]);
-    if (!(r & 0xF)) return true;
-    if (!target) return false;
-    return (((r >> (4 * tslot)) & 15) & forbidden) == 0;
+    return (r & 0xF) == 0;
   };
   if (!holds()) die("fn3 reason does not reproduce");
   stats.reason_lits_before += cands.size();
@@ -4688,6 +5148,7 @@ void ShaProp::explain_fn3(uint32_t ci, int target, std::vector<int> &true_lits) 
       cands[i].keep = false;
       int k = cands[i].slot;
       Mask old = m[k], nm = M.base[pbs[k]];
+      if (target && pbs[k] == tpb) nm &= forbidden;
       for (const Cand &o : cands)
         if (o.keep && o.slot == k) nm &= ROLE_MASK[o.role][val[o.var] > 0];
       m[k] = nm;
@@ -4711,12 +5172,13 @@ void ShaProp::explain_adder(uint32_t a, int lo, int hi, int target, int hint_col
   Scratch &X = ex;
   int tv = target < 0 ? -target : target;
   uint32_t bound = UINT32_MAX;
+  uint32_t tpb = 0;
   int tslot = -1;
   Mask forbidden = M_ALL;
   if (target) {
     bound = reason_bound(val[tv], target > 0 ? 1 : -1, stamp[tv]);
     const int code = M.var_pb[tv];
-    const uint32_t tpb = (uint32_t) (code >> 2);
+    tpb = (uint32_t) (code >> 2);
     forbidden = ROLE_MASK[code & 3][target > 0 ? 0 : 1];
     auto find_in_col = [&](int j) -> int {
       const FastAdder::Col &c = fa.col[j];
@@ -4766,7 +5228,7 @@ void ShaProp::explain_adder(uint32_t a, int lo, int hi, int target, int hint_col
       const int pb = (int) pbs[s];
       const bool rev = s < 5 && (((neg >> s) & 1u) != 0);
       Mask bm = (s == 7 && !((hasT >> j) & 1u)) ? M_ZERO : M.base[pb];
-      if (j * 8 + s == tslot) bm &= forbidden;
+      if (target && pb == (int) tpb) bm &= forbidden;
       if (rev) bm = REV4[bm];
       X.base_m[j][s] = bm;
       Mask cur = bm;
@@ -5022,12 +5484,13 @@ void ShaProp::explain_ew(uint32_t e, int lo, int hi, int target, int hint_col, s
   const FastEw &fe = fews[e];
   int tv = target < 0 ? -target : target;
   uint32_t bound = UINT32_MAX;
+  uint32_t tpb = 0;
   int tslot = -1;
   Mask forbidden = M_ALL;
   if (target) {
     bound = reason_bound(val[tv], target > 0 ? 1 : -1, stamp[tv]);
     const int code = M.var_pb[tv];
-    const uint32_t tpb = (uint32_t) (code >> 2);
+    tpb = (uint32_t) (code >> 2);
     forbidden = ROLE_MASK[code & 3][target > 0 ? 0 : 1];
     auto find_in_col = [&](int j) -> int {
       for (int k = 0; k < 6; k++)
@@ -5063,7 +5526,7 @@ void ShaProp::explain_ew(uint32_t e, int lo, int hi, int target, int hint_col, s
       X.keep[j][k] = 0;
       const int pb = (k < 6) ? (int) col.op[k] : (int) col.z;
       Mask bm = M.base[(size_t) pb];
-      if (j * 8 + k == tslot) bm &= forbidden;
+      if (target && pb == (int) tpb) bm &= forbidden;
       X.base_m[j][k] = bm;
       Mask cur = bm;
       if (pb) {
@@ -5225,12 +5688,13 @@ void ShaProp::explain_delta(uint32_t d, int lo, int hi, int target, int hint_col
   const uint16_t neg = fd.neg;
   int tv = target < 0 ? -target : target;
   uint32_t bound = UINT32_MAX;
+  uint32_t tpb = 0;
   int tslot = -1;
   Mask forbidden = M_ALL;
   if (target) {
     bound = reason_bound(val[tv], target > 0 ? 1 : -1, stamp[tv]);
     const int code = M.var_pb[tv];
-    const uint32_t tpb = (uint32_t) (code >> 2);
+    tpb = (uint32_t) (code >> 2);
     forbidden = ROLE_MASK[code & 3][target > 0 ? 0 : 1];
     auto find_in_col = [&](int j) -> int {
       for (int k = 0; k < n; k++)
@@ -5270,7 +5734,7 @@ void ShaProp::explain_delta(uint32_t d, int lo, int hi, int target, int hint_col
       if (k >= n) { cur_m[j][k] = M_ZERO; continue; }
       const int pb = (int) col.op[k];
       Mask bm = M.base[(size_t) pb];
-      if (j * 16 + k == tslot) bm &= forbidden;
+      if (target && pb == (int) tpb) bm &= forbidden;
       X.base_m[j][k] = bm;
       Mask cur = bm;
       if (pb) {
@@ -5885,7 +6349,10 @@ void ShaProp::build_reason(int lit) {
   uint64_t t0 = ticks();
   int v = lit < 0 ? -lit : lit;
   const bool clash = lit == clash_lit;
-  const Desc d = clash ? clash_desc : rdesc[v];
+  const Desc d = clash ? clash_desc
+                       : (((size_t) v < r3max_rdesc.size() && r3max_rdesc[(size_t) v].type != RD_NONE)
+                              ? r3max_rdesc[(size_t) v]
+                              : (((size_t) v < rdesc.size()) ? rdesc[v] : Desc()));
   if (clash) clash_lit = 0;
   rbuf.clear();
   if (d.type == RD_STORED) {
@@ -5893,7 +6360,13 @@ void ShaProp::build_reason(int lit) {
   } else {
     explain_tl.clear();
     if (d.type == RD_FN3) explain_fn3(d.id, lit, explain_tl);
-    else if (d.type == RD_ADD) {
+    else if (d.type == RD_R3MAX_XOR) {
+      if (!r3max_xor.explain(lit, explain_tl, /*antecedents_only=*/true))
+        die("r3max_xor explain failed");
+    } else if (d.type == RD_R40_CONE) {
+      if (!r40_cone.explain(lit, explain_tl, /*antecedents_only=*/true))
+        die("r40_cone explain failed");
+    } else if (d.type == RD_ADD) {
       explain_adder(d.id, d.lo, d.hi, lit, (int) d.col, explain_tl);
       if (d.hi > d.lo) stats.reason_chain++;
     } else if (d.type == RD_DELTA) {
@@ -5953,8 +6426,10 @@ void ShaProp::build_reason(int lit) {
                        short_reason_seen.size() < MAX_SHORT_REASONS, 0)) {
     bool all_obs = true;
     for (int rl : rbuf) {
-      const size_t v = (size_t) (rl < 0 ? -(long) rl : (long) rl);
-      if (!v || v >= M.var_pb.size() || M.var_pb[v] < 0) { all_obs = false; break; }
+      const size_t rv = (size_t) (rl < 0 ? -(long) rl : (long) rl);
+      const bool in_pb = (rv > 0 && rv < M.var_pb.size() && M.var_pb[rv] >= 0);
+      const bool in_r3 = (rv > 0 && rv < r3max_obs.size() && r3max_obs[rv] != 0);
+      if (!in_pb && !in_r3) { all_obs = false; break; }
     }
     if (all_obs) {
       std::vector<int> key = rbuf;

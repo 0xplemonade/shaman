@@ -480,8 +480,7 @@ static bool build_blake3_model(const std::string &path, const Cnf &cnf, Model &m
       std::string kind_s, hast_s;
       int step = 0, n = 0;
       iss >> kind_s >> step >> n >> hast_s;
-      Adder ad;
-      std::memset(&ad, 0, sizeof(ad));
+      Adder ad{};
       ad.kind = kind_s.empty() ? 'A' : kind_s[0];
       ad.step = step;
       ad.n = n;

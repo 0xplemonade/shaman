@@ -43,7 +43,13 @@ $(BUILD)/carry_knife.o: $(SHAMAN_SRC)/carry_knife.cpp $(SHAMAN_SRC)/carry_knife.
 $(BUILD)/bangbang_switch.o: $(SHAMAN_SRC)/bangbang_switch.cpp $(SHAMAN_SRC)/bangbang_switch.hpp $(SHAMAN_SRC)/shaprop.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(INC) -c $< -o $@
 
-SHAMAN_OBJS := $(BUILD)/pairtab.o $(BUILD)/ew_adder.o $(BUILD)/shaprop.o $(BUILD)/wordwise.o $(BUILD)/model.o \
+$(BUILD)/r3max_prop.o: $(SHAMAN_SRC)/r3max_prop.cpp $(SHAMAN_SRC)/r3max_prop.hpp $(SHAMAN_SRC)/pairtab.hpp $(SHAMAN_SRC)/model.hpp | $(BUILD)
+	$(CXX) $(CXXFLAGS) $(INC) -c $< -o $@
+
+$(BUILD)/kc2_adaptive.o: $(SHAMAN_SRC)/kc2_adaptive.cpp $(SHAMAN_SRC)/kc2_adaptive.hpp $(SHAMAN_SRC)/r3max_prop.hpp $(SHAMAN_SRC)/pairtab.hpp $(SHAMAN_SRC)/model.hpp | $(BUILD)
+	$(CXX) $(CXXFLAGS) $(INC) -c $< -o $@
+
+SHAMAN_OBJS := $(BUILD)/pairtab.o $(BUILD)/ew_adder.o $(BUILD)/r3max_prop.o $(BUILD)/kc2_adaptive.o $(BUILD)/shaprop.o $(BUILD)/wordwise.o $(BUILD)/model.o \
                $(BUILD)/wavefront_mcao.o $(BUILD)/seismic_optics.o $(BUILD)/carry_knife.o $(BUILD)/bangbang_switch.o
 
 $(BUILD)/blake3_shaman: blake3_shaman.cpp $(SHAMAN_OBJS) $(CADICAL_A) | $(BUILD)

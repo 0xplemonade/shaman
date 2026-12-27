@@ -7,9 +7,11 @@
 #endif
 #include "carry_knife.hpp"
 #include "ew_adder.hpp"
+#include "kc2_adaptive.hpp"
 #include "model.hpp"
 #include "pincer_dir.hpp"
 #include "pincer_heuristics.hpp"
+#include "r3max_prop.hpp"
 #include "seismic_optics.hpp"
 #include "sha_nnue.hpp"
 #include "wavefront_mcao.hpp"
@@ -177,6 +179,28 @@ struct PropOptions {
   int nnue_cooldown = 32;         // minimum real conflicts between NNUE restarts (ZERO livelock!)
   int nnue_eval_every = 8;        // evaluate every N cb_decide calls
   int nnue_streak = 2;            // consecutive doomed evals required in adaptive mode
+  // 7. Generic shifted-round & R3_MAX_0G controls (configured via RoundProfile / CLI; all default OFF)
+  bool use_ew = true;                // --ew / --no-ew (disable 6-operand q_ew virtual adders in FAST preset)
+  bool ew_conflict_only = false;     // --ew-conflict-only (forward q_ew conflicts only, zero bwd units/reasons)
+  bool virt_conflict_only = false;   // --virt-conflict-only (forward q_ae conflicts only on virtual adders)
+  bool ew_bwd_local = false;         // --ew-bwd-local (1-column A1==F[j+1] local q_ew backward units only)
+  bool r3max_xor = false;            // --r3max-xor / --no-r3max-xor
+  bool r3max_xor_ge = true;          // --r3max-xor-ge / --no-r3max-xor-ge (online GE vs 2WL-only)
+  bool r40_cone_prop = false;        // --shift-cone / --r40-cone-prop
+  int r40_cone_sh = -1;              // --shift=SH / --r40-cone-sh=SH (-1 = auto)
+  int r40_cone_b = -1;               // --kick-bit=B (forwarded when explicitly set; -1 = CNF/meta auto)
+  bool r40_mod_sigma = false;        // --mod-sigma / --no-mod-sigma (opt-in c q_mod_sigma constraints; default off)
+  bool r40_dual_r17 = true;          // --no-dual-closure / --no-r40-dual-r17 disables DUAL_R_{17+sh}
+  std::string topo_prior_path;       // --topo-prior=FILE
+  bool topo_phase = true;            // --topo-phase / --no-topo-phase
+  int topo_phase_release = 16;       // --topo-phase-release=C
+  bool topo_decide = false;          // --topo-decide (OFF by default)
+  int topo_max_confl = 64;           // --topo-max-confl=C
+  bool r40_v_init_phase = false;     // set by --phase-init / --preset
+  bool r40_all_flip = false;         // --phase-init=all_flip / --r40-all-flip
+  int r40_phase_release = -1;        // --phase-release=first(-1)|0|C (default: per-var first-assign)
+  int r40_seed = 0;                  // worker seed for protect_x / all_flip init phase
+  Kc2Config kc2;                     // --phase-init=kc2 / --kc2=off|phase|full
   // --char-profile: at every conflict, count how much of the open state
   // characteristic is fixed (CharProfile).  It reads the trail and CaDiCaL's
   // conflict counter and returns nothing to the solver: the search is the
@@ -347,6 +371,13 @@ public:
   void notify_backtrack(size_t new_level) override;
   bool cb_check_found_model(const std::vector<int> &model) override;
   void attach_fiber(FiberEngine *eng, int worker_id = 0);
+  bool attach_r3max(const Cnf &cnf, bool verify_xors, std::string &err);
+  const R3MaxXorProp &r3max_xor_prop() const { return r3max_xor; }
+  const R40ConeProp &r40_cone_prop() const { return r40_cone; }
+  const TopoPrior &topo_prior_ref() const { return topo_prior; }
+  const Kc2Adaptive &kc2_ref() const { return kc2_eng; }
+  size_t r40_px_locked_count() const { return r40_px_locked_cnt; }
+  int64_t r40_px_released_confl() const { return r40_px_released_at; }
   int cb_decide() override;
   // Initial decision phase of variable v (+v true, -v false); default false.
   void set_decide_phase(int lit);
@@ -358,6 +389,7 @@ public:
   std::unique_ptr<FiberTracker> fiber_tracker;
   bool ext_from_fiber = false;
   void seismic_on_learn(const std::vector<int> &lits);
+  void on_learn_clause(const std::vector<int> &lits);
   void seismic_dump_diagnostics() const { seismic_eng.dump_diagnostics(stats.seismic); }
   void attach_switch_tracer(SwitchTracerHandle *h) { bind_switch_tracer(h, &sw_eng, &stats.sw); }
   bool ck_state_is_clean() const {
@@ -553,7 +585,8 @@ public:
 private:
   enum { RD_NONE = 0, RD_FN3 = 1, RD_ADD = 2, RD_STORED = 3, RD_GAUSS = 4,
          RD_DELTA = 5, RD_JOINT = 6, RD_STRIDE2 = 7, RD_EW = 8, RD_JOINT_DELTA = 9,
-         RD_M9_R10 = 10, RD_F1_R12 = 11, RD_DW27 = 12, RD_R18_DFA = 13, RD_M9_EX2048 = 14 };
+         RD_M9_R10 = 10, RD_F1_R12 = 11, RD_DW27 = 12, RD_R18_DFA = 13, RD_M9_EX2048 = 14,
+         RD_R3MAX_XOR = 15, RD_R40_CONE = 16 };
   // RD_GAUSS: id = XOR system, col = role, aux = the equations summed
   // RD_DELTA: id = DeltaRel index, lo..hi = window, col = hint column
   // RD_JOINT: id = JointGroup index, col = bit j (0..31)
@@ -594,6 +627,41 @@ private:
 
   // Stockfish-style 138ns SHA-NNUE-CF incremental board tracker (allocated ONLY when opt.nnue)
   std::vector<int16_t> pb_nnue_cell; // pb -> (t*3 + reg)*32 + bit in [0, 3840), or -1
+
+  // shaman v0.4.0-r40 standalone modules (U2/U3/U4 + seeded v-init phase)
+  R3MaxXorProp r3max_xor;
+  R40ConeProp r40_cone;
+  TopoPrior topo_prior;
+  Kc2Adaptive kc2_eng;
+  bool r3max_attached = false;
+  bool r3max_has_extra_obs = false;
+  bool r3max_root_unsat_pending = false;
+  bool r3max_root_unsat_emitted = false;
+  std::vector<uint8_t> r3max_obs;
+  std::vector<int8_t> r3max_val;
+  std::vector<int> r3max_trail;
+  std::vector<size_t> r3max_lim;
+  std::vector<Desc> r3max_rdesc;
+  std::vector<R3PropEvent> r3_ev_buf;
+  std::vector<int> r40_phased_vars;
+  std::vector<uint8_t> r40_px_locked;
+  std::vector<uint8_t> r40_need_unphase;
+  uint32_t r40_unphase_cursor = 0;
+  size_t r40_r3_unphase_cursor = 0;
+  size_t r40_unphase_remaining = 0;
+  bool r40_phases_released = false;
+  bool r40_phase_confl_init = false;
+  int64_t r40_phase_confl0 = 0;
+  size_t r40_px_locked_cnt = 0;
+  int64_t r40_px_released_at = -1;
+  int r40_nvars = 0;
+  bool r3max_active() const {
+    return r3max_xor.active() || r40_cone.active() || topo_prior.active() ||
+           kc2_eng.active() || !r40_phased_vars.empty() || r40_unphase_remaining > 0;
+  }
+  void r3max_apply_v_phases(int nvars);
+  void r3max_release_v_phases();
+  bool run_r3max_events(int kind); // 0=xor_2wl, 1=cone, 2=xor_ge
   std::unique_ptr<sha_nnue::Weights> nnue_weights;
   std::unique_ptr<sha_nnue::ShaNnueBoard<>> nnue_board;
   uint64_t nnue_dec_ctr = 0;
@@ -874,9 +942,9 @@ private:
   }
   static const Mask REV4[16];
   void touch(int pb);
-  template <bool HAS_DELTA, bool HAS_JOINT, bool HAS_JD, bool SAVE_DPHASE>
+  template <bool HAS_DELTA, bool HAS_EW, bool HAS_JOINT, bool HAS_JD, bool SAVE_DPHASE>
   void notify_assignment_fast(const std::vector<int> &lits);
-  template <bool HAS_DELTA>
+  template <bool HAS_DELTA, bool HAS_EW>
   void notify_backtrack_fast(size_t new_level);
   bool fast_notify_ok = false;
   bool save_dphase_hot = false;

@@ -49,7 +49,14 @@ static inline uint64_t ew_step_fwd(uint64_t Fin, uint64_t P, Mask mz) {
   // and P covers [0..5]x[0..5], then for any (co,co') in [0..5]^2 choosing c=p=co, c'=p'=co'
   // gives (p+c)>>1 = co and (p'+c')>>1 = co', so Fout == ALL_STATES is guaranteed!
   static constexpr uint64_t FULL_5X5 = 0x00003F3F3F3F3F3FULL;
-  if (Fin == ALL_STATES && mz == 0xFu && (P & FULL_5X5) == FULL_5X5) return ALL_STATES;
+  if (mz == 0xFu) {
+    if (Fin == ALL_STATES && (P & FULL_5X5) == FULL_5X5) return ALL_STATES;
+    static constexpr uint64_t LO_5X5 = 0x000000001F7DF7DFULL;
+    static constexpr uint64_t HI_5X5 = 0x0000000FBEFBEF80ULL;
+    static constexpr uint64_t P_1_6  = 0x007E7E7E7E7E7E00ULL;
+    if (Fin == LO_5X5 && P == FULL_5X5) return LO_5X5;
+    if (Fin == HI_5X5 && P == P_1_6) return HI_5X5;
+  }
 
   // Extract active p2 rows once (bitmask of 0..6) — avoids empty-row inner iterations!
   uint8_t prows[7];
