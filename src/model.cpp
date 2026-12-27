@@ -220,10 +220,23 @@ struct Builder {
 
 static const uint32_t AE_CONST = 0xFFFFFFFDu; // -3: three complemented operands
 
+static bool parse_hex_u32(const std::string &s, uint32_t &out) {
+  if (s.empty()) return false;
+  char *ep = nullptr;
+  errno = 0;
+  unsigned long v = strtoul(s.c_str(), &ep, 16);
+  if (errno || ep == s.c_str() || *ep != '\0' || v > 0xFFFFFFFFUL) return false;
+  out = (uint32_t) v;
+  return true;
+}
+
 static bool apply_q_directives(const Cnf &cnf, Model &m, std::string &err,
                                std::map<std::string, WordPB> &words,
                                std::map<int, int> &unified_pb,
                                std::map<std::pair<int, int>, int> &active_pb) {
+  std::map<int, int> diff1_pb;                    // v -> pb_id (base=0x6, g=~f)
+  std::map<std::pair<int, int>, int> vx_pb;       // (v, x) -> pb_id (base=M_ALL, g=v^x)
+  std::map<std::pair<int, int>, int> constf_pb;   // (f_bit 0|1, x) -> pb_id (base=0x5|0xA)
   auto virtual_pb = [&](Mask bm = M_ALL) -> int {
     int id = (int) m.pb.size();
     m.pb.push_back(PairBit());
@@ -241,6 +254,44 @@ static bool apply_q_directives(const Cnf &cnf, Model &m, std::string &err,
     if (mode == 2) { if (m.pb_u < 0) m.pb_u = virtual_pb(0x2); return m.pb_u; }
     if (m.pb_one < 0) m.pb_one = virtual_pb(0x8);
     return m.pb_one;
+  };
+  auto get_unified_pb = [&](int v) -> int {
+    auto it = unified_pb.find(v);
+    if (it != unified_pb.end()) return it->second;
+    int id = (int) m.pb.size();
+    m.pb.push_back(PairBit{v, 0, 0});
+    m.base.push_back(0x9); // M_EQ = {00, 11}
+    unified_pb[v] = id;
+    return id;
+  };
+  auto get_diff1_pb = [&](int v) -> int {
+    auto it = diff1_pb.find(v);
+    if (it != diff1_pb.end()) return it->second;
+    int id = (int) m.pb.size();
+    m.pb.push_back(PairBit{v, 0, 0});
+    m.base.push_back(0x6); // M_DIFF = {10, 01}
+    diff1_pb[v] = id;
+    return id;
+  };
+  auto get_vx_pb = [&](int v, int x) -> int {
+    auto key = std::make_pair(v, x);
+    auto it = vx_pb.find(key);
+    if (it != vx_pb.end()) return it->second;
+    int id = (int) m.pb.size();
+    m.pb.push_back(PairBit{v, 0, x});
+    m.base.push_back(M_ALL);
+    vx_pb[key] = id;
+    return id;
+  };
+  auto get_constf_pb = [&](int fbit, int x) -> int {
+    auto key = std::make_pair(fbit, x);
+    auto it = constf_pb.find(key);
+    if (it != constf_pb.end()) return it->second;
+    int id = (int) m.pb.size();
+    m.pb.push_back(PairBit{0, 0, x});
+    m.base.push_back(fbit ? 0xA : 0x5); // f=1 -> {10,11}=0xA, f=0 -> {00,01}=0x5
+    constf_pb[key] = id;
+    return id;
   };
   auto make_const_word = [&](uint32_t valL, uint32_t valR) -> WordPB {
     WordPB w{};
@@ -287,16 +338,23 @@ static bool apply_q_directives(const Cnf &cnf, Model &m, std::string &err,
           if (mode < 0 || mode > 3) { err = "bad const code in q_word '" + name + "'"; return false; }
           w[j] = const_pb(mode);
         } else if (fv[j] > 0 && gv[j] == fv[j]) {
-          auto it = unified_pb.find(fv[j]);
-          if (it != unified_pb.end()) {
-            w[j] = it->second;
-          } else {
-            int id = (int) m.pb.size();
-            m.pb.push_back(PairBit{fv[j], 0, 0});
-            m.base.push_back(0x9); // M_EQ = {00, 11}
-            unified_pb[fv[j]] = id;
-            w[j] = id;
+          w[j] = get_unified_pb(fv[j]);
+        } else if (fv[j] > 0 && gv[j] == -1 && dv[j] == 0) {
+          // (var v, const x=1) -> PairBit{v, 0, 0}, base=0x6 (g=~f)
+          w[j] = get_diff1_pb(fv[j]);
+        } else if (fv[j] > 0 && gv[j] == 0 && dv[j] > 0) {
+          // native (v, x) -> PairBit{v, 0, x}, base=M_ALL (g=f^d)
+          if (fv[j] == dv[j]) {
+            err = "q_word '" + name + "' has identical v and x variable " + std::to_string(fv[j]);
+            return false;
           }
+          w[j] = get_vx_pb(fv[j], dv[j]);
+        } else if (fv[j] == 0 && gv[j] == 0 && dv[j] > 0) {
+          // (const f=0, var x) -> PairBit{0, 0, x}, base=0x5 (g=d)
+          w[j] = get_constf_pb(0, dv[j]);
+        } else if (fv[j] == 0 && gv[j] == -4 && dv[j] > 0) {
+          // (const f=1, var x) -> PairBit{0, 0, x}, base=0xA (g=~d)
+          w[j] = get_constf_pb(1, dv[j]);
         } else if (fv[j] > 0 && gv[j] > 0) {
           auto key = std::make_pair(fv[j], gv[j]);
           auto it = active_pb.find(key);
@@ -315,18 +373,75 @@ static bool apply_q_directives(const Cnf &cnf, Model &m, std::string &err,
         }
       }
       words[name] = w;
+    } else if (cmd == "q_word_vx") {
+      // Sugar: c q_word_vx <name> v0..v31 | x0..x31
+      //   0 or -1 = const 0, -2 = const 1, -5 = virtual free bit (v only), >0 = CNF var
+      std::string name, sep1;
+      iss >> name;
+      int vv[32], xv[32];
+      for (int j = 0; j < 32; j++) iss >> vv[j];
+      iss >> sep1;
+      for (int j = 0; j < 32; j++) iss >> xv[j];
+      if (!iss || sep1 != "|") {
+        err = "bad q_word_vx syntax for '" + name + "'";
+        return false;
+      }
+      WordPB w{};
+      for (int j = 0; j < 32; j++) {
+        int v = vv[j], x = xv[j];
+        if (v == -5) {
+          if (x != -5) { err = "q_word_vx '" + name + "': -5 virtual requires x=-5"; return false; }
+          w[j] = virtual_pb(M_ALL);
+          continue;
+        }
+        bool vc = (v == 0 || v == -1 || v == -2);
+        bool xc = (x == 0 || x == -1 || x == -2);
+        if ((!vc && v < 0) || (!xc && x < 0)) {
+          err = "bad code in q_word_vx '" + name + "'";
+          return false;
+        }
+        int vbit = (v == -2) ? 1 : 0;
+        int xbit = (x == -2) ? 1 : 0;
+        if (vc && xc) {
+          int rbit = vbit ^ xbit;
+          w[j] = const_pb((vbit << 1) | rbit);
+        } else if (!vc && xc) {
+          w[j] = xbit ? get_diff1_pb(v) : get_unified_pb(v);
+        } else if (vc && !xc) {
+          w[j] = get_constf_pb(vbit, x);
+        } else {
+          if (v == x) {
+            err = "q_word_vx '" + name + "' has identical v and x variable " + std::to_string(v);
+            return false;
+          }
+          w[j] = get_vx_pb(v, x);
+        }
+      }
+      words[name] = w;
     } else if (cmd == "q_const") {
       std::string name, hexL, hexR;
       iss >> name >> hexL >> hexR;
-      if (!iss) { err = "bad q_const syntax"; return false; }
-      uint32_t vl = (uint32_t) std::stoul(hexL, nullptr, 16);
-      uint32_t vr = (uint32_t) std::stoul(hexR, nullptr, 16);
+      uint32_t vl = 0, vr = 0;
+      if (!iss || !parse_hex_u32(hexL, vl) || !parse_hex_u32(hexR, vr)) {
+        err = "bad q_const syntax";
+        return false;
+      }
       words[name] = make_const_word(vl, vr);
     } else if (cmd == "q_s0" || cmd == "q_s1" || cmd == "q_S0" || cmd == "q_S1") {
       std::string out_nm, in_nm;
       iss >> out_nm >> in_nm;
       WordPB ow{}, iw{};
       if (!get_word(out_nm, ow) || !get_word(in_nm, iw)) return false;
+      int meta_r = -1;
+      {
+        const std::string pfx = cmd.substr(2) + "_"; // s0_, s1_, S0_, S1_
+        if (out_nm.size() > pfx.size() && out_nm.compare(0, pfx.size(), pfx) == 0) {
+          char *ep = nullptr;
+          long rv = strtol(out_nm.c_str() + pfx.size(), &ep, 10);
+          if (ep != out_nm.c_str() + pfx.size() && *ep == '\0' && rv >= 0 && (size_t) rv < m.step_meta.size())
+            meta_r = (int) rv;
+        }
+      }
       XorSys xs{};
       for (int j = 0; j < 32; j++) {
         Fn3Col col{};
@@ -341,7 +456,15 @@ static bool apply_q_directives(const Cnf &cnf, Model &m, std::string &err,
           col.in[0] = iw[(j + 6) % 32]; col.in[1] = iw[(j + 11) % 32]; col.in[2] = iw[(j + 25) % 32];
         }
         col.out = ow[j];
-        xs.col[j] = (int) m.cols.size();
+        int cidx = (int) m.cols.size();
+        xs.col[j] = cidx;
+        if (meta_r >= 0) {
+          StepMeta &sm = m.step_meta[(size_t) meta_r];
+          if (cmd == "q_S0") sm.sg0_col[j] = cidx;
+          else if (cmd == "q_S1") sm.sg1_col[j] = cidx;
+          else if (cmd == "q_s0") sm.s0_col[j] = cidx;
+          else sm.s1_col[j] = cidx;
+        }
         m.cols.push_back(col);
       }
       m.xsys.push_back(xs);
@@ -350,10 +473,25 @@ static bool apply_q_directives(const Cnf &cnf, Model &m, std::string &err,
       iss >> out_nm >> x_nm >> y_nm >> z_nm;
       WordPB ow{}, xw{}, yw{}, zw{};
       if (!get_word(out_nm, ow) || !get_word(x_nm, xw) || !get_word(y_nm, yw) || !get_word(z_nm, zw)) return false;
+      int meta_r = -1;
+      {
+        const std::string pfx = (cmd == "q_ch") ? "Ch_" : "Maj_";
+        if (out_nm.size() > pfx.size() && out_nm.compare(0, pfx.size(), pfx) == 0) {
+          char *ep = nullptr;
+          long rv = strtol(out_nm.c_str() + pfx.size(), &ep, 10);
+          if (ep != out_nm.c_str() + pfx.size() && *ep == '\0' && rv >= 0 && (size_t) rv < m.step_meta.size())
+            meta_r = (int) rv;
+        }
+      }
       for (int j = 0; j < 32; j++) {
         Fn3Col col{};
         col.fn = (cmd == "q_ch") ? FN_CH : FN_MAJ;
         col.in[0] = xw[j]; col.in[1] = yw[j]; col.in[2] = zw[j]; col.out = ow[j];
+        int cidx = (int) m.cols.size();
+        if (meta_r >= 0) {
+          if (cmd == "q_ch") m.step_meta[(size_t) meta_r].ch_col[j] = cidx;
+          else m.step_meta[(size_t) meta_r].maj_col[j] = cidx;
+        }
         m.cols.push_back(col);
       }
     } else if (cmd == "q_add") {
@@ -460,7 +598,8 @@ static bool apply_q_directives(const Cnf &cnf, Model &m, std::string &err,
       WordPB ew{}, am4w{}, em4w{}, s1w{}, chw{}, ww{};
       if (!get_word(e_nm, ew) || !get_word(am4_nm, am4w) || !get_word(em4_nm, em4w) ||
           !get_word(s1_nm, s1w) || !get_word(ch_nm, chw) || !get_word(w_nm, ww)) return false;
-      uint32_t kval = (uint32_t) std::stoul(k_hex, nullptr, 16);
+      uint32_t kval = 0;
+      if (!parse_hex_u32(k_hex, kval)) { err = "bad K hex in q_ew"; return false; }
       WordPB kw = make_const_word(kval, kval);
       EwRel er{};
       er.step = step;
@@ -511,6 +650,9 @@ static bool apply_q_directives(const Cnf &cnf, Model &m, std::string &err,
       if (arr == "A" && idx >= 0 && (size_t) idx < m.A.size()) m.A[(size_t) idx] = tw;
       else if (arr == "E" && idx >= 0 && (size_t) idx < m.E.size()) m.E[(size_t) idx] = tw;
       else if (arr == "W" && idx >= 0 && (size_t) idx < m.W.size()) m.W[(size_t) idx] = tw;
+    } else if (cmd == "q_xor" || cmd == "q_xor_atom" || cmd == "q_meta" || cmd == "q_r40_meta" ||
+               cmd == "q_mod_sigma") {
+      // Parsed by r3max_prop / round_profile; accepted cleanly here.
     } else {
       err = "unknown quotient directive '" + cmd + "'";
       return false;
@@ -1111,30 +1253,220 @@ struct Verifier {
   const Cnf &cnf;
   std::vector<uint32_t> occ_begin, occ; // clauses by variable
   std::vector<int> loc;                 // var -> local index + 1
+  // Optional sound unit + binary-equivalence canonicalization (for quotient/vx models).
+  bool use_canon = false;
+  bool canon_unsat = false;
+  std::vector<int> canon_rep;           // 0 = constant, else positive canonical var
+  std::vector<uint8_t> canon_flip;      // if rep==0: const value 0|1; else var = rep ^ flip
+  std::vector<int> c_lits;
+  std::vector<uint32_t> c_begin;
   long checked = 0, failed = 0;
   std::string first_fail;
-  explicit Verifier(const Cnf &c) : cnf(c) {
+
+  static int find_rep(std::vector<int> &par, std::vector<uint8_t> &fl, int x) {
+    int p = 0;
+    while (par[(size_t) x] != x) {
+      p ^= fl[(size_t) x];
+      x = par[(size_t) x];
+    }
+    return (x << 1) | p;
+  }
+
+  void build_canon() {
+    const int n = cnf.nvars;
+    std::vector<int8_t> fix((size_t) n + 1, -1);
+    std::vector<int> par((size_t) n + 1, 0);
+    std::vector<uint8_t> fl((size_t) n + 1, 0);
+    for (int v = 1; v <= n; v++) par[(size_t) v] = v;
+    std::vector<int> q;
+    auto assign_lit = [&](int lit) {
+      int v = std::abs(lit);
+      int8_t want = lit > 0 ? 1 : 0;
+      if (fix[(size_t) v] == want) return;
+      if (fix[(size_t) v] != -1) { canon_unsat = true; return; }
+      fix[(size_t) v] = want;
+      q.push_back(v);
+    };
+    auto enc_lit = [](int l) -> uint32_t {
+      uint32_t v = (uint32_t) std::abs(l);
+      return (v << 1) | (l < 0 ? 1u : 0u);
+    };
+    auto enc_bin = [&](int a, int b) -> uint64_t {
+      uint32_t ea = enc_lit(a), eb = enc_lit(b);
+      if (ea > eb) std::swap(ea, eb);
+      return ((uint64_t) ea << 32) | (uint64_t) eb;
+    };
+    std::vector<uint64_t> bins;
+    std::vector<std::vector<std::pair<int, int>>> badj((size_t) n + 1);
+    for (size_t i = 0; i < cnf.nclauses(); i++) {
+      const int *l = &cnf.lits[cnf.begin[i]];
+      int a = l[0];
+      if (!a) { canon_unsat = true; return; }
+      int b = l[1];
+      if (!b) { assign_lit(a); continue; }
+      if (!l[2]) {
+        bins.push_back(enc_bin(a, b));
+        badj[(size_t) std::abs(a)].push_back({a, b});
+        if (std::abs(a) != std::abs(b)) badj[(size_t) std::abs(b)].push_back({b, a});
+      }
+    }
+    std::sort(bins.begin(), bins.end());
+    bins.erase(std::unique(bins.begin(), bins.end()), bins.end());
+    // Propagate unit clauses through binary clauses.
+    for (size_t qi = 0; qi < q.size() && !canon_unsat; qi++) {
+      int v = q[qi];
+      int8_t fv = fix[(size_t) v];
+      for (auto &e : badj[(size_t) v]) {
+        int self_lit = e.first, other = e.second;
+        bool self_true = (self_lit > 0) ? (fv == 1) : (fv == 0);
+        if (!self_true) assign_lit(other);
+        if (canon_unsat) return;
+      }
+    }
+    // Extract binary equivalences: (-a v b) & (a v -b) => a == b; (a v b) & (-a v -b) => a == -b.
+    auto has_bin = [&](int a, int b) {
+      uint64_t k = enc_bin(a, b);
+      return std::binary_search(bins.begin(), bins.end(), k);
+    };
+    auto merge_eq = [&](int va, int vb, uint8_t dflip) {
+      int ra_p = find_rep(par, fl, va), rb_p = find_rep(par, fl, vb);
+      int ra = ra_p >> 1, rb = rb_p >> 1;
+      uint8_t pa = (uint8_t) (ra_p & 1), pb = (uint8_t) (rb_p & 1);
+      if (ra == rb) {
+        if ((pa ^ pb) != dflip) canon_unsat = true;
+        return;
+      }
+      if (ra > rb) { std::swap(ra, rb); std::swap(pa, pb); }
+      par[(size_t) rb] = ra;
+      fl[(size_t) rb] = (uint8_t) (pa ^ pb ^ dflip);
+    };
+    for (uint64_t k : bins) {
+      uint32_t ea = (uint32_t) (k >> 32), eb = (uint32_t) k;
+      int a = (ea & 1u) ? -(int) (ea >> 1) : (int) (ea >> 1);
+      int b = (eb & 1u) ? -(int) (eb >> 1) : (int) (eb >> 1);
+      int va = std::abs(a), vb = std::abs(b);
+      if (va == vb) {
+        if (a == b) assign_lit(a);
+        continue;
+      }
+      if (has_bin(-a, -b)) {
+        // (a v b) & (-a v -b) => a != b => va == vb ^ ((a<0)==(b<0))
+        uint8_t diff = (uint8_t) (((a < 0) == (b < 0)) ? 1 : 0);
+        merge_eq(va, vb, diff);
+        if (canon_unsat) return;
+      }
+    }
+    // Propagate unit fixings across equivalence classes and re-run binary BCP.
+    canon_rep.assign((size_t) n + 1, 0);
+    canon_flip.assign((size_t) n + 1, 0);
+    std::vector<int8_t> rfix((size_t) n + 1, -1);
+    for (int v = 1; v <= n; v++) {
+      if (fix[(size_t) v] == -1) continue;
+      int rp = find_rep(par, fl, v);
+      int r = rp >> 1;
+      uint8_t p = (uint8_t) (rp & 1);
+      int8_t rv = (int8_t) (fix[(size_t) v] ^ p);
+      if (rfix[(size_t) r] != -1 && rfix[(size_t) r] != rv) { canon_unsat = true; return; }
+      rfix[(size_t) r] = rv;
+    }
+    for (int v = 1; v <= n; v++) {
+      int rp = find_rep(par, fl, v);
+      int r = rp >> 1;
+      uint8_t p = (uint8_t) (rp & 1);
+      if (rfix[(size_t) r] != -1) {
+        canon_rep[(size_t) v] = 0;
+        canon_flip[(size_t) v] = (uint8_t) (rfix[(size_t) r] ^ p);
+      } else {
+        canon_rep[(size_t) v] = r;
+        canon_flip[(size_t) v] = p;
+      }
+    }
+    // Build canonicalized clause list.
+    c_lits.reserve(cnf.lits.size());
+    c_begin.reserve(cnf.begin.size());
+    std::vector<int> cl;
+    for (size_t i = 0; i < cnf.nclauses(); i++) {
+      cl.clear();
+      bool taut = false;
+      for (const int *l = &cnf.lits[cnf.begin[i]]; *l; l++) {
+        int v = std::abs(*l);
+        int neg = (*l < 0) ? 1 : 0;
+        int r = canon_rep[(size_t) v];
+        uint8_t p = canon_flip[(size_t) v];
+        if (r == 0) {
+          if ((p ^ neg) == 1) { taut = true; break; }
+          continue;
+        }
+        int nl = (p ^ neg) ? -r : r;
+        bool dup = false;
+        for (int e : cl) {
+          if (e == nl) { dup = true; break; }
+          if (e == -nl) { taut = true; break; }
+        }
+        if (taut) break;
+        if (!dup) cl.push_back(nl);
+      }
+      if (taut) continue;
+      if (cl.empty()) { canon_unsat = true; return; }
+      c_begin.push_back((uint32_t) c_lits.size());
+      for (int e : cl) c_lits.push_back(e);
+      c_lits.push_back(0);
+    }
+  }
+
+  explicit Verifier(const Cnf &c, bool canon = false) : cnf(c), use_canon(canon) {
+    const std::vector<int> *plits = &cnf.lits;
+    const std::vector<uint32_t> *pbegin = &cnf.begin;
+    if (use_canon) {
+      build_canon();
+      if (!canon_unsat) {
+        plits = &c_lits;
+        pbegin = &c_begin;
+      }
+    }
     std::vector<uint32_t> cnt((size_t) c.nvars + 2, 0);
-    for (size_t i = 0; i < c.nclauses(); i++)
-      for (const int *l = &c.lits[c.begin[i]]; *l; l++) cnt[std::abs(*l) + 1]++;
+    for (size_t i = 0; i < pbegin->size(); i++)
+      for (const int *l = &(*plits)[(*pbegin)[i]]; *l; l++) cnt[std::abs(*l) + 1]++;
     occ_begin.assign((size_t) c.nvars + 2, 0);
     for (int v = 1; v <= c.nvars + 1; v++) occ_begin[v] = occ_begin[v - 1] + cnt[v];
     occ.resize(occ_begin[(size_t) c.nvars + 1]);
     std::vector<uint32_t> fill(occ_begin.begin(), occ_begin.end());
-    for (size_t i = 0; i < c.nclauses(); i++)
-      for (const int *l = &c.lits[c.begin[i]]; *l; l++) occ[fill[std::abs(*l)]++] = (uint32_t) i;
+    for (size_t i = 0; i < pbegin->size(); i++)
+      for (const int *l = &(*plits)[(*pbegin)[i]]; *l; l++) occ[fill[std::abs(*l)]++] = (uint32_t) i;
     loc.assign((size_t) c.nvars + 1, 0);
   }
   // Do the clauses over exactly these variables imply `rel` (a predicate on
-  // the assignment bitmask)?
+  // the assignment bitmask over `vars`)?
   template <class Rel> bool implied(const std::vector<int> &vars, Rel rel) {
+    if (use_canon && canon_unsat) { checked++; return true; }
+    const std::vector<int> &lits = use_canon ? c_lits : cnf.lits;
+    const std::vector<uint32_t> &begin = use_canon ? c_begin : cnf.begin;
     const int k = (int) vars.size();
-    for (int i = 0; i < k; i++) loc[vars[i]] = i + 1;
+    std::vector<int> rvars;
+    std::vector<int> map_idx((size_t) k, -1);
+    std::vector<uint8_t> map_flip((size_t) k, 0);
+    if (use_canon) {
+      for (int i = 0; i < k; i++) {
+        int v = vars[(size_t) i];
+        int r = canon_rep[(size_t) v];
+        map_flip[(size_t) i] = canon_flip[(size_t) v];
+        if (r == 0) { map_idx[(size_t) i] = -1; continue; }
+        int found = -1;
+        for (size_t q = 0; q < rvars.size(); q++) if (rvars[q] == r) { found = (int) q; break; }
+        if (found < 0) { found = (int) rvars.size(); rvars.push_back(r); }
+        map_idx[(size_t) i] = found;
+      }
+    } else {
+      rvars = vars;
+      for (int i = 0; i < k; i++) map_idx[(size_t) i] = i;
+    }
+    const int rk = (int) rvars.size();
+    for (int i = 0; i < rk; i++) loc[rvars[(size_t) i]] = i + 1;
     std::vector<std::pair<uint32_t, uint32_t>> cl; // (pos mask, neg mask)
-    for (int i = 0; i < k; i++) {
-      int v = vars[i];
+    for (int i = 0; i < rk; i++) {
+      int v = rvars[(size_t) i];
       for (uint32_t o = occ_begin[v]; o < occ_begin[v + 1]; o++) {
-        const int *l = &cnf.lits[cnf.begin[occ[o]]];
+        const int *l = &lits[begin[occ[o]]];
         if (std::abs(*l) != v) continue; // count each clause once: at its first literal
         uint32_t pos = 0, neg = 0;
         bool inside = true;
@@ -1147,13 +1479,24 @@ struct Verifier {
       }
     }
     bool ok = true;
-    for (uint32_t a = 0; a < (1u << k) && ok; a++) {
+    for (uint32_t a = 0; a < (1u << rk) && ok; a++) {
       bool sat = true;
       for (auto &c : cl)
         if (!((a & c.first) | (~a & c.second))) { sat = false; break; }
-      if (sat && !rel(a)) ok = false;
+      if (!sat) continue;
+      uint32_t oa = a;
+      if (use_canon) {
+        oa = 0;
+        for (int i = 0; i < k; i++) {
+          uint32_t bit = (map_idx[(size_t) i] < 0)
+                             ? (uint32_t) map_flip[(size_t) i]
+                             : (((a >> map_idx[(size_t) i]) & 1u) ^ (uint32_t) map_flip[(size_t) i]);
+          oa |= bit << i;
+        }
+      }
+      if (!rel(oa)) ok = false;
     }
-    for (int i = 0; i < k; i++) loc[vars[i]] = 0;
+    for (int i = 0; i < rk; i++) loc[rvars[(size_t) i]] = 0;
     checked++;
     if (!ok) failed++;
     return ok;
@@ -1166,7 +1509,12 @@ bool verify_model(const Cnf &cnf, const Model &m, std::string &report) {
     report = "invalid pair domains";
     return false;
   }
-  Verifier V(cnf);
+  const bool use_q_canon = m.is_quotient || m.q_pb_start > 0;
+  Verifier V(cnf, use_q_canon);
+  if (use_q_canon && V.canon_unsat) {
+    report = "model verification FAILED: quotient CNF is root-UNSAT under unit/equivalence closure";
+    return false;
+  }
   long q_virtual_unverified = 0;
   auto fail = [&](const std::string &what) { if (V.first_fail.empty()) V.first_fail = what; };
   // d = f xor g for every pair bit that has all three variables
@@ -1175,8 +1523,20 @@ bool verify_model(const Cnf &cnf, const Model &m, std::string &report) {
     if (m.is_quotient || (m.q_pb_start > 0 && i >= m.q_pb_start)) {
       if (!p.f && !p.g && !p.d) continue; // constant or virtual carry
       if (p.f && !p.g && !p.d) {
-        if (m.base[i] != 0x9) { V.failed++; fail("unified quotient/q pair bit must have base 0x9"); }
+        if (m.base[i] != 0x9 && m.base[i] != 0x6) {
+          V.failed++; fail("unified/anti-unified quotient/q pair bit must have base 0x9 or 0x6");
+        }
         continue;
+      }
+      if (!p.f && !p.g && p.d) {
+        if (m.base[i] != 0x5 && m.base[i] != 0xA) {
+          V.failed++; fail("const-f quotient/q pair bit must have base 0x5 or 0xA");
+        }
+        continue;
+      }
+      if (p.f && !p.g && p.d) {
+        if (m.base[i] != M_ALL) { V.failed++; fail("(v,x) quotient/q pair bit must have base M_ALL"); }
+        continue; // g is implicitly f xor d
       }
       if (!p.f || !p.g) { V.failed++; fail("quotient/q pair bit missing f or g"); continue; }
       if (m.base[i] != M_ALL) { V.failed++; fail("active quotient/q pair bit must have base M_ALL"); }
@@ -1194,40 +1554,109 @@ bool verify_model(const Cnf &cnf, const Model &m, std::string &report) {
     if (!V.implied({p.f, p.g, p.d}, [](uint32_t a) { return ((a ^ (a >> 1) ^ (a >> 2)) & 1) == 0; }))
       fail("d = f xor g not implied for variables " + std::to_string(p.f) + "," + std::to_string(p.g) + "," + std::to_string(p.d));
   }
+  struct SlotBind {
+    int f_idx = -1, d_idx = -1;
+    int cval = 0;
+    int flip = 0;
+    bool is_free = false;
+    int eval(uint32_t a) const {
+      if (f_idx >= 0 && d_idx >= 0) return (int) (((a >> f_idx) ^ (a >> d_idx) ^ flip) & 1u);
+      if (f_idx >= 0) return (int) (((a >> f_idx) ^ flip) & 1u);
+      if (d_idx >= 0) return (int) (((a >> d_idx) ^ flip) & 1u);
+      return cval;
+    }
+  };
+  auto add_var_idx = [](std::vector<int> &vars, int v) -> int {
+    for (size_t q = 0; q < vars.size(); q++) if (vars[q] == v) return (int) q;
+    vars.push_back(v);
+    return (int) vars.size() - 1;
+  };
+  auto bind_pb_slot = [&](std::vector<int> &vars, SlotBind &sb, int pb_id, int copy, bool allow_free) -> bool {
+    sb = SlotBind{};
+    if (pb_id == 0) { sb.cval = 0; return true; }
+    const PairBit &p = m.pb[(size_t) pb_id];
+    const Mask bm = m.base[(size_t) pb_id];
+    if (!p.f && !p.g && !p.d) {
+      if (bm == 0x1) sb.cval = 0;
+      else if (bm == 0x8) sb.cval = 1;
+      else if (bm == 0x2) sb.cval = copy ? 0 : 1; // k=1: (x=1, x'=0) = 'u'
+      else if (bm == 0x4) sb.cval = copy ? 1 : 0; // k=2: (x=0, x'=1) = 'n'
+      else if (bm == M_ALL && allow_free) sb.is_free = true;
+      else return false;
+      return true;
+    }
+    if (p.f && !p.g && !p.d) {
+      sb.f_idx = add_var_idx(vars, p.f);
+      sb.flip = (copy && bm == 0x6) ? 1 : 0;
+      return true;
+    }
+    if (!p.f && !p.g && p.d) {
+      if (copy == 0) {
+        sb.cval = (bm == 0xA) ? 1 : 0;
+      } else {
+        sb.d_idx = add_var_idx(vars, p.d);
+        sb.flip = (bm == 0xA) ? 1 : 0;
+      }
+      return true;
+    }
+    if (p.f && !p.g && p.d) {
+      sb.f_idx = add_var_idx(vars, p.f);
+      if (copy == 1) sb.d_idx = add_var_idx(vars, p.d);
+      return true;
+    }
+    if (p.f && p.g) {
+      sb.f_idx = add_var_idx(vars, copy ? p.g : p.f);
+      return true;
+    }
+    return false;
+  };
   // bit-slice functions, in each computation
   for (size_t c = 0; c < m.cols.size(); c++) {
     const Fn3Col &col = m.cols[c];
-    for (int copy = 0; copy < 2; copy++) {
+    bool has_vx = false;
+    {
+      const int pbs[4] = {col.in[0], col.in[1], col.in[2], col.out};
+      for (int id : pbs) {
+        if (id > 0 && (size_t) id < m.pb.size() && !m.pb[(size_t) id].g && m.pb[(size_t) id].d) {
+          has_vx = true;
+          break;
+        }
+      }
+    }
+    const int fn = col.fn;
+    if (has_vx) {
       std::vector<int> vars;
-      int idx[4] = {-1, -1, -1, -1};
-      int cval[4] = {0, 0, 0, 0};
-      auto bind = [&](int slot, int pb_id) {
-        if (pb_id == 0) { cval[slot] = 0; return; }
-        const PairBit &p = m.pb[(size_t) pb_id];
-        if (!p.f && !p.g && !p.d) {
-          Mask bm = m.base[(size_t) pb_id];
-          if (bm == 0x1) cval[slot] = 0;
-          else if (bm == 0x8) cval[slot] = 1;
-          else if (bm == 0x2) cval[slot] = copy ? 0 : 1; // k=1: (x=1, x'=0) = 'u'
-          else if (bm == 0x4) cval[slot] = copy ? 1 : 0; // k=2: (x=0, x'=1) = 'n'
-          return;
-        }
-        int v = (copy && p.g) ? p.g : p.f;
-        for (size_t q = 0; q < vars.size(); q++) {
-          if (vars[q] == v) { idx[slot] = (int) q; return; }
-        }
-        idx[slot] = (int) vars.size();
-        vars.push_back(v);
-      };
-      for (int k = 0; k < 3; k++) bind(k, col.in[k]);
-      bind(3, col.out);
-      int fn = col.fn;
+      SlotBind sbL[4], sbR[4];
+      bool b_ok = true;
+      for (int k = 0; k < 3; k++) {
+        b_ok = b_ok && bind_pb_slot(vars, sbL[k], col.in[k], 0, false);
+        b_ok = b_ok && bind_pb_slot(vars, sbR[k], col.in[k], 1, false);
+      }
+      b_ok = b_ok && bind_pb_slot(vars, sbL[3], col.out, 0, false);
+      b_ok = b_ok && bind_pb_slot(vars, sbR[3], col.out, 1, false);
+      if (!b_ok) { V.failed++; fail("bad pair bit in bit-slice column " + std::to_string(c)); continue; }
       bool ok = V.implied(vars, [&](uint32_t a) {
-        int x[4];
-        for (int k = 0; k < 4; k++) x[k] = idx[k] < 0 ? cval[k] : (int) (a >> idx[k] & 1);
-        return fn3_eval(fn, x[0], x[1], x[2]) == x[3];
+        int xL[4], xR[4];
+        for (int k = 0; k < 4; k++) { xL[k] = sbL[k].eval(a); xR[k] = sbR[k].eval(a); }
+        return fn3_eval(fn, xL[0], xL[1], xL[2]) == xL[3] &&
+               fn3_eval(fn, xR[0], xR[1], xR[2]) == xR[3];
       });
       if (!ok) fail("bit-slice column " + std::to_string(c) + " (fn " + std::to_string(fn) + ") not implied by the CNF");
+    } else {
+      for (int copy = 0; copy < 2; copy++) {
+        std::vector<int> vars;
+        SlotBind sb[4];
+        bool b_ok = true;
+        for (int k = 0; k < 3; k++) b_ok = b_ok && bind_pb_slot(vars, sb[k], col.in[k], copy, false);
+        b_ok = b_ok && bind_pb_slot(vars, sb[3], col.out, copy, false);
+        if (!b_ok) { V.failed++; fail("bad pair bit in bit-slice column " + std::to_string(c)); continue; }
+        bool ok = V.implied(vars, [&](uint32_t a) {
+          int x[4];
+          for (int k = 0; k < 4; k++) x[k] = sb[k].eval(a);
+          return fn3_eval(fn, x[0], x[1], x[2]) == x[3];
+        });
+        if (!ok) fail("bit-slice column " + std::to_string(c) + " (fn " + std::to_string(fn) + ") not implied by the CNF");
+      }
     }
   }
   // adder columns, in each computation
@@ -1277,49 +1706,29 @@ bool verify_model(const Cnf &cnf, const Model &m, std::string &report) {
         const bool hT = ad.hasT >> j & 1;
         if (m.is_quotient || ad.is_q) {
           std::vector<int> vars;
-          int idx[10];
-          int cval[10];
-          bool is_free[10];
-          for (int s = 0; s < 10; s++) { idx[s] = -1; cval[s] = 0; is_free[s] = false; }
-          auto bind_ad = [&](int slot, int pb_id, bool allow_free) {
-            if (pb_id == 0) { cval[slot] = 0; return; }
-            const PairBit &p = m.pb[(size_t) pb_id];
-            if (!p.f && !p.g && !p.d) {
-              Mask bm = m.base[(size_t) pb_id];
-              if (bm == 0x1) cval[slot] = 0;
-              else if (bm == 0x8) cval[slot] = 1;
-              else if (bm == 0x2) cval[slot] = copy ? 0 : 1;
-              else if (bm == 0x4) cval[slot] = copy ? 1 : 0;
-              else if (bm == M_ALL && allow_free) is_free[slot] = true; // virtual free carry
-              else { V.failed++; fail("bad constant/virtual pb in q_add"); }
-              return;
-            }
-            int v = (copy && p.g) ? p.g : p.f;
-            for (size_t q = 0; q < vars.size(); q++) {
-              if (vars[q] == v) { idx[slot] = (int) q; return; }
-            }
-            idx[slot] = (int) vars.size();
-            vars.push_back(v);
-          };
+          SlotBind sb[10];
           int nin = 0;
-          for (int k = 0; k < ad.n; k++) bind_ad(nin++, ad.op[k][j], false);
-          if (j >= 1) bind_ad(nin++, ad.t[j - 1], false);
-          if (j >= 2 && (ad.hasT >> (j - 2) & 1)) bind_ad(nin++, ad.T[j - 2], false);
+          bool b_ok = true;
+          for (int k = 0; k < ad.n; k++) b_ok = b_ok && bind_pb_slot(vars, sb[nin++], ad.op[k][j], copy, false);
+          if (j >= 1) b_ok = b_ok && bind_pb_slot(vars, sb[nin++], ad.t[j - 1], copy, false);
+          if (j >= 2 && (ad.hasT >> (j - 2) & 1)) b_ok = b_ok && bind_pb_slot(vars, sb[nin++], ad.T[j - 2], copy, false);
           const int z_s = nin++;
-          bind_ad(z_s, ad.z[j], false);
+          b_ok = b_ok && bind_pb_slot(vars, sb[z_s], ad.z[j], copy, false);
           const int t_s = nin++;
-          bind_ad(t_s, ad.t[j], true);
+          b_ok = b_ok && bind_pb_slot(vars, sb[t_s], ad.t[j], copy, true);
           const int T_s = hT ? nin++ : -1;
-          if (hT) bind_ad(T_s, ad.T[j], true);
+          if (hT) b_ok = b_ok && bind_pb_slot(vars, sb[T_s], ad.T[j], copy, true);
+          if (!b_ok) { V.failed++; fail("bad constant/virtual pb in q_add"); continue; }
+          if (vars.size() > 16) { q_virtual_unverified++; continue; }
           const int n_in = z_s;
           bool ok = V.implied(vars, [&](uint32_t a) {
             int S = 0;
-            for (int k = 0; k < n_in; k++) S += (idx[k] < 0) ? cval[k] : (int) ((a >> idx[k]) & 1);
-            int zbit = (idx[z_s] < 0) ? cval[z_s] : (int) ((a >> idx[z_s]) & 1);
-            int t0 = is_free[t_s] ? 0 : ((idx[t_s] < 0) ? cval[t_s] : (int) ((a >> idx[t_s]) & 1));
-            int t1 = is_free[t_s] ? 1 : t0;
-            int T0 = !hT ? 0 : (is_free[T_s] ? 0 : ((idx[T_s] < 0) ? cval[T_s] : (int) ((a >> idx[T_s]) & 1)));
-            int T1 = !hT ? 0 : (is_free[T_s] ? 1 : T0);
+            for (int k = 0; k < n_in; k++) S += sb[k].eval(a);
+            int zbit = sb[z_s].eval(a);
+            int t0 = sb[t_s].is_free ? 0 : sb[t_s].eval(a);
+            int t1 = sb[t_s].is_free ? 1 : t0;
+            int T0 = !hT ? 0 : (sb[T_s].is_free ? 0 : sb[T_s].eval(a));
+            int T1 = !hT ? 0 : (sb[T_s].is_free ? 1 : T0);
             for (int tv = t0; tv <= t1; tv++)
               for (int Tv = T0; Tv <= T1; Tv++)
                 if (S == zbit + 2 * tv + 4 * Tv) return true;
