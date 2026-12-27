@@ -29,3 +29,33 @@ patch -R -p1 -d third_party/cadical < patches/cadical_automod_v25.patch
 (cd third_party/cadical && make -j$(nproc))
 make clean && make -j$(nproc)
 ```
+
+## `cadical_ext_reason_fast.patch` (Optional: `C3` Fast External Reasons)
+
+This optional 134-line patch modifies 4 files in CaDiCaL 3.1.0 (`src/options.hpp`, `src/clause.cpp`, `src/minimize.cpp`, `src/shrink.cpp`) with **zero `src/cadical.hpp` changes** and is **100% disjoint** from `cadical_automod_v25.patch` (both compose cleanly in either order):
+- **`C3a` (`src/clause.cpp`):** Zero-allocation `O(1)` `gtab[lvl]` glue computation for external clauses (bit-exact, always active when patched).
+- **`C3b` (`extreasontier3=K`, default `0`):** Floors glue to `min(size - 1, max(tier1, tier2) + 1)` for forgettable external reasons with `size > K`. The `fast`, `prop`, and `focused` presets pass `extreasontier3=8` best-effort (`(void) S->set(...)`), so unpatched stock CaDiCaL 3.1.0 ignores it cleanly.
+- **`C3c` (`extminreasons=0|1`, default `1`):** Optionally skips external-reason materialization during clause minimize/shrink when set to `0` (keep default `1`: setting `0` increased learned-clause bloat and conflicts in A/B sweeps).
+
+### Applying and Building
+
+```bash
+# Apply automatically during fetch (idempotent):
+WITH_EXTFAST=1 ./scripts/fetch-deps.sh
+
+# Or apply both optional patches together in either order:
+WITH_V25=1 WITH_EXTFAST=1 ./scripts/fetch-deps.sh
+
+# Or apply manually against an existing third_party/cadical checkout:
+patch -p1 -d third_party/cadical < patches/cadical_ext_reason_fast.patch
+(cd third_party/cadical && ./configure && make -j$(nproc))
+make clean && make -j$(nproc)
+```
+
+To revert back to stock unmodified CaDiCaL 3.1.0:
+
+```bash
+patch -R -p1 -d third_party/cadical < patches/cadical_ext_reason_fast.patch
+(cd third_party/cadical && make -j$(nproc))
+make clean && make -j$(nproc)
+```

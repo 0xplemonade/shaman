@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Fetch and build the pinned dependencies into third_party/ (ignored by git).
 #   scripts/fetch-deps.sh              CaDiCaL 3.1.0 (needed to build)
-#   WITH_V25=1 scripts/fetch-deps.sh   apply optional AutoModSAT v25 patch (--sha-carry-phase / --automod-g3m1)
+#   WITH_V25=1 scripts/fetch-deps.sh     apply optional AutoModSAT v25 patch (--sha-carry-phase / --automod-g3m1)
+#   WITH_EXTFAST=1 scripts/fetch-deps.sh apply optional fast external-reason patch (gtab glue / extreasontier3 / extminreasons)
 #   WITH_DATA=1 scripts/fetch-deps.sh  also the published SHA-256 SAT encodings (~0.5 GB)
 #   WITH_ENCODER=1 scripts/fetch-deps.sh  also Saeed Nejati's collision encoder (tools/pairspec.py)
 set -euo pipefail
@@ -13,6 +14,10 @@ if [ ! -d third_party/cadical ]; then
 fi
 if [ "${WITH_V25:-0}" = 1 ] && [ ! -f third_party/cadical/src/automod_v25.hpp ]; then
   patch -p1 -d third_party/cadical < patches/cadical_automod_v25.patch
+  rm -f third_party/cadical/build/libcadical.a
+fi
+if [ "${WITH_EXTFAST:-0}" = 1 ] && ! grep -q 'extminreasons' third_party/cadical/src/options.hpp; then
+  patch -p1 -d third_party/cadical < patches/cadical_ext_reason_fast.patch
   rm -f third_party/cadical/build/libcadical.a
 fi
 if [ ! -f third_party/cadical/build/libcadical.a ]; then

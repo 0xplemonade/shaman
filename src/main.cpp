@@ -2,6 +2,7 @@
 #include "cadical.hpp"
 #include "g4_shm_blackboard.hpp"
 #include "model.hpp"
+#include "round_profile.hpp"
 #include "shaman_fiber_engine.hpp"
 #include "shaprop.hpp"
 #include <algorithm>
@@ -107,15 +108,19 @@ static bool read_literals(const std::string &path, int nvars, std::vector<int> &
 }
 
 // Number of input clauses the solver's assignment falsifies.
-static long falsified_clauses(CaDiCaL::Solver &S, const Cnf &cnf) {
+static long falsified_clauses(CaDiCaL::Solver &S, const Cnf &cnf,
+                              const std::vector<uint8_t> *flip_var = nullptr) {
   long bad = 0;
   bool sat = false;
   for (int l : cnf.lits) {
     if (!l) {
       if (!sat) bad++;
       sat = false;
-    } else if (!sat && S.val(l) == l)
-      sat = true;
+    } else if (!sat) {
+      const int v = std::abs(l);
+      const int fl = (flip_var && (size_t) v < flip_var->size() && (*flip_var)[(size_t) v]) ? -l : l;
+      if (S.val(fl) == fl) sat = true;
+    }
   }
   return bad;
 }
@@ -246,6 +251,36 @@ static bool parse_long_range(const char *s, long lo, long hi, long &out) {
   return true;
 }
 
+static uint64_t r40_splitmix64(uint64_t x) {
+  x += 0x9e3779b97f4a7c15ULL;
+  x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+  x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+  return x ^ (x >> 31);
+}
+
+// Strict 64-bit unsigned seed parser (decimal or 0x-hex) + CaDiCaL [0, 2e9] mapper.
+// Preserves 100% bit-exact seeds for all 0 <= s <= 2,000,000,000 while eliminating
+// atoi() UB and silent CaDiCaL clamping on seeds > 2e9 or multi-worker offsets.
+static bool parse_seed_u64(const char *s, uint64_t &out) {
+  if (!s || !*s) return false;
+  while (*s == ' ' || *s == '\t') ++s;
+  if (!*s || *s == '-') return false;
+  if (*s == '+') ++s;
+  if (!*s) return false;
+  char *ep = nullptr;
+  errno = 0;
+  const int base = (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) ? 16 : 10;
+  unsigned long long v = strtoull(s, &ep, base);
+  if (errno || ep == s || *ep != '\0') return false;
+  out = (uint64_t) v;
+  return true;
+}
+
+static inline int cadical_seed_from_u64(uint64_t s) {
+  constexpr uint64_t kCadicalMaxPlus1 = 2000000001ULL; // CaDiCaL OPTION(seed, 0, 0, 2e9)
+  return (s < kCadicalMaxPlus1) ? (int) s : (int) (r40_splitmix64(s) % kCadicalMaxPlus1);
+}
+
 // --char-profile: the counts, one histogram per line (CharProfile in
 // shaprop.hpp).  Every histogram is over the conflicts sampled.  The 17
 // buckets are sixteenths of the open bits (the last one: all of them); the
@@ -339,18 +374,32 @@ static bool read_clauses(const std::string &path, int nvars, std::vector<int> &o
 struct LearnedDump : CaDiCaL::Learner {
   enum { SIZES = 257 }; // the last entry: 256 literals and more
   CaDiCaL::Solver *S = nullptr;
+  ShaProp *seis_prop = nullptr;
   int max = 0;
+  bool keep_cur = false;
   std::vector<uint64_t> sizes;
   std::vector<int> lits;    // the kept clauses, each ended by 0
   std::vector<int64_t> at;  // per kept clause
+  std::vector<int> cur_seis;
   LearnedDump() : sizes(SIZES, 0) {}
   bool learning(int size) override {
     sizes[(size_t) (size >= SIZES ? SIZES - 1 : size < 0 ? 0 : size)]++;
-    if (size < 1 || size > max) return false;
-    at.push_back(S->get_statistic_value("conflicts"));
-    return true;
+    keep_cur = (size >= 1 && size <= max);
+    if (keep_cur) at.push_back(S->get_statistic_value("conflicts"));
+    if (seis_prop && size >= 1) {
+      cur_seis.clear();
+      if ((int) cur_seis.capacity() < size) cur_seis.reserve((size_t) size);
+      return true;
+    }
+    return keep_cur;
   }
-  void learn(int lit) override { lits.push_back(lit); }
+  void learn(int lit) override {
+    if (keep_cur) lits.push_back(lit);
+    if (seis_prop) {
+      if (lit) cur_seis.push_back(lit);
+      else seis_prop->on_learn_clause(cur_seis);
+    }
+  }
 };
 
 // --share: the workers' learned clauses of at most K literals, in the order
@@ -373,7 +422,7 @@ struct SeismicLearner : CaDiCaL::Learner {
   }
   void learn(int lit) override {
     if (lit) cur.push_back(lit);
-    else prop->seismic_on_learn(cur);
+    else prop->on_learn_clause(cur);
   }
 };
 
@@ -383,7 +432,8 @@ struct SeismicLearner : CaDiCaL::Learner {
 // Closes the common BCP blind spot where locking L == R (or L != R) via binary clauses
 // fails to unit-propagate D = 0 (or D = 1) through 4-clause XOR gates, feeding ShaProp
 // and --ew-adder all implied root D units automatically with 100% propositional soundness.
-static size_t emit_propositional_d_closure(const Cnf &cnf, CaDiCaL::Solver &S, bool log_msg) {
+static size_t emit_propositional_d_closure(const Cnf &cnf, CaDiCaL::Solver &S, bool log_msg,
+                                           const std::vector<uint8_t> *flip_var = nullptr) {
   auto enc_lit = [](int l) -> uint32_t {
     const uint32_t v = (uint32_t) (l < 0 ? -l : l);
     return (v << 1) | (l < 0 ? 1u : 0u);
@@ -486,7 +536,9 @@ static size_t emit_propositional_d_closure(const Cnf &cnf, CaDiCaL::Solver &S, b
   }
 
   for (int z : derived) {
-    S.add(z);
+    const int v = std::abs(z);
+    const int fz = (flip_var && (size_t) v < flip_var->size() && (*flip_var)[(size_t) v]) ? -z : z;
+    S.add(fz);
     S.add(0);
   }
   if (log_msg && !derived.empty()) {
@@ -632,7 +684,7 @@ struct ShareLearner : CaDiCaL::Learner {
       cur.push_back(lit);
       return;
     }
-    if (seis_prop) seis_prop->seismic_on_learn(cur);
+    if (seis_prop) seis_prop->on_learn_clause(cur);
     if ((int) cur.size() <= max) {
       std::lock_guard<std::mutex> g(sh->m);
       sh->clauses.push_back(cur);
@@ -933,7 +985,7 @@ static int run_daemon_shm_worker(
     const std::string &shm_path, int worker_id, int max_learn,
     const Cnf &cnf, const Model &model, bool have_model,
     const PropOptions &po, const CaDiCaL::AutoModV25Config &v25_cfg,
-    int seed, bool quiet,
+    uint64_t seed, bool quiet,
     const std::vector<int> &lemmas,
     const std::vector<int> &forced_phases,
     const std::vector<int> &decide_phases,
@@ -982,7 +1034,7 @@ static int run_daemon_shm_worker(
 
   CaDiCaL::Solver *S = new CaDiCaL::Solver;
   if (quiet) S->set("quiet", 1);
-  S->set("seed", seed + worker_id * 1009);
+  S->set("seed", cadical_seed_from_u64(seed + (uint64_t) worker_id * 1009ULL));
   S->set("congruence", 0);
   // Critical incremental assumption setting: prevent assumption levels from inflating clause LBD!
   S->set("glueassumptions", 1);
@@ -1253,12 +1305,14 @@ static int run_daemon_shm_worker(
           int pid = wp[b];
           if (pid <= 0 || pid >= (int) model.pb.size()) continue;
           const PairBit &pb = model.pb[pid];
-          bool merged_eq = (pb.d == 0 && pb.f > 0 && pb.f == pb.g);
+          bool merged_eq = (pb.d == 0 && pb.f > 0 && (pb.f == pb.g || model.base[pid] == 0x9));
+          bool merged_neq = (pb.d == 0 && pb.f > 0 && pb.g == 0 && model.base[pid] == 0x6);
 
           if (job.constraint_mode == 1u || job.constraint_mode == 2u) {
             // DiffOnly (and OuterOnly on outer steps): constrain ONLY XOR difference pb.d,
             // never concrete f/g polarity (R40-01 fix).
             if ((m4 & 0x6u) == 0u) { // subset of {'0','1'} -> diff == 0
+              if (merged_neq) { trivial_unsat = true; break; }
               if (pb.d > 0) add_lit(-pb.d);
             } else if ((m4 & 0x9u) == 0u) { // subset of {'n','u'} -> diff == 1
               if (merged_eq) { trivial_unsat = true; break; }
@@ -1269,6 +1323,7 @@ static int run_daemon_shm_worker(
             // Full / OuterOnly exact single-literal masks
             switch (m4) {
             case 0x1u: // '0'
+              if (merged_neq) { trivial_unsat = true; break; }
               if (pb.f > 0) add_lit(-pb.f);
               if (!merged_eq && pb.g > 0) add_lit(-pb.g);
               if (pb.d > 0) add_lit(-pb.d);
@@ -1286,11 +1341,13 @@ static int run_daemon_shm_worker(
               if (pb.d > 0) add_lit(pb.d);
               break;
             case 0x8u: // '1'
+              if (merged_neq) { trivial_unsat = true; break; }
               if (pb.f > 0) add_lit(pb.f);
               if (!merged_eq && pb.g > 0) add_lit(pb.g);
               if (pb.d > 0) add_lit(-pb.d);
               break;
             case 0x9u: // '='
+              if (merged_neq) { trivial_unsat = true; break; }
               if (pb.d > 0) add_lit(-pb.d);
               break;
             case 0x6u: // 'x'
@@ -1601,7 +1658,7 @@ static int run_inprocess_cube_bench(
   struct CubeItem {
     std::string id;
     double tlim = 6.0;
-    int seed = 1;
+    uint64_t seed = 1;
     int first = -1, last = -1, cut_lo = -1, cut_hi = -1;
     std::vector<int> lits;
     std::vector<std::vector<int>> extra_clauses;
@@ -1622,7 +1679,10 @@ static int run_inprocess_cube_bench(
     CubeItem it;
     it.id = fields[0];
     it.tlim = atof(fields[1].c_str());
-    it.seed = atoi(fields[2].c_str());
+    {
+      uint64_t sv = 1;
+      if (parse_seed_u64(fields[2].c_str(), sv)) it.seed = sv;
+    }
     it.first = atoi(fields[3].c_str());
     it.last = atoi(fields[4].c_str());
     it.cut_lo = atoi(fields[5].c_str());
@@ -1662,12 +1722,12 @@ static int run_inprocess_cube_bench(
     }
   };
 
-  auto init_solver = [&](int seed_val, CaDiCaL::Solver *&S, ShaProp *&prop,
+  auto init_solver = [&](uint64_t seed_val, CaDiCaL::Solver *&S, ShaProp *&prop,
                          SwitchTracerHandle *&sw_tr, SeismicLearner &slearn, BenchStop &bst) {
     S = new CaDiCaL::Solver();
     S->set("quiet", 1);
     S->set("congruence", 0);
-    if (seed_val) S->set("seed", seed_val);
+    if (seed_val) S->set("seed", cadical_seed_from_u64(seed_val));
     for (auto &kv : sets) S->set(kv.first.c_str(), kv.second);
     sw_tr = (have_model && po.sw.mode != SW_NONE) ? create_switch_tracer(S) : nullptr;
     S->resize(base_cnf.nvars);
@@ -1850,7 +1910,10 @@ static int run_inprocess_cnf_bench(
     j.id = f[0];
     j.cnf_path = f[1];
     j.tlim = atof(f[2].c_str());
-    j.seed = atoi(f[3].c_str());
+    {
+      uint64_t sv = 0;
+      if (parse_seed_u64(f[3].c_str(), sv)) j.seed = sv;
+    }
     j.collision = (f.size() >= 5) ? (f[4] == "collision") : need_collision;
     jobs.push_back(std::move(j));
   }
@@ -1901,7 +1964,7 @@ static int run_inprocess_cnf_bench(
     CaDiCaL::Solver S;
     S.set("quiet", 1);
     S.set("congruence", 0);
-    if (j.seed) S.set("seed", j.seed);
+    if (j.seed) S.set("seed", cadical_seed_from_u64(j.seed));
     for (auto &kv : sets) S.set(kv.first.c_str(), kv.second);
     SwitchTracerHandle *sw_tr = (have_model && po.sw.mode != SW_NONE) ? create_switch_tracer(&S) : nullptr;
     S.resize(cnf.nvars);
@@ -2044,6 +2107,14 @@ static bool parse_dump_at(const std::string &text, std::vector<uint64_t> &out) {
     else if (*q) return false;
   }
   return !out.empty();
+}
+
+static bool model_has_vx_pairbit(const Model &m) {
+  for (size_t i = 1; i < m.pb.size(); i++) {
+    const PairBit &p = m.pb[i];
+    if ((p.f && !p.g) || (!p.f && !p.g && p.d)) return true;
+  }
+  return false;
 }
 
 static void usage() {
@@ -2219,6 +2290,47 @@ static void usage() {
          "  --fiber-no-kat     skip boot-time KAT self-test (testing only)\n"
          "  --fiber-no-dedup   disable trunk dedup hashset (testing only)\n"
          "  --fiber-trust-plugin  allow s UNSATISFIABLE modulo plugin cuts/kicks (default: s UNKNOWN)\n"
+         "  --mode=M           round/family mode: auto (default), r39, r40, r41, r42, sfs, generic\n"
+         "  --sha-mode=M       runtime profile alias: auto, r39, r40, r40-px, r40-b31, r41,\n"
+         "                     r41-fuse28, r42, r42-fuse29, r43..r64, sfs, sfs-40..sfs-64, generic\n"
+         "  --rounds=R         override round count (1..64; e.g. 40, 41, 42..48)\n"
+         "  --sha-rounds=R / -r R  runtime alias for --rounds=R (1..64)\n"
+         "  --mod-sigma / --no-mod-sigma  opt-in/disable c q_mod_sigma constraints (default off)\n"
+         "  --shift=SH         override shifted-round offset sh=R-40 (-1=auto, 0..24)\n"
+         "  --kick-bit=B       override perturbation bit metadata (-1=auto, 0..31)\n"
+         "  --preset=P         solver preset: default, plain (Kissat --plain --phase=0 parity),\n"
+         "                     fast (low-overhead deltas+2WL q_xor+cone/dual), prop (full algebraic),\n"
+         "                     focused (prop + stabilize=0), turbo (prop + virt-conflict-only + v=0),\n"
+         "                     r39-m9 (R=39 Quotient-11R bundle)\n"
+         "  --bitslice / --no-bitslice  enable/disable XOR3/Ch/Maj bit-slice propagation\n"
+         "  --chain / --no-chain        enable/disable whole-addition carry-DP propagation\n"
+         "  --ew / --no-ew              enable/disable 6-operand virtual EW adder propagation\n"
+         "  --ew-conflict-only / --no-ew-conflict-only      forward q_ew conflicts only (skip bwd units/reasons)\n"
+         "  --ew-bwd-local / --no-ew-bwd-local              1-col A1==F[j+1] local q_ew backward units only\n"
+         "  --virt-conflict-only / --no-virt-conflict-only  forward q_ae conflicts only on virtual adders\n"
+         "  --r3max-xor / --no-r3max-xor        exact audited c q_xor / c q_xor_atom 2WL(+GE) propagator\n"
+         "  --r3max-xor-ge / --no-r3max-xor-ge  enable/disable online GF(2) Gauss-Jordan inside r3max-xor\n"
+         "  --shift-cone / --no-shift-cone      exact shifted b=31 cone + DUAL_R_{17+sh} closure propagator\n"
+         "  --dual-closure / --no-dual-closure  enable/disable DUAL_R_{17+sh} carry-DP inside shift-cone\n"
+         "  --phase-init=M     initial polarity seeding: off, protect_x, all_flip, kc2\n"
+         "  --phase-release=P  release seeded phases: first (per-var first assign, default), 0 (off), or C\n"
+         "  --kc2=M            online adaptive Keratoconus sculpting: off (default), phase, full\n"
+         "  --kc2-probe=C      KC-2 probe2 conflict checkpoint (default 512; probe1=C/2)\n"
+         "  --kc2-epoch=E      KC-2 stagnation Zone-C re-sculpt epoch in conflicts (default 2048)\n"
+         "  --kc2-preserve-v0 / --kc2-v-flip  preserve neutral v=0 cavity in KC-2 (default on)\n"
+         "  --kc2-px-lock / --no-kc2-px-lock  hybrid: phase-lock v=0 cavities & Zone A x=0 in KC-2 (default off)\n"
+         "  --kc2-px-release=N release --kc2-px-lock after N conflicts to standard kc2_v0 (0=never, default 0)\n"
+         "  --r40-preset[=M]   legacy alias for --preset=plain|prop|focused (defaults phase-init=protect_x)\n"
+         "  --r40-phase-release=C  legacy alias for --phase-release=C\n"
+         "  --r40-all-flip         legacy alias for --phase-init=all_flip\n"
+         "  --r40-cone-prop / --no-r40-cone-prop  legacy alias for --shift-cone / --no-shift-cone\n"
+         "  --r40-cone-sh=N        legacy alias for --shift=N\n"
+         "  --no-r40-dual-r17      legacy alias for --no-dual-closure\n"
+         "  --topo-prior=F     load topography/KC prior file (initial phases released after --topo-phase-release)\n"
+         "  --topo-phase / --no-topo-phase      apply/skip initial polarity hints from --topo-prior (default on)\n"
+         "  --topo-phase-release=C  release --topo-prior phases after C conflicts (default 16; 0=keep locked)\n"
+         "  --topo-decide / --no-topo-decide    enable opt-in --topo-prior cb_decide ordering (default off)\n"
+         "  --topo-max-confl=C conflict handoff budget for --topo-decide (default 64; 0=unlimited)\n"
          "  -q                 no CaDiCaL progress report\n");
 }
 
@@ -2238,10 +2350,12 @@ int main(int argc, char **argv) {
   po.forgettable = true;
   bool plain = false, auto_plain = false, verify = true, print_model = false, quiet = false, ae_relation = true;
   bool elim_e2 = false, dual_e2 = false, comp7 = false, ew_adder = false, w_elim = false, unsigned_fg_sym = false, diff_phase = false, prop_d = true;
+  RoundCliSpec rcli;
   bool ww_explicit = false;
   bool pincer_bits_explicit = false, polar_phase_explicit = false;
   bool need_collision = true;
-  int seed = 0, threads = 1, probe_rounds = 0;
+  uint64_t seed = 0;
+  int threads = 1, probe_rounds = 0;
   long probe_interval = 20000, conflict_limit = -1;
   std::string probe_set = "diff";
   std::vector<int> cores;
@@ -2249,10 +2363,11 @@ int main(int argc, char **argv) {
   std::vector<std::pair<std::string, int>> sets;
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
-    if (a == "--plain") plain = true;
+    if (a == "--plain") { plain = true; rcli.plain_explicit = true; }
     else if (a == "--auto-plain") auto_plain = true;
     else if (a == "--observe-only") po.propagate = false;
-    else if (a == "--no-bitslice") po.bitslice = false;
+    else if (a == "--bitslice") { po.bitslice = true; rcli.bitslice_explicit = true; }
+    else if (a == "--no-bitslice") { po.bitslice = false; rcli.bitslice_explicit = true; }
     else if (a == "--selfcheck") po.selfcheck = true;
     else if (a == "--ae") ae_relation = true;
     else if (a == "--no-ae") ae_relation = false;
@@ -2420,13 +2535,203 @@ int main(int argc, char **argv) {
     else if (a.rfind("--lemmas=", 0) == 0) lemmas_path = a.substr(9);
     else if (a.rfind("--share=", 0) == 0) share_max = atoi(a.c_str() + 8);
     else if (a.rfind("--keep=", 0) == 0) keep_max = atoi(a.c_str() + 7);
-    else if (a == "--no-chain") po.chain = false;
+    else if (a == "--chain") { po.chain = true; rcli.chain_explicit = true; }
+    else if (a == "--no-chain") { po.chain = false; rcli.chain_explicit = true; }
+    else if (a == "--ew") { po.use_ew = true; rcli.ew_explicit = true; }
+    else if (a == "--no-ew") { po.use_ew = false; rcli.ew_explicit = true; }
+    else if (a == "--ew-conflict-only") { po.ew_conflict_only = true; rcli.ew_conflict_only_explicit = true; }
+    else if (a == "--no-ew-conflict-only") { po.ew_conflict_only = false; rcli.ew_conflict_only_explicit = true; }
+    else if (a == "--ew-bwd-local") po.ew_bwd_local = true;
+    else if (a == "--no-ew-bwd-local") po.ew_bwd_local = false;
+    else if (a == "--virt-conflict-only") { po.virt_conflict_only = true; rcli.virt_conflict_only_explicit = true; }
+    else if (a == "--no-virt-conflict-only") { po.virt_conflict_only = false; rcli.virt_conflict_only_explicit = true; }
     else if (a == "--no-gauss") po.gauss = false;
     else if (a == "--gauss") po.gauss = true;
     else if (a == "--no-minimize") po.minimize = false;
-    else if (a == "--forgettable") po.forgettable = true;
-    else if (a == "--permanent-reasons") po.forgettable = false;
-    else if (a.rfind("--keep-short-reasons=", 0) == 0) po.keep_short_reasons = atoi(a.c_str() + 21);
+    else if (a.rfind("--mode=", 0) == 0) {
+      if (!parse_round_mode(a.substr(7), rcli.mode)) {
+        fprintf(stderr, "shaman: unknown --mode=%s (use auto, r39, r40, r41, r42, sfs, or generic)\n",
+                a.substr(7).c_str());
+        return 2;
+      }
+    }
+    else if (a.rfind("--sha-mode=", 0) == 0) {
+      std::string sm_err;
+      if (!parse_sha_mode(a.substr(11), rcli, sm_err)) {
+        fprintf(stderr, "shaman: %s\n", sm_err.c_str());
+        return 2;
+      }
+    }
+    else if (a == "--mod-sigma") { po.r40_mod_sigma = true; }
+    else if (a == "--no-mod-sigma") { po.r40_mod_sigma = false; }
+    else if (a.rfind("--rounds=", 0) == 0 || a.rfind("--sha-rounds=", 0) == 0 ||
+             (a == "-r" && i + 1 < argc) ||
+             (a.rfind("-r", 0) == 0 && a.size() > 2 && a[2] >= '0' && a[2] <= '9')) {
+      const char *rs = (a == "-r") ? argv[++i]
+                     : (a.rfind("--sha-rounds=", 0) == 0) ? (a.c_str() + 13)
+                     : (a.rfind("--rounds=", 0) == 0) ? (a.c_str() + 9)
+                     : (a.c_str() + 2);
+      long rv = 0;
+      if (!parse_long_range(rs, 1, 64, rv)) {
+        fprintf(stderr, "shaman: --rounds/--sha-rounds/-r must be an integer in 1..64\n");
+        return 2;
+      }
+      rcli.rounds_override = (int) rv;
+    }
+    else if (a == "-r") {
+      fprintf(stderr, "shaman: -r requires an integer argument in 1..64\n");
+      return 2;
+    }
+    else if (a.rfind("--shift=", 0) == 0) {
+      long sv = 0;
+      if (!parse_long_range(a.c_str() + 8, -1, 24, sv)) {
+        fprintf(stderr, "shaman: --shift must be an integer in -1..24\n");
+        return 2;
+      }
+      rcli.shift_override = (int) sv;
+      po.r40_cone_sh = (int) sv;
+    }
+    else if (a.rfind("--kick-bit=", 0) == 0) {
+      long bv = 0;
+      if (!parse_long_range(a.c_str() + 11, -1, 31, bv)) {
+        fprintf(stderr, "shaman: --kick-bit must be an integer in -1..31\n");
+        return 2;
+      }
+      rcli.kick_bit_override = (int) bv;
+    }
+    else if (a.rfind("--preset=", 0) == 0) {
+      if (!parse_solver_preset(a.substr(9), rcli.preset)) {
+        fprintf(stderr, "shaman: unknown --preset=%s (use default, plain, fast, prop, focused, turbo, or r39-m9)\n",
+                a.substr(9).c_str());
+        return 2;
+      }
+      rcli.preset_explicit = true;
+    }
+    else if (a == "--r40-preset") {
+      rcli.preset = SolverPreset::PROP;
+      rcli.preset_explicit = true;
+      if (!rcli.phase_init_explicit) {
+        rcli.phase_init = PhaseInitMode::PROTECT_X;
+        rcli.phase_init_explicit = true;
+      }
+    }
+    else if (a.rfind("--r40-preset=", 0) == 0) {
+      const std::string pm = a.substr(13);
+      if (pm != "plain" && pm != "prop" && pm != "focused") {
+        fprintf(stderr, "shaman: unknown --r40-preset=%s (use plain, prop, or focused)\n", pm.c_str());
+        return 2;
+      }
+      parse_solver_preset(pm, rcli.preset);
+      rcli.preset_explicit = true;
+      if (!rcli.phase_init_explicit) {
+        rcli.phase_init = PhaseInitMode::PROTECT_X;
+        rcli.phase_init_explicit = true;
+      }
+    }
+    else if (a.rfind("--phase-init=", 0) == 0) {
+      if (!parse_phase_init_mode(a.substr(13), rcli.phase_init)) {
+        fprintf(stderr, "shaman: unknown --phase-init=%s (use off, protect_x, all_flip, or kc2)\n",
+                a.substr(13).c_str());
+        return 2;
+      }
+      rcli.phase_init_explicit = true;
+    }
+    else if (a.rfind("--kc2=", 0) == 0) {
+      if (!parse_kc2_mode(a.substr(6), po.kc2.mode)) {
+        fprintf(stderr, "shaman: unknown --kc2=%s (use off, phase, or full)\n", a.substr(6).c_str());
+        return 2;
+      }
+      rcli.kc2_explicit = true;
+      if (po.kc2.mode != Kc2Mode::OFF && !rcli.phase_init_explicit) {
+        rcli.phase_init = PhaseInitMode::KC2;
+        rcli.phase_init_explicit = true;
+      }
+    }
+    else if (a.rfind("--kc2-probe=", 0) == 0) {
+      long cv = 0;
+      if (!parse_long_range(a.c_str() + 12, 16, 100000000L, cv)) {
+        fprintf(stderr, "shaman: --kc2-probe must be an integer in 16..100000000\n");
+        return 2;
+      }
+      po.kc2.probe2_confl = (int) cv;
+      po.kc2.probe1_confl = std::max(8, (int) cv / 2);
+    }
+    else if (a.rfind("--kc2-epoch=", 0) == 0) {
+      long ev = 0;
+      if (!parse_long_range(a.c_str() + 12, 0, 100000000L, ev)) {
+        fprintf(stderr, "shaman: --kc2-epoch must be an integer >= 0\n");
+        return 2;
+      }
+      po.kc2.epoch_confl = (int) ev;
+    }
+    else if (a == "--kc2-preserve-v0") po.kc2.preserve_v_zero = true;
+    else if (a == "--kc2-v-flip") po.kc2.preserve_v_zero = false;
+    else if (a == "--kc2-px-lock") { po.kc2.protect_x_v0_lock = true; po.kc2.preserve_v_zero = true; }
+    else if (a == "--no-kc2-px-lock") po.kc2.protect_x_v0_lock = false;
+    else if (a.rfind("--kc2-px-release=", 0) == 0 || a == "--kc2-px-release") {
+      const char *vs = (a == "--kc2-px-release") ? ((i + 1 < argc) ? argv[++i] : nullptr) : (a.c_str() + 17);
+      long rv = 0;
+      if (!vs || !parse_long_range(vs, 0, 100000000L, rv)) {
+        fprintf(stderr, "shaman: --kc2-px-release must be an integer in 0..100000000\n");
+        return 2;
+      }
+      po.kc2.px_release_confl = (int) rv;
+      if (rv > 0) { po.kc2.protect_x_v0_lock = true; po.kc2.preserve_v_zero = true; }
+    }
+    else if (a.rfind("--phase-release=", 0) == 0) {
+      const std::string pr = a.substr(16);
+      if (pr == "first") {
+        rcli.phase_release = -1;
+      } else {
+        long cv = 0;
+        if (!parse_long_range(pr.c_str(), -1, 1000000000L, cv)) {
+          fprintf(stderr, "shaman: --phase-release must be 'first', 0, or a positive integer\n");
+          return 2;
+        }
+        rcli.phase_release = (int) cv;
+      }
+      rcli.phase_release_explicit = true;
+    }
+    else if (a.rfind("--r40-phase-release=", 0) == 0) {
+      long cv = 0;
+      if (!parse_long_range(a.c_str() + 20, -1, 1000000000L, cv)) {
+        fprintf(stderr, "shaman: --r40-phase-release must be an integer >= -1\n");
+        return 2;
+      }
+      rcli.phase_release = (int) cv;
+      rcli.phase_release_explicit = true;
+    }
+    else if (a == "--r40-all-flip") {
+      rcli.phase_init = PhaseInitMode::ALL_FLIP;
+      rcli.phase_init_explicit = true;
+    }
+    else if (a == "--r3max-xor") { po.r3max_xor = true; rcli.r3max_xor_explicit = true; }
+    else if (a == "--no-r3max-xor") { po.r3max_xor = false; rcli.r3max_xor_explicit = true; }
+    else if (a == "--r3max-xor-ge") { po.r3max_xor_ge = true; rcli.r3max_xor_ge_explicit = true; }
+    else if (a == "--no-r3max-xor-ge") { po.r3max_xor_ge = false; rcli.r3max_xor_ge_explicit = true; }
+    else if (a == "--shift-cone" || a == "--r40-cone-prop") { po.r40_cone_prop = true; rcli.shift_cone_explicit = true; }
+    else if (a == "--no-shift-cone" || a == "--no-r40-cone-prop") { po.r40_cone_prop = false; rcli.shift_cone_explicit = true; }
+    else if (a.rfind("--r40-cone-sh=", 0) == 0) {
+      long sv = 0;
+      if (!parse_long_range(a.c_str() + 14, -1, 24, sv)) {
+        fprintf(stderr, "shaman: --r40-cone-sh must be an integer in -1..24\n");
+        return 2;
+      }
+      rcli.shift_override = (int) sv;
+      po.r40_cone_sh = (int) sv;
+    }
+    else if (a == "--dual-closure") { po.r40_dual_r17 = true; rcli.dual_closure_explicit = true; }
+    else if (a == "--no-dual-closure" || a == "--no-r40-dual-r17") { po.r40_dual_r17 = false; rcli.dual_closure_explicit = true; }
+    else if (a.rfind("--topo-prior=", 0) == 0) po.topo_prior_path = a.substr(13);
+    else if (a == "--topo-phase") po.topo_phase = true;
+    else if (a == "--no-topo-phase") po.topo_phase = false;
+    else if (a.rfind("--topo-phase-release=", 0) == 0) po.topo_phase_release = atoi(a.c_str() + 21);
+    else if (a == "--topo-decide") po.topo_decide = true;
+    else if (a == "--no-topo-decide") po.topo_decide = false;
+    else if (a.rfind("--topo-max-confl=", 0) == 0) po.topo_max_confl = atoi(a.c_str() + 17);
+    else if (a == "--forgettable") { po.forgettable = true; rcli.forgettable_explicit = true; }
+    else if (a == "--permanent-reasons") { po.forgettable = false; rcli.forgettable_explicit = true; }
+    else if (a.rfind("--keep-short-reasons=", 0) == 0) { po.keep_short_reasons = atoi(a.c_str() + 21); rcli.keep_short_explicit = true; }
     else if (a == "--no-verify-model") verify = false;
     else if (a == "--model") print_model = true;
     else if (a.rfind("--assume=", 0) == 0) assume_path = a.substr(9);
@@ -2435,7 +2740,16 @@ int main(int argc, char **argv) {
     else if (a == "--expect=collision") need_collision = true;
     else if (a == "--expect=replay") need_collision = false;
     else if (a == "-q") quiet = true;
-    else if (a.rfind("--seed=", 0) == 0) seed = atoi(a.c_str() + 7);
+    else if (a.rfind("--seed=", 0) == 0) {
+      if (!parse_seed_u64(a.c_str() + 7, seed)) {
+        fprintf(stderr, "shaman: --seed must be a non-negative 64-bit integer (decimal or 0x-hex)\n");
+        return 2;
+      }
+      if (seed > 2000000000ULL) {
+        printf("c note: --seed=%llu exceeds CaDiCaL range [0, 2000000000]; folding via SplitMix64 -> %d\n",
+               (unsigned long long) seed, cadical_seed_from_u64(seed));
+      }
+    }
     else if (a.rfind("--time=", 0) == 0) tlimit = atof(a.c_str() + 7);
     else if (a.rfind("--cpu-time=", 0) == 0) cpu_limit = atof(a.c_str() + 11);
     else if (a.rfind("--threads=", 0) == 0) threads = atoi(a.c_str() + 10);
@@ -2514,6 +2828,7 @@ int main(int argc, char **argv) {
     sigaction(SIGTERM, &sa, nullptr);
   }
   if (path.empty() && bench_cnfs_path.empty()) { usage(); return 2; }
+  if (rcli.preset == SolverPreset::PLAIN && !rcli.plain_explicit) plain = true;
   if (po.ww_v2 && !ww_explicit) po.ww = 4;
   if (po.pincer_combo) {
     if (!pincer_bits_explicit) po.pincer_bits = 8;
@@ -2609,6 +2924,10 @@ int main(int argc, char **argv) {
       }
     } else {
       have_model = true;
+      if (po.ww > 0 && model_has_vx_pairbit(model)) {
+        fprintf(stderr, "shaman: --ww-decide requires 3-variable (f,g,d) encoding; use --preset=prop / --topo-prior on (v,x) CNFs\n");
+        return 2;
+      }
       if (po.m9_r10_prop || po.r10ab_only) {
         int nd_added = add_m9_r10_derived_deltas(model);
         if (nd_added > 0)
@@ -2633,6 +2952,39 @@ int main(int argc, char **argv) {
         printf("c %s (%.1f s)\n", rep.c_str(), wall_seconds() - v0);
         if (!ok) { fprintf(stderr, "shaman: the CNF does not imply the SHA-256 model; refusing to propagate\n"); return 2; }
       }
+    }
+  }
+
+  const RoundProfile prof = resolve_round_profile(rcli, cnf, have_model ? &model : nullptr);
+  apply_profile_to_prop_options(prof, rcli, po, plain);
+  if (prof.preset != SolverPreset::NONE || rcli.mode != RoundMode::AUTO ||
+      rcli.rounds_override >= 0 || rcli.shift_override >= 0 || rcli.kick_bit_override >= 0 ||
+      prof.phase_init != PhaseInitMode::OFF) {
+    printf("c round-profile: %s\n", prof.summary().c_str());
+  }
+  std::vector<uint8_t> r40_plain_is_x;
+  bool plain_px_ready = true;
+  Model plain_kc2_model;
+  R3MaxXorProp plain_kc2_xor;
+  bool plain_kc2_ready = false;
+  if (!have_model && !fiber_requested && prof.preset == SolverPreset::PLAIN &&
+      (prof.phase_init == PhaseInitMode::PROTECT_X || prof.phase_init == PhaseInitMode::KC2)) {
+    std::string merr;
+    if (build_nejati_model(cnf, plain_kc2_model, merr, false, false, false, false, false, false)) {
+      if (prof.phase_init == PhaseInitMode::PROTECT_X) {
+        r40_plain_is_x.assign((size_t) cnf.nvars + 1u, 0);
+        for (size_t v = 1; v < plain_kc2_model.var_pb.size() && v < r40_plain_is_x.size(); v++)
+          if (plain_kc2_model.var_pb[v] >= 0 && (plain_kc2_model.var_pb[v] & 3) == 2) r40_plain_is_x[v] = 1;
+      } else {
+        std::string xerr;
+        if (!plain_kc2_xor.load_from_cnf(cnf, xerr))
+          printf("c note: plain KC-2 q_xor load skipped (%s)\n", xerr.c_str());
+        plain_kc2_ready = true;
+      }
+    } else {
+      plain_px_ready = false;
+      printf("c note: --phase-init=%s could not build model (%s); skipping polarity flip\n",
+             phase_init_name(prof.phase_init), merr.c_str());
     }
   }
 
@@ -2707,6 +3059,9 @@ int main(int argc, char **argv) {
     if (comp7) ww += " comp7";
     if (w_elim) ww += " w-elim";
     if (ew_adder) ww += " ew-adder";
+    if (po.ew_conflict_only) ww += " ew-conflict-only";
+    if (po.ew_bwd_local) ww += " ew-bwd-local";
+    if (po.virt_conflict_only) ww += " virt-conflict-only";
     if (po.seismic.etas_restart) ww += " etas-rst=" + std::to_string(po.seismic.etas_restart);
     if (v25_cfg.g3m1) ww += " automod-g3m1";
     if (v25_cfg.sha_carry_phase) ww += " sha-carry-phase";
@@ -2772,6 +3127,7 @@ int main(int argc, char **argv) {
     SwitchTracerHandle *sw_tracer = nullptr;
     std::string config;
     std::vector<int> audit;
+    std::vector<uint8_t> flip_var;
     LearnedDump learned;
     ShareLearner slearn;
     ShareSource ssource;
@@ -2783,6 +3139,8 @@ int main(int argc, char **argv) {
   std::vector<Worker> workers((size_t) threads);
   std::atomic<int> winner(-1);
   std::atomic<bool> stop(false), bad_option(false);
+  std::mutex r3max_err_mu;
+  std::string r3max_err_msg;
   const double deadline = tlimit > 0 ? wall_seconds() + tlimit : 0;
   if (fiber_active) fiber_eng.set_external_stop(&g_sig_stop, deadline);
   struct Stop : CaDiCaL::Terminator {
@@ -2811,16 +3169,23 @@ int main(int argc, char **argv) {
     CaDiCaL::Solver *S = new CaDiCaL::Solver;
     w.S = S;
     if (quiet || threads > 1) S->set("quiet", 1);
-    S->set("seed", seed + id);
+    const uint64_t w_seed_u64 = seed + (uint64_t) id;
+    const int w_cadical_seed = cadical_seed_from_u64(w_seed_u64);
+    S->set("seed", w_cadical_seed);
     // Congruence closure re-finds the same ~11k gate equivalences every round
     // on these encodings (17 rounds, 186k "congruent" for 40k variables on a
     // 26-step instance) and took ~8% of a full solve; off by default.
     S->set("congruence", 0);
     // Diversification of the portfolio: worker 0 runs the plain configuration.
     char cfg[96];
-    snprintf(cfg, sizeof cfg, "seed=%d", seed + id);
+    snprintf(cfg, sizeof cfg, "seed=%d", w_cadical_seed);
     w.config = cfg;
-    if (id > 0 && share_max < 0) {
+    const bool shifted_portfolio = (threads > 1 && have_model && prof.is_shifted_fuse &&
+                                    !rcli.phase_init_explicit && !rcli.kc2_explicit &&
+                                    (prof.preset == SolverPreset::PROP ||
+                                     prof.preset == SolverPreset::FOCUSED ||
+                                     prof.preset == SolverPreset::TURBO));
+    if (!shifted_portfolio && id > 0 && share_max < 0) {
       switch (id % 4) {
       case 1: S->set("phase", 0); w.config += " phase=0"; break;
       case 2: S->set("stabilize", 0); w.config += " stabilize=0"; break;
@@ -2828,15 +3193,76 @@ int main(int argc, char **argv) {
       default: break;
       }
     }
+    if (!prof.cadical_opts.empty()) {
+      // Preset CaDiCaL bundle (Kissat --plain --phase=0 parity; applied BEFORE user --set overrides).
+      for (const auto &kv : prof.cadical_opts)
+        if (!S->set(kv.first.c_str(), kv.second)) { bad_option = true; return; }
+      w.config += std::string(" preset=") + solver_preset_name(prof.preset);
+    }
+    if (shifted_portfolio && (id % 4) == 3) {
+      S->set("stabilize", 0);
+    }
+    if (!prof.optional_cadical_opts.empty()) {
+      // Optional CaDiCaL patch knobs (silently skipped on unpatched stock CaDiCaL; before user --set).
+      for (const auto &kv : prof.optional_cadical_opts)
+        (void) S->set(kv.first.c_str(), kv.second);
+    }
     for (auto &kv : sets)
       if (!S->set(kv.first.c_str(), kv.second)) { bad_option = true; return; }
+    if (!have_model && !fiber_active && learned_path.empty() && prof.preset == SolverPreset::PLAIN &&
+        prof.phase_init != PhaseInitMode::OFF &&
+        (prof.phase_init == PhaseInitMode::ALL_FLIP ||
+         (prof.phase_init == PhaseInitMode::PROTECT_X && plain_px_ready) ||
+         (prof.phase_init == PhaseInitMode::KC2 && plain_kc2_ready))) {
+      // Physical in-memory literal flip for --preset=plain: exact parity with Kissat on flipped CNFs
+      // (zero S->phase()/S->unphase() collapse on untouched vars and single S->solve() call!).
+      // Skipped when --learned=F is active so dumped learned clauses keep original literal signs.
+      const uint64_t sbase = ((uint64_t) (uint32_t) w_cadical_seed) << 32;
+      std::vector<uint8_t> user_forced((size_t) cnf.nvars + 1u, 0);
+      std::vector<int8_t> user_forced_i8((size_t) cnf.nvars + 1u, 0);
+      for (int l : forced_phases) {
+        const int lv = std::abs(l);
+        if (lv > 0 && (size_t) lv < user_forced.size()) {
+          user_forced[(size_t) lv] = 1;
+          user_forced_i8[(size_t) lv] = (l > 0) ? 1 : -1;
+        }
+      }
+      w.flip_var.assign((size_t) cnf.nvars + 1u, 0);
+      if (prof.phase_init == PhaseInitMode::KC2) {
+        Kc2Adaptive kc_plain;
+        Kc2Config kcfg = po.kc2;
+        kcfg.mode = Kc2Mode::PHASE;
+        kcfg.seed = (uint32_t) w_cadical_seed;
+        std::vector<int8_t> init_sg;
+        kc_plain.init_root(cnf, plain_kc2_model, nullptr,
+                           plain_kc2_xor.active() ? &plain_kc2_xor : nullptr,
+                           kcfg, init_sg, &user_forced_i8);
+        for (int v = 1; v <= cnf.nvars && (size_t) v < init_sg.size(); v++)
+          if (!user_forced[(size_t) v] && init_sg[(size_t) v] > 0)
+            w.flip_var[(size_t) v] = 1;
+        if (id == 0) printf("c kc2-plain: %s\n", kc_plain.summary().c_str());
+      } else {
+        for (int v = 1; v <= cnf.nvars; v++) {
+          if (user_forced[(size_t) v]) continue;
+          if (prof.phase_init == PhaseInitMode::PROTECT_X &&
+              (size_t) v < r40_plain_is_x.size() && r40_plain_is_x[(size_t) v]) continue;
+          if (r40_splitmix64(sbase ^ (uint64_t) (uint32_t) v) & 1ULL)
+            w.flip_var[(size_t) v] = 1;
+        }
+      }
+    }
+    auto flip_lit = [&](int l) -> int {
+      if (!l || w.flip_var.empty()) return l;
+      const int lv = std::abs(l);
+      return ((size_t) lv < w.flip_var.size() && w.flip_var[(size_t) lv]) ? -l : l;
+    };
     if (have_model && po.sw.mode != SW_NONE) {
       w.sw_tracer = create_switch_tracer(S);
     }
     S->resize(cnf.nvars);
-    for (int l : cnf.lits) S->add(l);
-    if (prop_d) emit_propositional_d_closure(cnf, *S, id == 0);
-    for (int l : lemmas) S->add(l);
+    for (int l : cnf.lits) S->add(flip_lit(l));
+    if (prop_d) emit_propositional_d_closure(cnf, *S, id == 0, w.flip_var.empty() ? nullptr : &w.flip_var);
+    for (int l : lemmas) S->add(flip_lit(l));
     if (have_model && unsigned_fg_sym) {
       try_emit_unsigned_fg_sym(cnf, model, *S, id == 0);
     }
@@ -2864,26 +3290,78 @@ int main(int argc, char **argv) {
     st.end = deadline;
     st.cpu_end = cpu_limit;
     S->connect_terminator(&st);
+    std::vector<int> r40_plain_phased;
     if (have_model) {
-      w.prop = new ShaProp(S, model, po);
-      if (fiber_active) w.prop->attach_fiber(&fiber_eng, id);
-      if (w.sw_tracer) w.prop->attach_switch_tracer(w.sw_tracer);
-      if (!audit_path.empty()) w.prop->audit = &w.audit;
-      if (share_max > 0 || keep_max > 0) w.prop->import = &w.ssource;
-      if (po.seismic.needs_learner()) {
-        if (share_max > 0 || keep_max > 0) {
-          w.slearn.seis_prop = w.prop;
-        } else if (learned_path.empty()) {
-          w.seis_learn.prop = w.prop;
-          S->connect_learner(&w.seis_learn);
+      PropOptions po_w = po;
+      po_w.r40_seed = w_cadical_seed;
+      if (shifted_portfolio) {
+        switch (id % 4) {
+        case 0:
+          po_w.r40_v_init_phase = false;
+          po_w.r40_all_flip = false;
+          po_w.kc2.mode = Kc2Mode::OFF;
+          if (!rcli.virt_conflict_only_explicit) po_w.virt_conflict_only = true;
+          if (!rcli.ew_conflict_only_explicit) po_w.ew_conflict_only = true;
+          w.config += " p=v0+vco";
+          break;
+        case 1:
+          po_w.r40_v_init_phase = false;
+          po_w.r40_all_flip = false;
+          po_w.kc2.mode = Kc2Mode::PHASE;
+          po_w.kc2.preserve_v_zero = true;
+          po_w.kc2.seed = (uint32_t) w_cadical_seed;
+          if (!rcli.virt_conflict_only_explicit) po_w.virt_conflict_only = false;
+          if (!rcli.ew_conflict_only_explicit) po_w.ew_conflict_only = true;
+          w.config += " p=kc2(v0)";
+          break;
+        case 2:
+          po_w.r40_v_init_phase = true;
+          po_w.r40_all_flip = false;
+          po_w.kc2.mode = Kc2Mode::OFF;
+          if (!rcli.virt_conflict_only_explicit) po_w.virt_conflict_only = true;
+          if (!rcli.ew_conflict_only_explicit) po_w.ew_conflict_only = true;
+          w.config += " p=px+vco";
+          break;
+        case 3:
+          po_w.r40_v_init_phase = true;
+          po_w.r40_all_flip = true;
+          po_w.kc2.mode = Kc2Mode::OFF;
+          w.config += " p=flip+foc";
+          break;
         }
       }
+      w.prop = new ShaProp(S, model, po_w);
       if (diff_phase) {
         for (size_t i = 1; i < model.pb.size(); ++i)
           if (model.pb[i].d > 0) w.prop->record_static_phase(-model.pb[i].d);
       }
       for (int l : forced_phases) w.prop->record_static_phase(l);
       for (int l : decide_phases) w.prop->set_decide_phase(l);
+      std::string rerr;
+      if (!w.prop->attach_r3max(cnf, verify, rerr)) {
+        std::lock_guard<std::mutex> lk(r3max_err_mu);
+        if (r3max_err_msg.empty()) r3max_err_msg = rerr;
+        bad_option = true;
+        return;
+      }
+      if (id == 0 && po_w.r40_mod_sigma && w.prop->r40_cone_prop().num_mod_sigmas() > 0) {
+        printf("c note: trusting %zu c q_mod_sigma header directive(s) (--mod-sigma; not locally verified against CNF clauses)\n",
+               w.prop->r40_cone_prop().num_mod_sigmas());
+      }
+      if (fiber_active) w.prop->attach_fiber(&fiber_eng, id);
+      if (w.sw_tracer) w.prop->attach_switch_tracer(w.sw_tracer);
+      if (!audit_path.empty()) w.prop->audit = &w.audit;
+      if (share_max > 0 || keep_max > 0) w.prop->import = &w.ssource;
+      if (po.seismic.needs_learner() || po_w.kc2.mode != Kc2Mode::OFF) {
+        if (share_max > 0 || keep_max > 0) {
+          w.slearn.seis_prop = w.prop;
+        } else if (!learned_path.empty()) {
+          w.learned.seis_prop = w.prop;
+        } else {
+          w.seis_learn.prop = w.prop;
+          S->connect_learner(&w.seis_learn);
+        }
+      }
     } else if (fiber_active) {
       w.fiber_prop = new FiberPropagator(&fiber_eng, id);
       S->connect_external_propagator(w.fiber_prop);
@@ -2976,9 +3454,9 @@ int main(int argc, char **argv) {
         while (implied[end]) end++;
         char what = 'u';
         for (size_t k = at; k < end; k++)
-          if (S->fixed(implied[k]) > 0) what = 'r';
+          if (S->fixed(flip_lit(implied[k])) > 0) what = 'r';
         if (what != 'r') {
-          for (size_t k = at; k < end; k++) S->assume(-implied[k]);
+          for (size_t k = at; k < end; k++) S->assume(-flip_lit(implied[k]));
           S->limit("conflicts", (int) conflict_limit);
           const int t = S->solve();
           what = t == 20 ? 'i' : t == 10 ? 'n' : 'u';
@@ -2990,7 +3468,7 @@ int main(int argc, char **argv) {
       }
     } else if (!r && !st.terminate()) {
       if (conflict_limit >= 0) S->limit("conflicts", conflict_limit);
-      for (int l : assumptions) S->assume(l);
+      for (int l : assumptions) S->assume(flip_lit(l));
       r = S->solve();
     }
     clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t1);
@@ -3015,7 +3493,10 @@ int main(int argc, char **argv) {
   double solve_wall = wall_seconds() - s0;
   if (bad_option) {
     if (fiber_active) fiber_eng.stop_workers();
-    fprintf(stderr, "shaman: bad CaDiCaL option\n");
+    if (!r3max_err_msg.empty())
+      fprintf(stderr, "shaman: r3max init/verification failed: %s\n", r3max_err_msg.c_str());
+    else
+      fprintf(stderr, "shaman: bad CaDiCaL option\n");
     return 2;
   }
   int win = winner.load();
@@ -3152,10 +3633,52 @@ int main(int argc, char **argv) {
              (unsigned long long) st.confl_delta, (unsigned long long) st.confl_elim_e2,
              (unsigned long long) st.confl_dual_e2, (unsigned long long) st.confl_comp7,
              (unsigned long long) st.confl_w_elim);
-    if (!model.ews.empty())
+    if (po.use_ew && !model.ews.empty())
       printf("c ew-adder: evals %llu implied %llu conflicts %llu\n",
              (unsigned long long) st.ew_evals, (unsigned long long) st.props_ew,
              (unsigned long long) st.confl_ew);
+    if (W.prop->r3max_xor_prop().active()) {
+      const auto &xs = W.prop->r3max_xor_prop().stats();
+      printf("c r3max-xor: rows=%llu active=%llu blocks=%llu w2(p=%llu,c=%llu) ge(runs=%llu,p=%llu,c=%llu) reasons=%llu\n",
+             (unsigned long long) xs.rows_orig, (unsigned long long) xs.rows_active,
+             (unsigned long long) xs.blocks, (unsigned long long) xs.w2_props,
+             (unsigned long long) xs.w2_confl, (unsigned long long) xs.ge_runs,
+             (unsigned long long) xs.ge_props, (unsigned long long) xs.ge_confl,
+             (unsigned long long) xs.reasons_built);
+    }
+    if (W.prop->r40_cone_prop().active()) {
+      const auto &cs = W.prop->r40_cone_prop().stats();
+      printf("c r40-cone: sh=%d b=%d evals=%llu cone(p=%llu,c=%llu,g1=%llu,g2=%llu,g3=%llu) dual(e=%llu,p=%llu,c=%llu)",
+             W.prop->r40_cone_prop().config().sh, W.prop->r40_cone_prop().config().b,
+             (unsigned long long) cs.evals, (unsigned long long) cs.cone_props,
+             (unsigned long long) cs.cone_confl, (unsigned long long) cs.gate1_props,
+             (unsigned long long) cs.gate2_props, (unsigned long long) cs.gate3_props,
+             (unsigned long long) cs.dual_evals, (unsigned long long) cs.dual_props,
+             (unsigned long long) cs.dual_confl);
+      if (W.prop->r40_cone_prop().num_mod_sigmas() > 0)
+        printf(" ms(n=%zu,e=%llu,p=%llu,c=%llu)",
+               W.prop->r40_cone_prop().num_mod_sigmas(),
+               (unsigned long long) cs.mod_sigma_evals,
+               (unsigned long long) cs.mod_sigma_props,
+               (unsigned long long) cs.mod_sigma_confl);
+      printf(" reasons=%llu\n", (unsigned long long) cs.reasons_built);
+    }
+    if (W.prop->topo_prior_ref().stats().entries_loaded > 0) {
+      const auto &ts = W.prop->topo_prior_ref().stats();
+      printf("c topo-prior: entries=%llu phases=%llu decisions=%llu (kc9=%llu,cbe8=%llu)\n",
+             (unsigned long long) ts.entries_loaded, (unsigned long long) ts.phases_applied,
+             (unsigned long long) ts.decisions, (unsigned long long) ts.kc9_loaded,
+             (unsigned long long) ts.cbe8_loaded);
+    }
+    if (W.prop->kc2_ref().active()) {
+      printf("c kc2: %s\n", W.prop->kc2_ref().summary().c_str());
+      const int px_rel = W.prop->kc2_ref().config().px_release_confl;
+      if (px_rel > 0)
+        printf("c kc2-px-release: target=%d locked=%zu released=%d confl=%lld\n",
+               px_rel, W.prop->r40_px_locked_count(),
+               W.prop->r40_px_released_confl() >= 0 ? 1 : 0,
+               (long long) W.prop->r40_px_released_confl());
+    }
     if (po.keep_short_reasons > 0)
       printf("c short-reasons-kept: %llu (<= %d lits)\n",
              (unsigned long long) st.short_reasons_kept, po.keep_short_reasons);
@@ -3439,8 +3962,9 @@ int main(int argc, char **argv) {
         }
       } else {
         CaDiCaL::Solver &S_sat = *W_sat->S;
+        const std::vector<uint8_t> *fv_ptr = W_sat->flip_var.empty() ? nullptr : &W_sat->flip_var;
         // Never claim SAT for an assignment that falsifies an input clause.
-        long bad = falsified_clauses(S_sat, cnf);
+        long bad = falsified_clauses(S_sat, cnf, fv_ptr);
         printf("c model check: %s\n", bad ? (std::to_string(bad) + " input clauses FALSIFIED").c_str()
                                          : "every input clause satisfied");
         bool good = bad == 0;
@@ -3456,7 +3980,11 @@ int main(int argc, char **argv) {
           printf("c %s check: %s\n", need_collision ? "collision" : "replay", good ? "VERIFIED" : "FAILED");
         if (print_model) {
           printf("v");
-          for (int v = 1; v <= cnf.nvars; v++) printf(" %d", S_sat.val(v) > 0 ? v : -v);
+          for (int v = 1; v <= cnf.nvars; v++) {
+            int lv = S_sat.val(v) > 0 ? v : -v;
+            if (fv_ptr && (size_t) v < fv_ptr->size() && (*fv_ptr)[(size_t) v]) lv = -lv;
+            printf(" %d", lv);
+          }
           printf(" 0\n");
         }
         rc = good ? 10 : 1;
@@ -3467,8 +3995,11 @@ int main(int argc, char **argv) {
       // The subset of the assumptions CaDiCaL used to refute them (not
       // necessarily minimal).  Empty: the formula is UNSAT on its own.
       std::vector<int> core;
-      for (int l : assumptions)
-        if (S.failed(l)) core.push_back(l);
+      for (int l : assumptions) {
+        const int lv = std::abs(l);
+        const int fl = (!W.flip_var.empty() && (size_t) lv < W.flip_var.size() && W.flip_var[(size_t) lv]) ? -l : l;
+        if (S.failed(fl)) core.push_back(l);
+      }
       printf("c UNSAT under %zu assumptions; %zu of them failed\n", assumptions.size(), core.size());
       printf("f");
       for (int l : core) printf(" %d", l);

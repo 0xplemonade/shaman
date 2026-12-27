@@ -1,0 +1,134 @@
+diff -ruN a/src/options.hpp b/src/options.hpp
+--- a/src/options.hpp
++++ b/src/options.hpp
+@@ -122,6 +122,8 @@
+ OPTION( ematrailslow,       1e5,  1,2e9,0,0,1, "window slow trail") \
+ OPTION( exteagerreasons,      0,  0,  1,0,0,1, "eagerly ask for all reasons (0: only when needed)") \
+ OPTION( exteagerrecalc,       1,  0,  1,0,0,1, "after eagerly asking for reasons recalculate all levels (0: trust the external tool)") \
++OPTION( extminreasons,        1,  0,  1,0,0,1, "materialize external reasons during clause shrink/minimize") \
++OPTION( extreasontier3,       0,  0,2e9,0,0,1, "floor glue to tier3+1 for forgettable external reasons with size > K (0=off)") \
+ OPTION( exttracecalls,        1,  1,  1,0,0,0, "trace propagator call-backs when tracing API calls") \
+ OPTION( factor,               0,  0,  1,0,1,1, "bounded variable addition") \
+ OPTION( factorbound,          1,  0, 10,0,0,1, "required reduction of clauses") \
+diff -ruN a/src/clause.cpp b/src/clause.cpp
+--- a/src/clause.cpp
++++ b/src/clause.cpp
+@@ -426,7 +426,10 @@
+   LOG (original, "original clause");
+   assert (clause.empty ());
+   bool skip = false;
+-  unordered_set<int> learned_levels;
++  size_t learned_levels_cnt = 0;
++  bool seen_lvl0 = false;
++  int64_t gstamp = 0;
++  vector<int> overflow_levels;
+   size_t unassigned = 0;
+   newest_clause = 0;
+   if (unsat) {
+@@ -462,9 +465,33 @@
+           clause.push_back (lit);
+           assert (flags (lit).status != Flags::UNUSED);
+           tmp = val (lit);
+-          if (tmp)
+-            learned_levels.insert (var (lit).level);
+-          else
++          if (tmp) {
++            const int lvl = var (lit).level;
++            if (!lvl) {
++              if (!seen_lvl0) {
++                seen_lvl0 = true;
++                learned_levels_cnt++;
++              }
++            } else if ((size_t) lvl < gtab.size ()) {
++              if (!gstamp)
++                gstamp = ++stats.clause_recompute_glue;
++              if (gtab[lvl] != gstamp) {
++                gtab[lvl] = gstamp;
++                learned_levels_cnt++;
++              }
++            } else {
++              bool seen = false;
++              for (int x : overflow_levels)
++                if (x == lvl) {
++                  seen = true;
++                  break;
++                }
++              if (!seen) {
++                overflow_levels.push_back (lvl);
++                learned_levels_cnt++;
++              }
++            }
++          } else
+             unassigned++;
+         }
+       }
+@@ -528,9 +555,16 @@
+ #ifndef NDEBUG
+       check_watched_literal_invariants ();
+ #endif
+-      int glue = (int) (learned_levels.size () + unassigned);
++      int glue = (int) (learned_levels_cnt + unassigned);
+       assert (glue <= (int) clause.size ());
+       bool clause_redundancy = from_propagator && ext_clause_forgettable;
++      if (clause_redundancy && opts.extreasontier3 > 0 &&
++          (int) size > opts.extreasontier3) {
++        const int t3 =
++            min ((int) size - 1, max (tier1[false], tier2[false]) + 1);
++        if (glue < t3)
++          glue = t3;
++      }
+       Clause *c = new_clause (clause_redundancy, glue, new_id);
+       original.clear ();
+       handle_external_clause (c); // handle_external_clause uses clause
+diff -ruN a/src/minimize.cpp b/src/minimize.cpp
+--- a/src/minimize.cpp
++++ b/src/minimize.cpp
+@@ -38,6 +38,11 @@
+   }
+   if (v.reason == external_reason) {
+     assert (!opts.exteagerreasons);
++    if (!opts.extminreasons) {
++      f.poison = true;
++      minimized.push_back (lit);
++      return false;
++    }
+     v.reason = learn_external_reason_clause (lit, 0, true);
+     if (!v.reason) {
+       assert (!v.level);
+diff -ruN a/src/shrink.cpp b/src/shrink.cpp
+--- a/src/shrink.cpp
++++ b/src/shrink.cpp
+@@ -78,13 +78,15 @@
+ 
+   if (v.reason == external_reason) {
+     assert (!opts.exteagerreasons);
+-    v.reason = learn_external_reason_clause (-lit, 0, true);
+-    if (!v.reason) {
+-      assert (!v.level);
+-      return 0;
++    if (opts.extminreasons) {
++      v.reason = learn_external_reason_clause (-lit, 0, true);
++      if (!v.reason) {
++        assert (!v.level);
++        return 0;
++      }
+     }
+   }
+-  assert (v.reason != external_reason);
++  assert (!opts.extminreasons || v.reason != external_reason);
+   if (f.shrinkable) {
+     LOG ("skipping already shrinkable literal %d", (lit));
+     return 0;
+@@ -244,6 +246,12 @@
+     stats.ticks++;
+   }
+ 
++  if (v.reason == external_reason) {
++    assert (!opts.extminreasons);
++    failed_ptr = true;
++    return 0;
++  }
++
+   if (resolve_large_clauses || v.reason->size == 2) {
+     const Clause &c = *v.reason;
+     LOG (v.reason, "resolving with reason");
