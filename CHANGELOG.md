@@ -2,6 +2,41 @@
 
 All notable changes to `shaman` are documented in this file.
 
+## [0.5.0] - 2026-12-27
+
+### Added
+- **Native `(v, x)` `PairBit` Support (`src/model.hpp`, `src/model.cpp`, `src/shaprop.cpp`, `tests/test_vx_pairbit.cpp`):**
+  - Accepts `c q_word` entries with `fv[j] > 0 && gv[j] == 0 && dv[j] > 0` (`base = M_ALL`, masks `0x6`/`0x5`/`0xA`), plus `c q_word_vx` sugar, `c q_meta`/`c q_r40_meta`, `c q_xor`/`c q_xor_atom`, and opt-in `c q_mod_sigma`.
+  - Added joint `(copy=0, copy=1)` canonicalization in `verify_model()` and exhaustive `(v, x)` soundness suite `tests/test_vx_pairbit.cpp`.
+- **Exact Audited `R3MaxXorProp`, Universal Kick-Bit `R40ConeProp`, and `TopoPrior` (`src/r3max_prop.hpp`, `src/r3max_prop.cpp`, `tests/test_r3max_xor.cpp`):**
+  - `R3MaxXorProp`: 2-core peeling + zero-alloc online small-block GF(2) Gauss-Jordan elimination, split `2WL`/`GE` propagation, and `verify_against_cnf()` certification.
+  - `R40ConeProp`: L1-compact `DualTables` for `DUAL_R_{17+sh}`, forward-only `explain_dual`, 3-bit `dirty_mask_` with `O(1)` parity completion, static `xA[16+sh]==0 && xE[16+sh]==0` certification inside `certify_s17_closure()`, generalized single-bit kick `b in {0..31}` thinning-cone + 3 zero-carry gates (`sh in {0..24}`, `R <= 64`, explicitly guarded on active rotation taps), and opt-in `--mod-sigma` incremental 32-bit carry-length propagator for `c q_mod_sigma`.
+  - `TopoPrior`: opt-in topography-guided phase & priority loader (`--topo-prior`, `--topo-phase`, `--topo-decide`, lifted to `R <= 64`).
+- **Online Adaptive Keratoconus (`src/kc2_adaptive.hpp`, `src/kc2_adaptive.cpp`, `tests/test_kc2_adaptive.cpp`):**
+  - Opt-in `--kc2=off|phase|full` (`--kc2-probe`, `--kc2-epoch`, `--kc2-preserve-v0`/`--kc2-v-flip`, `--kc2-px-lock`, `--kc2-px-release=N`) with Stage 1 root damped BP, carry-free `v=0` cavity preservation, Stage 2 LBD-weighted excess hostility (`r_x - r_v`) regime switching (`SPARSE_CONE` <-> `ISOTROPIC_CONE`) with Zone-C `x`-var protection and `cur_level > 0` / `!lim.empty()` restart guards, and Stage 3 shallow pinch-burst.
+- **Generic 3-Axis Round Modes, Runtime Profile Aliases & Solver Presets (`src/round_profile.hpp`, `src/round_profile.cpp`, `src/main.cpp`, `tests/test_round_profile.cpp`):**
+  - Added `--mode=auto|r39|r40|r41|r42|sfs|generic`, `--sha-mode=auto|r39|r40|r40-px|r40-b31|r41|r41-fuse28|r42|r42-fuse29|r43..r64|sfs|sfs-40..sfs-64|generic`, `--rounds` / `--sha-rounds` / `-r`, `--shift`, `--kick-bit` (properly forwarded through `PropOptions` into `R40ConeProp`), `--mod-sigma` / `--no-mod-sigma` (default off), `--preset=default|plain|fast|prop|focused|turbo|r39-m9`, `--phase-init=off|protect_x|all_flip|kc2`, `--phase-release=first|0|N`, shifted-mode 4-way portfolio diversification (`--threads > 1`), and legacy `--r40-*` aliases.
+  - Presets `fast`/`prop`/`focused`/`turbo` configure Kissat-parity CaDiCaL options (`phase=0, target=1, rephase=1, walk=0, inprocessing=0, chrono=1`; `stabilize=0` on `focused`; `--virt-conflict-only` on `turbo`) and pass optional `extreasontier3=8` best-effort (`extminreasons=1` kept default); `plain` uses `target=0, rephase=0, walk=0` and physical in-memory literal flips (guarded by `!have_model && !fiber_active && learned_path.empty()`).
+  - Auto-detection explicitly handles `order=39` / `< 40` CNFs without `Me9_cf` (zero `sh=` or `R=40` preset leakage) and scans `Maj_{17+s}/Ch_{17+s}` descending for multi-shift `R >= 41` CNFs.
+- **Optional CaDiCaL 3.1.0 Fast-External-Reason Patch (`patches/cadical_ext_reason_fast.patch`, `patches/README.md`, `scripts/fetch-deps.sh`, `scripts/build-release.sh`):**
+  - Opt-in `WITH_EXTFAST=1` (`gtab[lvl]` zero-alloc glue, `extreasontier3`, `extminreasons`), 100% disjoint from `cadical_automod_v25.patch` with zero `cadical.hpp` changes; stock unpatched CaDiCaL 3.1.0 remains the default build.
+- **Fiber Oracle Plugin & Generic `R=40..42` Tools (`plugins/fiber_r40_r3max.cpp`, `tests/test_fiber_r40_r3max.cpp`, `tools/attach_r40_deltas.py`, `tools/attach_fiber_r40_trunks.py`, `tests/test_r40_tools.py`):**
+  - Added thread-safe `build/libfiber_r40_r3max.so` (`plugins-prod`) supporting `R=40/41/42`, `DUAL_R_{17+sh}`, `T1_A==T1_E`, `r=16+sh`, `b=31` cone/Gates 1–3 (full 32-bit `xA/E[16+sh]==0` tap guard), `F_{16+sh}`/`F_{25+sh}`, and cooperative-cancel Tier-2 scanning (`i = 16 + sh` expansion).
+  - Added self-testing `attach_r40_deltas.py`, `attach_fiber_r40_trunks.py` (self-contained synthetic `R=40/41/42` `--self-test`), and `tests/test_r40_tools.py`.
+
+### Fixed
+- **64-Bit Seed Handling & CaDiCaL `[0, 2e9]` Clamping (`src/main.cpp`):** Replaced `atoi()` seed parsing with strict `uint64_t` validation (decimal or `0x`-hex) and SplitMix64 folding above `2,000,000,000` across single-thread, `--threads`, `--daemon-shm`, `--bench-cubes`, and `--bench-cnfs` (100% bit-exact for `0 <= seed <= 2,000,000,000`).
+- **BLAKE3 Sub-Makefile Link Dependencies (`blake3/Makefile`):** Added `r3max_prop.o` and `kc2_adaptive.o` to `SHAMAN_OBJS` so `blake3_shaman` and `blake3_shaman_fiber` link cleanly.
+- **Cube-Reset & Learner Forwarding (`src/shaprop.cpp`, `src/main.cpp`):** Reset `kc2_eng`, `r40_px_locked`, and `r40_need_unphase` cursors cleanly in `on_new_cube()`, prevented `px_release_confl` from overriding `KC-2` phase updates, and forwarded `LearnedDump` clauses to `ShaProp::on_learn_clause()` when `--learned=FILE` is combined with `--kc2` or `--seismic-*`.
+
+### Changed
+- **Propagator Hot-Path Speed-Ups & Granular Controls (`src/ew_adder.hpp`, `src/shaprop.hpp`, `src/shaprop.cpp`, `src/main.cpp`):**
+  - Added `LO_5X5`/`HI_5X5`/`P_1_6` + `2x2` `ew_step_bwd` fast paths, `opt.chain`-gated `pb_add`/`addq_buf` allocation, `fast_notify_ok` with `use_ew`/`r3max`/`kc2`, `r3max_has_extra_obs` deduplication, and `std::swap` clash preemption in `cb_propagate()` (preserving `clear_queues()` re-dirty invariants).
+  - Added `--ew-conflict-only` / `--no-ew-conflict-only` (defaulted on for shifted `R >= 40` `prop`/`focused`/`turbo` presets only), `--ew-bwd-local` / `--no-ew-bwd-local`, and `--virt-conflict-only` / `--no-virt-conflict-only`.
+  - Kept `run_adders()` before `run_deltas()` in `cb_propagate()` to preserve bit-exact `R=39` solving parity.
+- **Build, CI & Metadata (`Makefile`, `blake3/Makefile`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `CITATION.cff`, `README.md`, `docs/USAGE.md`, `plugins/README.md`):**
+  - Wired `build/test_vx_pairbit`, `build/test_r3max_xor`, `build/test_kc2_adaptive`, `build/test_round_profile`, `build/libfiber_r40_r3max.so`, `build/test_fiber_r40_r3max`, `tests/test_r40_tools.py`, and `WITH_V25=1 WITH_EXTFAST=1` patch testing into `Makefile` and CI; bumped version to `0.5.0`.
+
 ## [0.3.2] - 2026-12-24
 
 ### Added

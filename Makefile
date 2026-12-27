@@ -7,13 +7,13 @@ SHAMAN_CADICAL_V25 ?= $(if $(wildcard $(CADICAL)/src/automod_v25.hpp),1,0)
 V25_DEF := $(if $(filter 1,$(SHAMAN_CADICAL_V25)),-DSHAMAN_CADICAL_V25,)
 CXXFLAGS ?= $(OPT_FLAGS) $(EXTRA_CXXFLAGS) $(V25_DEF) -g -std=c++17 -Wall -Wextra -DNDEBUG
 LDFLAGS ?=
-HDR = src/pairtab.hpp src/ew_adder.hpp src/model.hpp src/shaprop.hpp src/wordwise.hpp \
+HDR = src/pairtab.hpp src/ew_adder.hpp src/model.hpp src/round_profile.hpp src/kc2_adaptive.hpp src/shaprop.hpp src/wordwise.hpp \
       src/wavefront_mcao.hpp src/seismic_optics.hpp src/carry_knife.hpp src/bangbang_switch.hpp \
-      src/pincer_dir.hpp src/pincer_heuristics.hpp src/spectral_prior.hpp \
+      src/pincer_dir.hpp src/pincer_heuristics.hpp src/r3max_prop.hpp src/spectral_prior.hpp \
       src/sha_nnue.hpp src/weightcraft_heuristic.hpp src/weightcraft_v2_distilled.hpp \
       src/g4_shm_blackboard.hpp src/automod_v25.hpp \
       src/shaman_fiber_oracle.h src/shaman_fiber_engine.hpp
-OBJ = build/pairtab.o build/ew_adder.o build/model.o build/shaprop.o build/wordwise.o \
+OBJ = build/pairtab.o build/ew_adder.o build/model.o build/round_profile.o build/kc2_adaptive.o build/r3max_prop.o build/shaprop.o build/wordwise.o \
       build/wavefront_mcao.o build/seismic_optics.o build/carry_knife.o build/bangbang_switch.o build/main.o
 
 all: build/shaman
@@ -31,9 +31,17 @@ build/shaman: $(OBJ) $(CADICAL)/build/libcadical.a
 
 plugins: build/libfiber_toy_planted_sat.so build/libfiber_blake3_slide_demo.so
 
-plugins-prod: build/libfiber_sha256_w45_v65.so build/libfiber_sha256_w79_voltron.so build/libfiber_blake3_r3_h78.so build/libfiber_blake3_g0g4.so build/libfiber_fuse_sfs_mitm.so
+plugins-prod: build/libfiber_sha256_w45_v65.so build/libfiber_sha256_w79_voltron.so build/libfiber_blake3_r3_h78.so build/libfiber_blake3_g0g4.so build/libfiber_fuse_sfs_mitm.so build/libfiber_r40_r3max.so
 
 plugins-all: plugins plugins-prod
+
+build/libfiber_r40_r3max.so: plugins/fiber_r40_r3max.cpp src/shaman_fiber_oracle.h
+	@mkdir -p build
+	$(CXX) -O3 -std=c++17 -fPIC -shared -Wall -Wextra -Werror -Isrc $< -lpthread -o $@
+
+build/test_fiber_r40_r3max: tests/test_fiber_r40_r3max.cpp src/shaman_fiber_oracle.h
+	@mkdir -p build
+	$(CXX) -O2 -std=c++17 -Wall -Wextra -Werror -Isrc -o $@ $< -ldl -lpthread
 
 build/libfiber_toy_planted_sat.so: plugins/fiber_toy_planted_sat.cpp src/shaman_fiber_oracle.h
 	@mkdir -p build
@@ -87,8 +95,9 @@ build/test_fiber_w79_abi: tests/test_fiber_w79_abi.cpp src/shaman_fiber_oracle.h
 	@mkdir -p build
 	$(CXX) -O2 -std=c++17 -Wall -Wextra -Werror -Isrc -o $@ $< -lpthread -ldl
 
-test-fiber-plugins: build/shaman plugins plugins-prod build/test_fiber_w45_abi
+test-fiber-plugins: build/shaman plugins plugins-prod build/test_fiber_w45_abi build/test_fiber_r40_r3max
 	$(MAKE) -C blake3 build/blake3_shaman_fiber
+	./build/test_fiber_r40_r3max build/libfiber_r40_r3max.so
 	python3 -O -B tests/test_fiber_plugins.py -v
 
 build/test_pairtab: tests/test_pairtab.cpp src/pairtab.cpp src/pairtab.hpp
@@ -139,12 +148,28 @@ build/test_r39_propagators: tests/test_r39_propagators.cpp src/pairtab.cpp src/p
 	@mkdir -p build
 	$(CXX) -O2 -std=c++17 -Wall -Wextra -Werror -Isrc -o $@ tests/test_r39_propagators.cpp src/pairtab.cpp
 
+build/test_r3max_xor: tests/test_r3max_xor.cpp src/r3max_prop.cpp src/r3max_prop.hpp src/pairtab.cpp src/pairtab.hpp src/model.hpp
+	@mkdir -p build
+	$(CXX) -O3 -std=c++17 -Wall -Wextra -Werror -Isrc -o $@ tests/test_r3max_xor.cpp src/r3max_prop.cpp src/pairtab.cpp
+
 # Propagator unit test using a stub CaDiCaL interface (no CaDiCaL build required).
-PROP_SRC = src/shaprop.cpp src/wordwise.cpp src/wavefront_mcao.cpp src/seismic_optics.cpp \
+PROP_SRC = src/shaprop.cpp src/r3max_prop.cpp src/kc2_adaptive.cpp src/wordwise.cpp src/wavefront_mcao.cpp src/seismic_optics.cpp \
            src/carry_knife.cpp src/bangbang_switch.cpp src/ew_adder.cpp src/model.cpp src/pairtab.cpp
+
+build/test_kc2_adaptive: tests/test_kc2_adaptive.cpp src/kc2_adaptive.cpp src/kc2_adaptive.hpp src/r3max_prop.cpp src/r3max_prop.hpp src/pairtab.cpp src/pairtab.hpp src/model.hpp
+	@mkdir -p build
+	$(CXX) -O2 -std=c++17 -Wall -Wextra -Werror -Isrc -o $@ tests/test_kc2_adaptive.cpp src/kc2_adaptive.cpp src/r3max_prop.cpp src/pairtab.cpp
+
+build/test_round_profile: tests/test_round_profile.cpp tests/stub/cadical.hpp src/round_profile.cpp src/round_profile.hpp src/kc2_adaptive.hpp src/model.hpp src/shaprop.hpp
+	@mkdir -p build
+	$(CXX) -O2 -std=c++17 -Wall -Wextra -Werror -DSHAMAN_STUB_CADICAL -Itests/stub -Isrc -o $@ tests/test_round_profile.cpp src/round_profile.cpp
 build/test_ww_prop: tests/test_ww_prop.cpp tests/stub/cadical.hpp $(PROP_SRC) $(HDR)
 	@mkdir -p build
 	$(CXX) -O2 -std=c++17 -Wall -Wextra -DSHAMAN_STUB_CADICAL -Itests/stub -Isrc -o $@ tests/test_ww_prop.cpp $(PROP_SRC)
+
+build/test_vx_pairbit: tests/test_vx_pairbit.cpp tests/stub/cadical.hpp $(PROP_SRC) $(HDR)
+	@mkdir -p build
+	$(CXX) -O2 -std=c++17 -Wall -Wextra -DSHAMAN_STUB_CADICAL -Itests/stub -Isrc -o $@ tests/test_vx_pairbit.cpp $(PROP_SRC)
 
 test-ww-prop: build/test_ww_prop
 	build/test_ww_prop
@@ -162,10 +187,15 @@ uf_distill_miner: build/uf_distill_miner
 test-tools:
 	python3 -O -B tests/test_defensive_regressions.py -v
 	python3 -O -B tests/test_verify_r40_universal.py -v
+	python3 -O -B tests/test_r40_tools.py -v
 
-test: build/test_pairtab build/test_ew_adder build/test_ww_v2 build/test_neural_heuristics build/test_lean4_guard_pack build/test_lean4_guard_pack_v2 build/test_s3_exact_128 build/test_dw18_modnaf1_inv build/test_r39_propagators build/test_closer_v7p8 test-wordwise test-ww-prop test-tools
+test: build/test_pairtab build/test_ew_adder build/test_vx_pairbit build/test_r3max_xor build/test_kc2_adaptive build/test_round_profile build/test_ww_v2 build/test_neural_heuristics build/test_lean4_guard_pack build/test_lean4_guard_pack_v2 build/test_s3_exact_128 build/test_dw18_modnaf1_inv build/test_r39_propagators build/test_closer_v7p8 test-wordwise test-ww-prop test-tools
 	build/test_pairtab
 	build/test_ew_adder
+	build/test_vx_pairbit
+	build/test_r3max_xor
+	build/test_kc2_adaptive
+	build/test_round_profile
 	build/test_ww_v2
 	build/test_neural_heuristics
 	build/test_lean4_guard_pack
@@ -178,5 +208,5 @@ test: build/test_pairtab build/test_ew_adder build/test_ww_v2 build/test_neural_
 .PHONY: all plugins plugins-prod plugins-all uf_distill_miner test test-wordwise test-ww-prop test-tools test-fiber-plugins clean
 
 clean:
-	rm -f build/*.o build/shaman build/libfiber_*.so build/test_pairtab build/test_ew_adder build/test_ww_v2 build/test_neural_heuristics build/test_lean4_guard_pack build/test_lean4_guard_pack_v2 build/test_s3_exact_128 build/test_dw18_modnaf1_inv build/test_r39_propagators build/test_closer_v7p8 build/test_wordwise build/test_ww_prop build/test_fiber_w45_abi build/test_fiber_w79_abi build/audit build/uf_distill_miner
+	rm -f build/*.o build/shaman build/libfiber_*.so build/test_pairtab build/test_ew_adder build/test_vx_pairbit build/test_r3max_xor build/test_kc2_adaptive build/test_round_profile build/test_ww_v2 build/test_neural_heuristics build/test_lean4_guard_pack build/test_lean4_guard_pack_v2 build/test_s3_exact_128 build/test_dw18_modnaf1_inv build/test_r39_propagators build/test_closer_v7p8 build/test_wordwise build/test_ww_prop build/test_fiber_w45_abi build/test_fiber_w79_abi build/test_fiber_r40_r3max build/audit build/uf_distill_miner
 	rm -rf build/base

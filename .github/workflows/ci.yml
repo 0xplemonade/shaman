@@ -27,7 +27,11 @@ jobs:
 
       - name: Build & test core shaman + plugins + audit (~7.8M checks)
         run: |
-          make -j"$(nproc)" all build/audit plugins plugins-prod build/test_fiber_w45_abi build/test_fiber_w79_abi test
+          make -j"$(nproc)" all build/audit plugins plugins-prod build/test_fiber_w45_abi build/test_fiber_w79_abi build/test_fiber_r40_r3max test
+
+      - name: Test R=40..42 R3Max Fiber Oracle plugin ABI & KAT
+        run: |
+          ./build/test_fiber_r40_r3max build/libfiber_r40_r3max.so
 
       - name: Test Wave-79 Voltron Fiber Oracle plugin ABI, KAT190324 & 2T concurrency
         run: |
@@ -49,6 +53,19 @@ jobs:
       - name: Build & test gpu/ exhaustive CPU 4-bitplane verifier
         run: |
           make -C gpu test-cpu
+
+      - name: Test optional CaDiCaL patches (WITH_V25=1 + WITH_EXTFAST=1)
+        run: |
+          WORK_CAD="$(mktemp -d)"
+          cp -a third_party/cadical "$WORK_CAD/cadical"
+          patch -p1 -d "$WORK_CAD/cadical" < patches/cadical_automod_v25.patch
+          patch -p1 -d "$WORK_CAD/cadical" < patches/cadical_ext_reason_fast.patch
+          (cd "$WORK_CAD/cadical" && rm -rf build makefile src/makefile && ./configure && make -j"$(nproc)")
+          make clean
+          make -j"$(nproc)" CADICAL="$WORK_CAD/cadical" build/shaman
+          ./build/shaman --help | grep -q -- '--sha-mode='
+          rm -rf "$WORK_CAD"
+          make clean && make -j"$(nproc)" build/shaman
 
       - name: Cross-check shaman vs shaman-plain vs stock CaDiCaL + audit & wrapper regression tests
         run: |
@@ -158,9 +175,13 @@ jobs:
           scripts/fetch-deps.sh
           (cd third_party/cadical && make clean >/dev/null && ./configure CXXFLAGS="-O3 -march=x86-64 -DNDEBUG" >/dev/null && make -j"$(nproc)" >/dev/null)
           make -j"$(nproc)" OPT_FLAGS="-O3 -march=x86-64 -flto" LDFLAGS="-flto" build/shaman build/audit
+          g++ -O3 -march=x86-64 -std=c++17 -fPIC -shared -Wall -Wextra -Werror -Isrc plugins/fiber_r40_r3max.cpp -lpthread -o build/libfiber_r40_r3max_generic.so
           cnt=$(objdump -d build/shaman | grep -cE '\t(v[a-z0-9]+|vp[a-z0-9]+)[ \t]+.*(%ymm|%zmm)' || true)
           echo "generic/shaman AVX(ymm/zmm) instructions: $cnt"
           test "$cnt" -eq 0
+          cnt_f40=$(objdump -d build/libfiber_r40_r3max_generic.so | grep -cE '\t(v[a-z0-9]+|vp[a-z0-9]+)[ \t]+.*(%ymm|%zmm)' || true)
+          echo "generic/libfiber_r40_r3max AVX(ymm/zmm) instructions: $cnt_f40"
+          test "$cnt_f40" -eq 0
           gcc -std=c99 -O2 -march=x86-64 -Wall -Wextra -Wpedantic -Werror -Iinclude -o build/test_s3_exact_128_generic tests/test_s3_exact_128.c
           ./build/test_s3_exact_128_generic
           cnt_s3=$(objdump -d build/test_s3_exact_128_generic | grep -cE '\t(v[a-z0-9]+|vp[a-z0-9]+)[ \t]+.*(%ymm|%zmm)' || true)

@@ -3,7 +3,7 @@
 # Usage: scripts/build-release.sh [VERSION]
 set -euo pipefail
 
-VER="${1:-v0.2.0}"
+VER="${1:-v0.5.0}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DIST="${DIST_DIR:-$ROOT/dist/$VER}"
 WORK="$(mktemp -d)"
@@ -30,6 +30,9 @@ build_cpu_bundle() {
 
   echo "=== Building CPU bundle: $bundle (-march=${gcc_march}, target-cpu=${rust_cpu}) ==="
   cp -a "$ROOT/third_party/cadical" "$cdir"
+  if [ "${WITH_EXTFAST:-0}" = 1 ] && ! grep -q 'extminreasons' "$cdir/src/options.hpp"; then
+    patch -p1 -d "$cdir" < "$ROOT/patches/cadical_ext_reason_fast.patch" >/dev/null
+  fi
   (
     cd "$cdir"
     rm -rf build makefile src/makefile

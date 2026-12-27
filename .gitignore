@@ -8,6 +8,7 @@ shamagic-rs/target/
 gpu/verify_cpu_ref
 gpu/gpu_trail_prop
 gpu/sha256_schedule_blaster
+gpu/test_s21_hflip_cpu
 __pycache__/
 *.pyc
 *.o

@@ -285,10 +285,10 @@ Monolithic end-to-end SAT encodings blow up exponentially as rounds increase. Br
 
 ## 11. Workflow H — Fiber Oracle v1 Production Plugins & `--auto-plain`
 
-`shaman` ships **3 production Fiber Oracle v1 plugins** (`make plugins-prod`, see [`../plugins/README.md`](../plugins/README.md)) plus `--auto-plain` for compact core CNFs that omit Nejati SHA-256 model headers:
+`shaman` ships **6 production Fiber Oracle v1 plugins** (`make plugins-prod`, see [`../plugins/README.md`](../plugins/README.md)) plus `--auto-plain` for compact core CNFs that omit Nejati SHA-256 model headers:
 
 ```bash
-# Build all 3 production plugins + blake3_shaman_fiber + run tests:
+# Build all 6 production plugins + blake3_shaman_fiber + run tests:
 make plugins-prod
 make -C blake3 build/blake3_shaman_fiber
 make test-fiber-plugins
@@ -301,4 +301,49 @@ python3 tools/gen_fuse_core_cnf.py --preset 42r_b12 --with-s1b -o /tmp/fuse_42r_
 build/shaman --fiber-plugin build/libfiber_fuse_sfs_mitm.so \
   --fiber-args="tier1_mc=2048,tier2_mc=65536,min_fertility=-98.0,tier2_min_score=-94.0,max_cut_lits=512,export_jsonl=/tmp/fuse_cores.jsonl" \
   --fiber-ledger /tmp/fuse_ledger.jsonl --fiber-max-cut-lits 512 --time=60 /tmp/fuse_42r_b12.cnf
+```
+
+---
+
+## 12. Workflow I — Round Modes, `(v, x)` Quotient-4BP, `KC-2`, & Optional `C3` Patch (`v0.5.0`)
+
+`shaman v0.5.0` generalizes `(v, x)` `PairBit{f=v, g=0, d=x}` (`c q_word` / `c q_word_vx`) and shifted `R >= 40` solving (`c q_meta` / `c q_r40_meta` / `c q_xor` / opt-in `c q_mod_sigma`) behind a 3-axis CLI that keeps `R=39` solving bit-exact when omitted:
+
+```bash
+# Shifted R=40/41/42 Q-CNF with Kissat-parity CaDiCaL options, q_xor (2-core GE), DualTables cone, and EW conflict-only:
+build/shaman --mode=auto --preset=prop --phase-init=protect_x --phase-release=first instance.cnf
+
+# Turbo shifted mode (prop + --virt-conflict-only + carry-free v=0 default):
+build/shaman --mode=auto --preset=turbo --phase-init=off instance.cnf
+
+# Online adaptive Keratoconus (KC-2) phase sculpting with carry-free v=0 cavity preservation (opt-in; 0% overhead when off):
+build/shaman --preset=prop --kc2=phase --kc2-probe=512 --kc2-epoch=2048 instance.cnf
+
+# Low-overhead fast mode (2WL q_xor + deltas + cone/dual; disables bitslice/chain/ew):
+build/shaman --preset=fast instance.cnf
+
+# Explicit R=39 Quotient-11R bundle (zero R=40 CaDiCaL option leakage):
+build/shaman --mode=r39 --preset=r39-m9 r39_instance.cnf
+
+# Kissat --plain --phase=0 parity baseline with physical in-memory literal flip:
+build/shaman --preset=plain --phase-init=protect_x instance.cnf
+```
+
+| Flag Group | Options | Notes |
+|---|---|---|
+| Round mode | `--mode=auto\|r39\|r40\|r41\|r42\|sfs\|generic`, `--sha-mode=...`, `--rounds=1..64` / `-r R`, `--shift=-1..24`, `--kick-bit=-1..31` | `--mode=auto` inspects `Me9_cf`, `order`, `c q_meta`/`c q_r40_meta`, and descending `Maj_{17+s}/Ch_{17+s}` |
+| Presets | `--preset=default\|plain\|fast\|prop\|focused\|turbo\|r39-m9` (plus legacy `--r40-preset[=...]`) | `prop`/`focused`/`turbo` set `phase=0, target=1, rephase=1, walk=0, inprocessing=0, chrono=1` (+ `stabilize=0` on `focused`, `--virt-conflict-only` on `turbo`), default `--ew-conflict-only` on shifted `R>=40`, and pass `extreasontier3=8` best-effort |
+| Phase init / `KC-2` | `--phase-init=off\|protect_x\|all_flip\|kc2`, `--phase-release=first\|0\|N`, `--kc2=off\|phase\|full`, `--kc2-probe=C`, `--kc2-epoch=E`, `--kc2-preserve-v0`/`--kc2-v-flip`, `--kc2-px-lock`, `--kc2-px-release=N` | `KC-2` uses damped root BP + carry-free `v=0` preservation + excess `r_x - r_v` hostility switching |
+| Propagator toggles | `--[no-]r3max-xor`, `--[no-]r3max-xor-ge`, `--[no-]shift-cone`, `--[no-]dual-closure`, `--[no-]mod-sigma`, `--[no-]ew-conflict-only`, `--[no-]ew-bwd-local`, `--[no-]virt-conflict-only` | CLI flags always override presets; `c q_xor` is verified against raw CNF via `R3MaxXorProp::verify_against_cnf`; `--mod-sigma` is opt-in (default off) |
+| Optional `C3` patch | `WITH_EXTFAST=1 scripts/fetch-deps.sh` (see [`../patches/README.md`](../patches/README.md)) | Zero-alloc `gtab` glue + `extreasontier3` + `extminreasons` (keep `extminreasons=1`); stock CaDiCaL 3.1.0 stays default |
+
+### Optional `R=40..42` Tools & `libfiber_r40_r3max.so`
+```bash
+# Self-test generic R=40..42 comment-only tools (zero external fixtures required):
+python3 -O -B tests/test_r40_tools.py -v
+
+# Optionally attach derived c q_delta lines or c fiber_* trunk/trigger annotations:
+python3 tools/attach_r40_deltas.py --in instance.cnf --out instance_deltas.cnf
+python3 tools/attach_fiber_r40_trunks.py --in instance.cnf --out instance_fiber.cnf
+build/shaman --preset=prop --fiber-plugin build/libfiber_r40_r3max.so --fiber-max-cut-lits 256 instance_fiber.cnf
 ```

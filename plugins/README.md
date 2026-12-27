@@ -5,8 +5,8 @@
 Build targets (from repo root):
 ```bash
 make plugins            # demo plugins (toy_planted_sat, blake3_slide_demo)
-make plugins-prod       # 5 production plugins (w45_v65, w79_voltron, blake3_r3_h78, blake3_g0g4, fuse_sfs_mitm)
-make plugins-all        # all 7 plugins
+make plugins-prod       # 6 production plugins (w45_v65, w79_voltron, blake3_r3_h78, blake3_g0g4, fuse_sfs_mitm, r40_r3max)
+make plugins-all        # all 8 plugins
 make test-fiber-plugins # builds blake3_shaman_fiber + runs KAT/soundness/regression suite
 ```
 
@@ -19,6 +19,7 @@ make test-fiber-plugins # builds blake3_shaman_fiber + runs KAT/soundness/regres
 | `fiber_sha256_w45_v65.cpp` (+ `closer_v65_embed.{c,h}`) | `build/libfiber_sha256_w45_v65.so` | Closed-loop Wave-45 Stage-A + thread-safe embedded S46 `closer_v65` (`--allow-carried-w12=1`) + tiered `6D_goldmine` auto-storm | **`50.34×` exact** (`50.0×` rounded) `caps/min-cpu` (`39.52` vs `0.79`), **`44.79×`** distinct trunks/min-cpu, `1.19%` probe CPU overhead, `kat190324 = 124/124` wins / `72/72` `full39` |
 | `fiber_blake3_r3_h78.cpp` | `build/libfiber_blake3_r3_h78.so` | BLAKE3 `r=3` `{2,3,11,13}` oracle: H78 `4mask` `(a1, a2)` collapse + H89 `G1/G4` separation + H16b `0fff_1001` `m[3]` lock | `B1`: **`2.82×`** vs pre-pinned (`1.45×` vs plain); `B3` hard `m11,m13`-FREE `2T`: `SAT 36.50s` vs `UNK 90.24s` (**`>2.47×`**); `25/25` Release + ASan gates |
 | `fiber_fuse_sfs_mitm.cpp` | `build/libfiber_fuse_sfs_mitm.so` | Generalized `FUSE-R` (`41R`/`42R`/`43R`/`44R`) SFS base-core verifier (`C1..C5+S1_A+S1_B`) + backward `s1^{-1}` Rao-Blackwellized fertility scorer | `41R`: `1,876/1,876` exact replay (`415.7 t1/s`); `42R`: `3,539/3,539` exact replay (`514.3 t1/s`); `0` overlap w/ published witnesses |
+| `fiber_r40_r3max.cpp` | `build/libfiber_r40_r3max.so` | Thread-safe `R=40/41/42` `R3_MAX_0G` oracle (`DUAL_R_{17+sh}`, `T1_A==T1_E`, `r=16+sh`, `b=31` cone/Gates 1–3, `F_{16+sh}`/`F_{25+sh}`, cooperative-cancel Tier-2 scanner) | Tested across synthetic `R=40/41/42` (`b=28,31`, `role=free`, Tier-2 cancel) by `build/test_fiber_r40_r3max` and `tests/test_r40_tools.py` |
 | `fiber_toy_planted_sat.cpp` | `build/libfiber_toy_planted_sat.so` | Demo / ABI test fixture | Tested by `tests/test_fiber_oracle.py` |
 | `fiber_blake3_slide_demo.cpp` | `build/libfiber_blake3_slide_demo.so` | Demo BLAKE3 slide oracle fixture | Tested by `tests/test_fiber_oracle.py` |
 
@@ -83,6 +84,17 @@ blake3/build/blake3_shaman_fiber --fiber-plugin build/libfiber_blake3_r3_h78.so 
   --fiber-args="mode=4mask,flags=10" --threads=2 --share=2 instance.cnf
 ```
 Hard `r=3` CNFs require `Blake3ShaProp` carry-DP inside `blake3_shaman_fiber` (running the plugin under plain `shaman` without `Blake3ShaProp` times out). For Mode 2 (`0fff_1001`), strict `use_g1_iv5_lock=1` over-constrains search, and `use_m3_lock=1` was `0.68×` slower on `B4` seed `1`; keep heuristic locks opt-in.
+
+### `R=40/41/42` `R3_MAX_0G` Workflow (`libfiber_r40_r3max.so`)
+```bash
+make plugins-prod build/test_fiber_r40_r3max
+./build/test_fiber_r40_r3max build/libfiber_r40_r3max.so
+
+# Annotate any R=40/41/42 (v, x) Q-CNF with c fiber_meta / c fiber_trunk / c fiber_trigger:
+python3 tools/attach_fiber_r40_trunks.py --in instance.cnf --out instance_fiber.cnf
+build/shaman --preset=prop --fiber-plugin build/libfiber_r40_r3max.so \
+  --fiber-max-cut-lits 256 --model instance_fiber.cnf
+```
 
 ## Credits & Attribution
 
