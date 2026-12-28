@@ -1,10 +1,15 @@
 [package]
 name = "shamagic-rs"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
+rust-version = "1.75"
 license = "MIT"
-description = "Native Rust in-memory dual-lane SHA-256 GC SAT encoder, 2-bit Parity Union-Find propagator, and hybrid CNF builder"
+description = "Native Rust in-memory dual-lane SHA-256 GC SAT encoder, parameterized Parity Union-Find propagator, and hybrid CNF builder"
 publish = false
+
+[lib]
+name = "shamagic_rs"
+path = "src/lib.rs"
 
 [[bin]]
 name = "shamagic-rs"

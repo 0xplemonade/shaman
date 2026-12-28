@@ -1,16 +1,21 @@
 //! Ultra-compact in-memory Dual-Lane SHA-256 SAT Encoder (ZERO pairspec / nejati / espresso / disk I/O!).
 //!
-//! Encodes ONLY:
-//!   - Active compression rounds `lo..=hi` only (zero dead prefix/suffix compression rounds!),
-//!   - Shared single-lane variables for entry state (A[lo-4..lo-1], E[lo-4..lo-1]), exit collision (A[hi], E[hi]),
-//!     and all common W words (zero-difference message words),
-//!   - Exact message expansion W[16..=exp_hi] (skipping redundant R-lane adders when all inputs & output are common!).
-//!
-//! Typical size for an active 11-round core + 40-step schedule: ~19k vars, ~145k clauses (~7-8x smaller than encoding all rounds),
-//! built directly in RAM in ~5 milliseconds!
+//! v0.2 upgrades:
+//!   - Full `MAX_ROUNDS = 64` support (`R=40..64`), explicit `ExitMode` (`FullState8`, `OpenTail`, `ExitAEOnly`)
+//!     and `EntryMode` (`SharedCv`, `PairCv`).
+//!   - Strict validation: rejects `r < lo - 4` / `r > hi` (never emits empty clause `[]`), merges duplicate
+//!     masks cleanly, rejects invalid GC characters (never widens silently to `MASK_ALL`).
+//!   - Complete `assume_bit_mask` covering ALL 16 4-bit masks (including `0`, `7`, `11`, `13`, `14`).
+//!   - Freezes entry-state variables `(lo - 4)..lo` in `load_into`.
+//!   - Shares common right-lane `T1`/`T2`/`AE` subwords when all inputs are common.
+//!   - Supports dynamic per-`W[16]` `dW[11]` (`w_masks[11]=MASK_ALL` + `dW[18]==0x80000000` + `HitRecord.dw11`)
+//!     and exact GF(2) parity clauses (including verified `R42_05FE` `F_14` pop-2 XOR parities).
 
 use crate::cadical::Solver;
-use crate::sha256::{rewind_to_cv, verify_pair, K};
+use crate::sha256::{
+    check_dynamic_dw11, expand_rounds, rewind_to_cv, verify_pair_ext, EntryMode, ExitMode,
+    VerifyOptions, K, MAX_ROUNDS,
+};
 
 pub const BIT_00: u8 = 1; // (0, 0) '0'
 pub const BIT_01: u8 = 2; // (0, 1) 'n'
@@ -20,38 +25,56 @@ pub const MASK_EQ: u8 = BIT_00 | BIT_11;
 pub const MASK_X: u8 = BIT_01 | BIT_10;
 pub const MASK_ALL: u8 = 15;
 
-pub fn parse_gc_char(c: char) -> u8 {
+/// Strict parser for a single 16-state generalized-condition character.
+/// Rejects unknown characters rather than silently widening to `MASK_ALL`.
+pub fn try_parse_gc_char(c: char) -> Result<u8, String> {
     match c {
-        '0' => BIT_00,
-        'n' => BIT_01,
-        'u' => BIT_10,
-        '1' => BIT_11,
-        '-' | '=' => MASK_EQ,
-        'x' => MASK_X,
-        '?' => MASK_ALL,
-        '3' => BIT_00 | BIT_01,
-        '5' => BIT_00 | BIT_10,
-        '7' => BIT_00 | BIT_01 | BIT_10,
-        'A' => BIT_01 | BIT_11,
-        'B' => BIT_00 | BIT_01 | BIT_11,
-        'C' => BIT_10 | BIT_11,
-        'D' => BIT_00 | BIT_10 | BIT_11,
-        'E' => BIT_01 | BIT_10 | BIT_11,
-        _ => MASK_ALL,
+        '0' => Ok(BIT_00),
+        'n' => Ok(BIT_01),
+        'u' => Ok(BIT_10),
+        '1' => Ok(BIT_11),
+        '-' | '=' => Ok(MASK_EQ),
+        'x' => Ok(MASK_X),
+        '?' => Ok(MASK_ALL),
+        '3' => Ok(BIT_00 | BIT_01),
+        '5' => Ok(BIT_00 | BIT_10),
+        '7' => Ok(BIT_00 | BIT_01 | BIT_10),
+        'A' => Ok(BIT_01 | BIT_11),
+        'B' => Ok(BIT_00 | BIT_01 | BIT_11),
+        'C' => Ok(BIT_10 | BIT_11),
+        'D' => Ok(BIT_00 | BIT_10 | BIT_11),
+        'E' => Ok(BIT_01 | BIT_10 | BIT_11),
+        _ => Err(format!("invalid GC character '{c}'")),
     }
+}
+
+pub fn parse_gc_char(c: char) -> u8 {
+    try_parse_gc_char(c).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Strict parser for a 32-character MSB-first ASCII GC word string.
+pub fn try_parse_gc_word(s: &str) -> Result<[u8; 32], String> {
+    if !s.is_ascii() {
+        return Err(format!("gc word must be ASCII, got '{s}'"));
+    }
+    let bytes = s.as_bytes();
+    if bytes.len() != 32 {
+        return Err(format!(
+            "gc word must have 32 ASCII chars, got {} ('{s}')",
+            bytes.len()
+        ));
+    }
+    let mut out = [MASK_ALL; 32];
+    for (i, &ch) in bytes.iter().enumerate() {
+        out[31 - i] = try_parse_gc_char(ch as char)?;
+    }
+    Ok(out)
 }
 
 pub fn parse_gc_word(s: &str) -> [u8; 32] {
-    let mut out = [MASK_ALL; 32];
-    let bytes = s.as_bytes();
-    assert_eq!(bytes.len(), 32, "gc word must have 32 chars, got '{}'", s);
-    for (i, &ch) in bytes.iter().enumerate() {
-        out[31 - i] = parse_gc_char(ch as char);
-    }
-    out
+    try_parse_gc_word(s).unwrap_or_else(|e| panic!("{e}"))
 }
 
-#[allow(dead_code)]
 pub fn format_gc_word(m: &[u8; 32]) -> String {
     let mut s = String::with_capacity(32);
     for b in (0..32).rev() {
@@ -78,20 +101,154 @@ pub fn format_gc_word(m: &[u8; 32]) -> String {
     s
 }
 
+/// Exact modular difference equation `W_R[word] == W_L[word] + delta (mod 2^32)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModDiffEq {
+    pub word: usize,
+    pub delta: u32,
+}
+
+/// Exact GF(2) linear parity equation on `W_L[word]` (`is_r = false`) or `W_R[word]` (`is_r = true`):
+///   `popcount(W[word] & mask) mod 2 == rhs`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParityEq {
+    pub is_r: bool,
+    pub word: usize,
+    pub mask: u32,
+    pub rhs: u8,
+}
+
+/// Verified `R42_05FE` (`dW[14] = 0x0137be70`) `F_14` affine-hull parity mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum F14ParityMode {
+    None,
+    /// `F_14a` (`ds0(W[14], 0x0137be70) == 0x00406000`): 9 exact pop-2 XOR parities.
+    BranchA,
+    /// `F_14b` (`ds0(W[14], 0x0137be70) == 0x003fe000`): 9 exact pop-2 XOR parities.
+    BranchB,
+    /// `F_14a U F_14b`: 7 shared pop-2 XOR parities + 1 combined pop-4 parity (`0x30240000:1`).
+    UnionAB,
+}
+
+/// Verified fixed-bit mask and values for `W_L[14]` across both `F_14a` and `F_14b` of `R42_05FE`.
+pub const R42_05FE_DW14: u32 = 0x0137_be70;
+pub const R42_05FE_F14_FIXED_MASK: u32 = 0x02cb_be70;
+pub const R42_05FE_F14_FIXED_VAL: u32 = 0x00ca_0000;
+
+/// Returns the verified exact `F_14` GF(2) parity equations for `R42_05FE` on `W_L[14]`.
+/// All pop-2 equations compile into just 2 binary clauses each (zero auxiliary variables!).
+pub fn r42_05fe_f14_parity_eqs(mode: F14ParityMode) -> Vec<ParityEq> {
+    let raw: &[(u32, u8)] = match mode {
+        F14ParityMode::None => &[],
+        F14ParityMode::BranchA => &[
+            (0x1000_0001, 1),
+            (0x2000_0002, 1),
+            (0x4000_0004, 0),
+            (0x2000_0100, 1),
+            (0x2004_0000, 0),
+            (0x8010_0000, 0),
+            (0x1020_0000, 1),
+            (0x4400_0000, 1),
+            (0x8800_0000, 1),
+        ],
+        F14ParityMode::BranchB => &[
+            (0x1000_0001, 1),
+            (0x2000_0002, 1),
+            (0x4000_0004, 0),
+            (0x2000_0100, 1),
+            (0x2004_0000, 1),
+            (0x8010_0000, 0),
+            (0x1020_0000, 0),
+            (0x4400_0000, 1),
+            (0x8800_0000, 1),
+        ],
+        F14ParityMode::UnionAB => &[
+            (0x1000_0001, 1),
+            (0x2000_0002, 1),
+            (0x4000_0004, 0),
+            (0x2000_0100, 1),
+            (0x8010_0000, 0),
+            (0x4400_0000, 1),
+            (0x8800_0000, 1),
+            (0x3024_0000, 1),
+        ],
+    };
+    raw.iter()
+        .map(|&(mask, rhs)| ParityEq {
+            is_r: false,
+            word: 14,
+            mask,
+            rhs,
+        })
+        .collect()
+}
+
+/// Verified concrete hit record returned by `CompactModel::extract_hit`.
+#[derive(Clone, Debug)]
+pub struct HitRecord {
+    pub cv_l: [u32; 8],
+    pub cv_r: [u32; 8],
+    pub m_l: [u32; 16],
+    pub m_r: [u32; 16],
+    pub hwa: Vec<u32>,
+    pub hwe: Vec<u32>,
+    /// Recomputed `m_r[11].wrapping_sub(m_l[11])` (never hardcoded to a global constant!).
+    pub dw11: u32,
+    /// Recomputed `W_R[18].wrapping_sub(W_L[18])` when `exp_hi >= 18`, else `0`.
+    pub dw18: u32,
+}
+
 #[derive(Clone)]
 pub struct CompactSpec {
     pub lo: usize,
     pub hi: usize,
-    pub exp_hi: usize, // e.g. 16 for 8R-r17, 39 for full 40R expand40
+    pub exp_hi: usize,
     pub w_masks: Vec<[u8; 32]>, // length exp_hi + 1
     pub a_masks: Vec<(usize, [u8; 32])>,
     pub e_masks: Vec<(usize, [u8; 32])>,
+    pub exit_mode: ExitMode,
+    pub entry_mode: EntryMode,
+    /// When `true`, preserves `w_masks[11] = [MASK_ALL; 32]`, enforces `dW[18] == 0x80000000`
+    /// directly via schedule coupling, and verifies/recomputes dynamic `dw11` in `HitRecord`.
+    pub dynamic_dw11: bool,
+    pub mod_diff_eqs: Vec<ModDiffEq>,
+    pub parity_eqs: Vec<ParityEq>,
+}
+
+impl CompactSpec {
+    pub fn new(
+        lo: usize,
+        hi: usize,
+        exp_hi: usize,
+        w_masks: Vec<[u8; 32]>,
+        a_masks: Vec<(usize, [u8; 32])>,
+        e_masks: Vec<(usize, [u8; 32])>,
+    ) -> Self {
+        Self {
+            lo,
+            hi,
+            exp_hi,
+            w_masks,
+            a_masks,
+            e_masks,
+            exit_mode: ExitMode::FullState8,
+            entry_mode: EntryMode::SharedCv,
+            dynamic_dw11: false,
+            mod_diff_eqs: Vec::new(),
+            parity_eqs: Vec::new(),
+        }
+    }
 }
 
 pub struct CompactModel {
     pub lo: usize,
     pub hi: usize,
     pub exp_hi: usize,
+    pub exit_mode: ExitMode,
+    pub entry_mode: EntryMode,
+    pub dynamic_dw11: bool,
+    pub mod_diff_eqs: Vec<ModDiffEq>,
+    pub parity_eqs: Vec<ParityEq>,
     pub nvars: i32,
     pub nclauses: usize,
     #[allow(dead_code)]
@@ -131,7 +288,10 @@ impl Builder {
 
     #[inline]
     fn new_var(&mut self) -> i32 {
-        self.nvars += 1;
+        self.nvars = self
+            .nvars
+            .checked_add(1)
+            .expect("CompactModel variable count overflowed i32::MAX");
         self.nvars
     }
 
@@ -146,6 +306,10 @@ impl Builder {
 
     #[inline]
     fn add(&mut self, lits: &[i32]) {
+        debug_assert!(
+            lits.iter().all(|&l| l != 0 && l != i32::MIN),
+            "attempted to emit invalid literal in Builder::add: {lits:?}"
+        );
         self.clauses.push(lits.to_vec());
     }
 
@@ -201,18 +365,6 @@ impl Builder {
         z
     }
 
-    /// Half adder: (s, c) = a + b
-    #[allow(dead_code)]
-    #[inline]
-    fn half_adder(&mut self, a: i32, b: i32) -> (i32, i32) {
-        let s = self.xor2(a, b);
-        let c = self.new_var();
-        self.add(&[-a, -b, c]);
-        self.add(&[a, -c]);
-        self.add(&[b, -c]);
-        (s, c)
-    }
-
     /// Full adder: (s, c) = a + b + cin
     #[inline]
     fn full_adder(&mut self, a: i32, b: i32, cin: i32) -> (i32, i32) {
@@ -259,7 +411,6 @@ impl Builder {
                 2 => {
                     let x = cols[b][0];
                     let y = cols[b][1];
-                    // out[b] = x ^ y, carry = x & y
                     self.add(&[-x, -y, -out[b]]);
                     self.add(&[x, y, -out[b]]);
                     self.add(&[x, -y, out[b]]);
@@ -276,7 +427,6 @@ impl Builder {
                     let x = cols[b][0];
                     let y = cols[b][1];
                     let z = cols[b][2];
-                    // out[b] = x ^ y ^ z
                     self.add(&[x, y, z, -out[b]]);
                     self.add(&[x, -y, -z, -out[b]]);
                     self.add(&[-x, y, -z, -out[b]]);
@@ -351,17 +501,83 @@ impl Builder {
         out
     }
 
-    fn enforce_gc_word(&mut self, l: &[i32; 32], r: &[i32; 32], d: &[i32; 32], m: &[u8; 32]) {
+    /// Encode exact GF(2) parity `XOR(vars) == rhs` (`rhs in {0, 1}`).
+    /// Uses 2 binary clauses for `k = 2`, direct `2^(k-1)` clauses for `k in 3..=4`, and chained XOR for `k >= 5`.
+    fn encode_parity(&mut self, vars: &[i32], rhs: u8) -> Result<(), String> {
+        let rhs = rhs & 1;
+        match vars.len() {
+            0 => {
+                if rhs != 0 {
+                    return Err("contradictory empty parity equation 0 == 1".into());
+                }
+            }
+            1 => {
+                let v = vars[0];
+                assert_ne!(v, 0, "unallocated var in encode_parity");
+                self.add(&[if rhs == 1 { v } else { -v }]);
+            }
+            2 => {
+                let (a, b) = (vars[0], vars[1]);
+                assert!(a != 0 && b != 0, "unallocated var in encode_parity");
+                if rhs == 0 {
+                    self.add(&[-a, b]);
+                    self.add(&[a, -b]);
+                } else {
+                    self.add(&[a, b]);
+                    self.add(&[-a, -b]);
+                }
+            }
+            3 | 4 => {
+                let k = vars.len();
+                let mut buf = [0i32; 4];
+                for assign in 0..(1usize << k) {
+                    if ((assign.count_ones() as u8) & 1) != rhs {
+                        for (j, &v) in vars.iter().enumerate() {
+                            assert_ne!(v, 0, "unallocated var in encode_parity");
+                            buf[j] = if ((assign >> j) & 1) != 0 { -v } else { v };
+                        }
+                        self.add(&buf[..k]);
+                    }
+                }
+            }
+            _ => {
+                let mut cur = self.xor2(vars[0], vars[1]);
+                for &v in &vars[2..vars.len() - 1] {
+                    cur = self.xor2(cur, v);
+                }
+                let last = *vars.last().unwrap();
+                self.encode_parity(&[cur, last], rhs)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn enforce_gc_word(
+        &mut self,
+        l: &[i32; 32],
+        r: &[i32; 32],
+        d: &[i32; 32],
+        m: &[u8; 32],
+    ) -> Result<(), String> {
         for b in 0..32 {
+            assert!(
+                l[b] != 0 && r[b] != 0,
+                "enforce_gc_word called on unallocated variable slot (bit {b})"
+            );
             let mask = m[b];
-            assert_ne!(mask, 0, "empty GC mask in spec");
+            if mask == 0 {
+                return Err(format!("empty GC mask in spec at bit {b}"));
+            }
             if mask == MASK_ALL {
                 continue;
             }
             if l[b] == r[b] {
-                // Shared common bit (only 00 or 11 possible)
                 let eq = mask & MASK_EQ;
-                assert_ne!(eq, 0, "contradictory diff constraint on common bit");
+                if eq == 0 {
+                    return Err(format!(
+                        "contradictory diff constraint on shared common bit {b}"
+                    ));
+                }
                 if eq == BIT_00 {
                     self.add(&[-l[b]]);
                 } else if eq == BIT_11 {
@@ -391,19 +607,133 @@ impl Builder {
                 }
             }
         }
+        Ok(())
     }
 }
 
 impl CompactModel {
-    pub fn build(spec: &CompactSpec) -> Self {
+    /// Fallible validated builder (rejects `r < lo - 4`, `hi >= 64`, `exp_hi < 15`, contradictory masks).
+    pub fn try_build(spec: &CompactSpec) -> Result<Self, String> {
         let lo = spec.lo;
         let hi = spec.hi;
         let exp_hi = spec.exp_hi;
-        assert!(lo >= 4 && hi >= lo && exp_hi >= hi);
-        assert_eq!(spec.w_masks.len(), exp_hi + 1);
+        if lo < 4 {
+            return Err(format!("invalid lo={lo}: must be >= 4"));
+        }
+        if hi < lo || hi >= MAX_ROUNDS {
+            return Err(format!(
+                "invalid hi={hi}: must satisfy lo({lo}) <= hi < {MAX_ROUNDS}"
+            ));
+        }
+        if exp_hi < hi || exp_hi < 15 || exp_hi >= MAX_ROUNDS {
+            return Err(format!(
+                "invalid exp_hi={exp_hi}: must satisfy max(15, hi={hi}) <= exp_hi < {MAX_ROUNDS}"
+            ));
+        }
+        if spec.w_masks.len() != exp_hi + 1 {
+            return Err(format!(
+                "w_masks length {} != exp_hi + 1 ({})",
+                spec.w_masks.len(),
+                exp_hi + 1
+            ));
+        }
+        if spec.dynamic_dw11 && exp_hi < 18 {
+            return Err(format!(
+                "dynamic_dw11 requires exp_hi >= 18 (got exp_hi={exp_hi})"
+            ));
+        }
+
+        // Validate ALL A/E mask round indices strictly inside [(lo - 4)..=hi] (fixes C3: never touch unallocated [0; 32]!)
+        // and merge duplicate round entries by bitwise intersection (fixes M3).
+        let nstate = hi + 5;
+        let mut merged_a: Vec<Option<[u8; 32]>> = vec![None; nstate];
+        let mut merged_e: Vec<Option<[u8; 32]>> = vec![None; nstate];
+
+        for &(r, m) in &spec.a_masks {
+            if r < lo - 4 || r > hi {
+                return Err(format!(
+                    "A mask round r={r} outside active window {}..={hi}",
+                    lo - 4
+                ));
+            }
+            let idx = r + 4;
+            match &mut merged_a[idx] {
+                None => merged_a[idx] = Some(m),
+                Some(cur) => {
+                    for bit in 0..32 {
+                        cur[bit] &= m[bit];
+                        if cur[bit] == 0 {
+                            return Err(format!(
+                                "contradictory duplicate A mask at round {r} bit {bit}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        for &(r, m) in &spec.e_masks {
+            if r < lo - 4 || r > hi {
+                return Err(format!(
+                    "E mask round r={r} outside active window {}..={hi}",
+                    lo - 4
+                ));
+            }
+            let idx = r + 4;
+            match &mut merged_e[idx] {
+                None => merged_e[idx] = Some(m),
+                Some(cur) => {
+                    for bit in 0..32 {
+                        cur[bit] &= m[bit];
+                        if cur[bit] == 0 {
+                            return Err(format!(
+                                "contradictory duplicate E mask at round {r} bit {bit}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Prepare effective W masks & modular difference equations.
+        let mut eff_w_masks = spec.w_masks.clone();
+        let mut eff_mod_diffs = spec.mod_diff_eqs.clone();
+        if spec.dynamic_dw11 {
+            // Preserve W[11] fully free so W[18] schedule equation derives per-W[16] dynamic dW[11].
+            eff_w_masks[11] = [MASK_ALL; 32];
+            if !eff_mod_diffs.iter().any(|eq| eq.word == 18) {
+                eff_mod_diffs.push(ModDiffEq {
+                    word: 18,
+                    delta: 0x8000_0000,
+                });
+            }
+        }
+        for eq in &eff_mod_diffs {
+            if eq.word > exp_hi {
+                return Err(format!(
+                    "ModDiffEq word {} exceeds exp_hi={exp_hi}",
+                    eq.word
+                ));
+            }
+            if eq.delta == 0x8000_0000 {
+                // Ensure W[word] isn't prematurely collapsed to common (bit 31 must allow MASK_X).
+                if (eff_w_masks[eq.word][31] & MASK_X) == 0 {
+                    return Err(format!(
+                        "ModDiffEq W[{}] delta=0x80000000 contradicts w_masks[{}][31]={:#x}",
+                        eq.word, eq.word, eff_w_masks[eq.word][31]
+                    ));
+                }
+            }
+        }
+        for eq in &spec.parity_eqs {
+            if eq.word > exp_hi {
+                return Err(format!(
+                    "ParityEq word {} exceeds exp_hi={exp_hi}",
+                    eq.word
+                ));
+            }
+        }
 
         let mut b = Builder::new();
-        let nstate = hi + 5;
         let mut a_l = vec![[0i32; 32]; nstate];
         let mut a_r = vec![[0i32; 32]; nstate];
         let mut a_d = vec![[0i32; 32]; nstate];
@@ -411,35 +741,45 @@ impl CompactModel {
         let mut e_r = vec![[0i32; 32]; nstate];
         let mut e_d = vec![[0i32; 32]; nstate];
 
-        // Identify pinned-all-zero A/E words so we can share single-lane vars immediately!
+        // Identify shared single-lane A/E words respecting EntryMode & ExitMode explicitly!
         let mut a_is_common = vec![false; nstate];
         let mut e_is_common = vec![false; nstate];
-        for r in (lo - 4)..lo {
-            a_is_common[r + 4] = true;
-            e_is_common[r + 4] = true;
-        }
-        let hi_a_has_diff = spec
-            .a_masks
-            .iter()
-            .any(|&(r, m)| r == hi && m.iter().any(|&x| (x & MASK_X) != 0));
-        let hi_e_has_diff = spec
-            .e_masks
-            .iter()
-            .any(|&(r, m)| r == hi && m.iter().any(|&x| (x & MASK_X) != 0));
-        a_is_common[hi + 4] = !hi_a_has_diff;
-        e_is_common[hi + 4] = !hi_e_has_diff;
-        for &(r, m) in &spec.a_masks {
-            if r <= hi && m.iter().all(|&x| (x & MASK_X) == 0) {
+
+        if spec.entry_mode == EntryMode::SharedCv {
+            for r in (lo - 4)..lo {
                 a_is_common[r + 4] = true;
-            }
-        }
-        for &(r, m) in &spec.e_masks {
-            if r <= hi && m.iter().all(|&x| (x & MASK_X) == 0) {
                 e_is_common[r + 4] = true;
             }
         }
+        match spec.exit_mode {
+            ExitMode::FullState8 => {
+                for r in (hi - 3)..=hi {
+                    a_is_common[r + 4] = true;
+                    e_is_common[r + 4] = true;
+                }
+            }
+            ExitMode::ExitAEOnly => {
+                a_is_common[hi + 4] = true;
+                e_is_common[hi + 4] = true;
+            }
+            ExitMode::OpenTail => {}
+        }
 
-        // Allocate state vars ONLY for r = lo-4..=hi (ZERO dead rounds 0..lo-5 or hi+1..39!)
+        for r in (lo - 4)..=hi {
+            let idx = r + 4;
+            if let Some(m) = merged_a[idx] {
+                if m.iter().all(|&x| (x & MASK_X) == 0) {
+                    a_is_common[idx] = true;
+                }
+            }
+            if let Some(m) = merged_e[idx] {
+                if m.iter().all(|&x| (x & MASK_X) == 0) {
+                    e_is_common[idx] = true;
+                }
+            }
+        }
+
+        // Allocate state vars ONLY for r = lo-4..=hi.
         for r in (lo - 4)..=hi {
             let idx = r + 4;
             a_l[idx] = b.new_word();
@@ -468,7 +808,9 @@ impl CompactModel {
         let mut w_d = vec![[0i32; 32]; exp_hi + 1];
         let mut w_common = vec![false; exp_hi + 1];
         for r in 0..=exp_hi {
-            let is_c = spec.w_masks[r].iter().all(|&x| (x & MASK_X) == 0);
+            let has_nonzero_mod_diff = eff_mod_diffs.iter().any(|eq| eq.word == r && eq.delta != 0);
+            let is_c = !has_nonzero_mod_diff
+                && eff_w_masks[r].iter().all(|&x| (x & MASK_X) == 0);
             w_common[r] = is_c;
             w_l[r] = b.new_word();
             if is_c {
@@ -479,22 +821,69 @@ impl CompactModel {
                     w_d[r][bit] = b.xor2(w_l[r][bit], w_r[r][bit]);
                 }
             }
-            b.enforce_gc_word(&w_l[r], &w_r[r], &w_d[r], &spec.w_masks[r]);
+            b.enforce_gc_word(&w_l[r], &w_r[r], &w_d[r], &eff_w_masks[r])?;
         }
 
-        // Enforce A & E spec constraints
-        for &(r, m) in &spec.a_masks {
-            if r <= hi {
-                b.enforce_gc_word(&a_l[r + 4], &a_r[r + 4], &a_d[r + 4], &m);
-            }
-        }
-        for &(r, m) in &spec.e_masks {
-            if r <= hi {
-                b.enforce_gc_word(&e_l[r + 4], &e_r[r + 4], &e_d[r + 4], &m);
+        // Enforce modular-difference equations (including dynamic_dw11's dW[18] == 0x80000000).
+        for eq in &eff_mod_diffs {
+            let r = eq.word;
+            if eq.delta == 0 {
+                if !w_common[r] {
+                    for bit in 0..32 {
+                        b.add(&[-w_l[r][bit], w_r[r][bit]]);
+                        b.add(&[w_l[r][bit], -w_r[r][bit]]);
+                        if w_d[r][bit] != 0 {
+                            b.add(&[-w_d[r][bit]]);
+                        }
+                    }
+                }
+            } else if eq.delta == 0x8000_0000 {
+                // Exact carry-free MSB flip: W_R == W_L + 2^31 (mod 2^32) <=> W_R == W_L ^ 0x80000000.
+                for bit in 0..31 {
+                    b.add(&[-w_l[r][bit], w_r[r][bit]]);
+                    b.add(&[w_l[r][bit], -w_r[r][bit]]);
+                    if w_d[r][bit] != 0 {
+                        b.add(&[-w_d[r][bit]]);
+                    }
+                }
+                b.add(&[w_l[r][31], w_r[r][31]]);
+                b.add(&[-w_l[r][31], -w_r[r][31]]);
+                if w_d[r][31] != 0 {
+                    b.add(&[w_d[r][31]]);
+                }
+            } else {
+                b.add_words(&[w_l[r]], eq.delta, w_r[r]);
             }
         }
 
-        // Encode message expansion W[16..=exp_hi] (skipping R-lane if all 4 inputs & output are shared common!)
+        // Enforce GF(2) affine-hull parity equations (e.g., R42_05FE F_14 pop-2 XOR parities).
+        for eq in &spec.parity_eqs {
+            let word_vars = if eq.is_r {
+                &w_r[eq.word]
+            } else {
+                &w_l[eq.word]
+            };
+            let mut active = Vec::with_capacity(eq.mask.count_ones() as usize);
+            for bit in 0..32 {
+                if ((eq.mask >> bit) & 1) != 0 {
+                    active.push(word_vars[bit]);
+                }
+            }
+            b.encode_parity(&active, eq.rhs)?;
+        }
+
+        // Enforce merged A & E spec constraints strictly inside (lo-4)..=hi.
+        for r in (lo - 4)..=hi {
+            let idx = r + 4;
+            if let Some(m) = merged_a[idx] {
+                b.enforce_gc_word(&a_l[idx], &a_r[idx], &a_d[idx], &m)?;
+            }
+            if let Some(m) = merged_e[idx] {
+                b.enforce_gc_word(&e_l[idx], &e_r[idx], &e_d[idx], &m)?;
+            }
+        }
+
+        // Encode message expansion W[16..=exp_hi] (skipping R-lane when all inputs & output are common).
         for t in 16..=exp_hi {
             let s0_l = b.s0_word(&w_l[t - 15]);
             let s1_l = b.s1_word(&w_l[t - 2]);
@@ -520,7 +909,7 @@ impl CompactModel {
             }
         }
 
-        // Encode ONLY compression rounds r = lo..=hi (ZERO dead rounds 0..lo-1 or hi+1..39!)
+        // Encode ONLY compression rounds r = lo..=hi (reusing common subwords across L/R lanes!).
         for r in lo..=hi {
             let idx = r + 4;
             // Left lane
@@ -541,45 +930,65 @@ impl CompactModel {
             b.add_words(&[a_l[idx], a_l[idx - 4]], 0, ae_l);
             b.add_words(&[e_l[idx], t2_l], 0, ae_l);
 
-            // Right lane (reusing identical shared subwords whenever inputs are shared common!)
-            let sg1_r = if e_is_common[idx - 1] {
-                sg1_l
+            // Right lane (reusing shared T1/T2/AE subwords when all inputs are common!)
+            let e_ch_common = e_is_common[idx - 1] && e_is_common[idx - 2] && e_is_common[idx - 3];
+            let t1_common = e_is_common[idx - 4] && e_ch_common && w_common[r];
+            let t1_r = if t1_common {
+                t1_l
             } else {
-                b.cap_s1_word(&e_r[idx - 1])
+                let sg1_r = if e_is_common[idx - 1] {
+                    sg1_l
+                } else {
+                    b.cap_s1_word(&e_r[idx - 1])
+                };
+                let ch_r = if e_ch_common {
+                    ch_l
+                } else {
+                    b.ch_word(&e_r[idx - 1], &e_r[idx - 2], &e_r[idx - 3])
+                };
+                let w = b.new_word();
+                b.add_words(&[e_r[idx - 4], sg1_r, ch_r, w_r[r]], K[r], w);
+                w
             };
-            let ch_r = if e_is_common[idx - 1] && e_is_common[idx - 2] && e_is_common[idx - 3] {
-                ch_l
-            } else {
-                b.ch_word(&e_r[idx - 1], &e_r[idx - 2], &e_r[idx - 3])
-            };
-            let t1_r = b.new_word();
-            b.add_words(&[e_r[idx - 4], sg1_r, ch_r, w_r[r]], K[r], t1_r);
 
-            let sg0_r = if a_is_common[idx - 1] {
-                sg0_l
+            let a_maj_common = a_is_common[idx - 1] && a_is_common[idx - 2] && a_is_common[idx - 3];
+            let t2_r = if a_maj_common {
+                t2_l
             } else {
-                b.cap_s0_word(&a_r[idx - 1])
+                let sg0_r = if a_is_common[idx - 1] {
+                    sg0_l
+                } else {
+                    b.cap_s0_word(&a_r[idx - 1])
+                };
+                let maj_r = b.maj_word(&a_r[idx - 1], &a_r[idx - 2], &a_r[idx - 3]);
+                let w = b.new_word();
+                b.add_words(&[sg0_r, maj_r], 0, w);
+                w
             };
-            let maj_r = if a_is_common[idx - 1] && a_is_common[idx - 2] && a_is_common[idx - 3] {
-                maj_l
-            } else {
-                b.maj_word(&a_r[idx - 1], &a_r[idx - 2], &a_r[idx - 3])
-            };
-            let t2_r = b.new_word();
-            b.add_words(&[sg0_r, maj_r], 0, t2_r);
 
-            b.add_words(&[a_r[idx - 4], t1_r], 0, e_r[idx]);
-            b.add_words(&[t1_r, t2_r], 0, a_r[idx]);
-            let ae_r = b.new_word();
-            b.add_words(&[a_r[idx], a_r[idx - 4]], 0, ae_r);
-            b.add_words(&[e_r[idx], t2_r], 0, ae_r);
+            if !(a_is_common[idx - 4] && t1_common && e_is_common[idx]) {
+                b.add_words(&[a_r[idx - 4], t1_r], 0, e_r[idx]);
+            }
+            if !(t1_common && a_maj_common && a_is_common[idx]) {
+                b.add_words(&[t1_r, t2_r], 0, a_r[idx]);
+            }
+            if !(a_is_common[idx] && a_is_common[idx - 4] && e_is_common[idx] && a_maj_common) {
+                let ae_r = b.new_word();
+                b.add_words(&[a_r[idx], a_r[idx - 4]], 0, ae_r);
+                b.add_words(&[e_r[idx], t2_r], 0, ae_r);
+            }
         }
 
         let nclauses = b.clauses.len();
-        Self {
+        Ok(Self {
             lo,
             hi,
             exp_hi,
+            exit_mode: spec.exit_mode,
+            entry_mode: spec.entry_mode,
+            dynamic_dw11: spec.dynamic_dw11,
+            mod_diff_eqs: eff_mod_diffs,
+            parity_eqs: spec.parity_eqs.clone(),
             nvars: b.nvars,
             nclauses,
             const_true: b.const_true,
@@ -593,15 +1002,20 @@ impl CompactModel {
             w_r,
             w_d,
             clauses: b.clauses,
-        }
+        })
     }
 
-    /// Load all clauses directly into an in-memory CaDiCaL solver and freeze all A/E/W assumption vars!
+    pub fn build(spec: &CompactSpec) -> Self {
+        Self::try_build(spec).unwrap_or_else(|e| panic!("CompactModel::build failed: {e}"))
+    }
+
+    /// Load all clauses directly into an in-memory CaDiCaL solver and freeze ALL entry/active A/E/W vars!
     pub fn load_into(&self, s: &mut Solver) {
         for cl in &self.clauses {
             s.add_clause(cl);
         }
-        for r in self.lo..=self.hi {
+        // Freeze entry-state A[lo-4..lo-1], E[lo-4..lo-1] AS WELL AS active A[lo..=hi], E[lo..=hi]!
+        for r in (self.lo - 4)..=self.hi {
             let idx = r + 4;
             for bit in 0..32 {
                 s.freeze(self.a_l[idx][bit]);
@@ -627,8 +1041,9 @@ impl CompactModel {
         }
     }
 
-    /// Push exact assumptions for a 4-bit GC mask on a single `(l, r, d)` bit triple.
-    /// Returns the literals assumed (so callers can inspect `solver.failed(lit)` for 1-UIP nogood extraction!).
+    /// Push exact assumptions for ALL 16 4-bit GC masks (`0..=15`) on a `(l, r, d)` bit triple.
+    /// Returns `false` if the mask is contradictory (`0`, invalid `> 15`, or diff on a common bit).
+    /// For 3-value masks `{7, 11, 13, 14}`, uses cached selector literals via `Solver::assume_binary_clause`.
     #[inline]
     pub fn assume_bit_mask(
         s: &mut Solver,
@@ -640,6 +1055,9 @@ impl CompactModel {
         tag_word: usize,
         tag_bit: u8,
     ) -> bool {
+        if mask == 0 || mask > MASK_ALL {
+            return false;
+        }
         if mask == MASK_ALL {
             return true;
         }
@@ -710,12 +1128,32 @@ impl CompactModel {
                 s.assume(r);
                 out_lits.push((r, tag_word, tag_bit));
             }
-            _ => {}
+            7 => {
+                // {00, 01, 10} => forbid (1, 1) => (-l | -r)
+                let sel = s.assume_binary_clause(-l, -r);
+                out_lits.push((sel, tag_word, tag_bit));
+            }
+            11 => {
+                // {00, 01, 11} => forbid (1, 0) => (-l | r)
+                let sel = s.assume_binary_clause(-l, r);
+                out_lits.push((sel, tag_word, tag_bit));
+            }
+            13 => {
+                // {00, 10, 11} => forbid (0, 1) => (l | -r)
+                let sel = s.assume_binary_clause(l, -r);
+                out_lits.push((sel, tag_word, tag_bit));
+            }
+            14 => {
+                // {01, 10, 11} => forbid (0, 0) => (l | r)
+                let sel = s.assume_binary_clause(l, r);
+                out_lits.push((sel, tag_word, tag_bit));
+            }
+            _ => return false,
         }
         true
     }
 
-    fn read_word(s: &Solver, w: &[i32; 32]) -> u32 {
+    fn read_word(s: &mut Solver, w: &[i32; 32]) -> u32 {
         let mut v = 0u32;
         for b in 0..32 {
             if s.val(w[b]) {
@@ -725,26 +1163,98 @@ impl CompactModel {
         v
     }
 
-    /// Extracts concrete `(cv_shared, m_l, m_r)` from a SAT CaDiCaL assignment and strictly verifies it via FIPS-180-4!
-    pub fn extract_and_verify(
-        &self,
-        s: &Solver,
-    ) -> Result<([u32; 8], [u32; 16], [u32; 16], Vec<u32>, Vec<u32>), String> {
+    /// Extracts a concrete `HitRecord` from a SAT CaDiCaL assignment and strictly verifies it
+    /// against FIPS-180-4, `ExitMode`, `EntryMode`, dynamic `dW[11]`, `ModDiffEq`, and `ParityEq`!
+    pub fn extract_hit(&self, s: &mut Solver) -> Result<HitRecord, String> {
         let mut m_l = [0u32; 16];
         let mut m_r = [0u32; 16];
         for r in 0..16 {
             m_l[r] = Self::read_word(s, &self.w_l[r]);
             m_r[r] = Self::read_word(s, &self.w_r[r]);
         }
-        let mut a_ent = [0u32; 4];
-        let mut e_ent = [0u32; 4];
+        let wl = expand_rounds(&m_l, (self.exp_hi + 1).max(16));
+        let wr = expand_rounds(&m_r, (self.exp_hi + 1).max(16));
+
+        let mut a_ent_l = [0u32; 4];
+        let mut e_ent_l = [0u32; 4];
+        let mut a_ent_r = [0u32; 4];
+        let mut e_ent_r = [0u32; 4];
         for k in 0..4 {
             let idx = (self.lo - 4 + k) + 4;
-            a_ent[k] = Self::read_word(s, &self.a_l[idx]);
-            e_ent[k] = Self::read_word(s, &self.e_l[idx]);
+            a_ent_l[k] = Self::read_word(s, &self.a_l[idx]);
+            e_ent_l[k] = Self::read_word(s, &self.e_l[idx]);
+            a_ent_r[k] = Self::read_word(s, &self.a_r[idx]);
+            e_ent_r[k] = Self::read_word(s, &self.e_r[idx]);
         }
-        let cv = rewind_to_cv(a_ent, e_ent, &m_l[..self.lo], self.lo);
-        let (hwa, hwe, _, _) = verify_pair(&cv, &m_l, &m_r, self.lo, self.hi)?;
-        Ok((cv, m_l, m_r, hwa, hwe))
+        let cv_l = rewind_to_cv(a_ent_l, e_ent_l, &wl[..self.lo], self.lo);
+        let cv_r = if self.entry_mode == EntryMode::SharedCv {
+            cv_l
+        } else {
+            rewind_to_cv(a_ent_r, e_ent_r, &wr[..self.lo], self.lo)
+        };
+
+        let opts = VerifyOptions {
+            exit_mode: self.exit_mode,
+            entry_mode: self.entry_mode,
+            exp_hi: self.exp_hi,
+            check_davies_meyer: false,
+        };
+        let vp = verify_pair_ext(&cv_l, &cv_r, &m_l, &m_r, self.lo, self.hi, &opts)?;
+
+        if self.dynamic_dw11 {
+            let dw11_chk = check_dynamic_dw11(&m_l, &m_r, 0x8000_0000)?;
+            if dw11_chk != vp.dw11 {
+                return Err(format!(
+                    "dynamic dw11 inconsistency: {dw11_chk:#010x} != {:#010x}",
+                    vp.dw11
+                ));
+            }
+        }
+        for eq in &self.mod_diff_eqs {
+            let got = vp.wr[eq.word].wrapping_sub(vp.wl[eq.word]);
+            if got != eq.delta {
+                return Err(format!(
+                    "ModDiffEq W[{}] failed: got {got:#010x}, expected {:#010x}",
+                    eq.word, eq.delta
+                ));
+            }
+        }
+        for eq in &self.parity_eqs {
+            let wv = if eq.is_r {
+                vp.wr[eq.word]
+            } else {
+                vp.wl[eq.word]
+            };
+            let got = ((wv & eq.mask).count_ones() as u8) & 1;
+            if got != (eq.rhs & 1) {
+                return Err(format!(
+                    "ParityEq W_{}[{}] mask={:#010x} failed: got {got}, expected {}",
+                    if eq.is_r { "R" } else { "L" },
+                    eq.word,
+                    eq.mask,
+                    eq.rhs & 1
+                ));
+            }
+        }
+
+        Ok(HitRecord {
+            cv_l: vp.cv_l,
+            cv_r: vp.cv_r,
+            m_l: vp.m_l,
+            m_r: vp.m_r,
+            hwa: vp.hwa,
+            hwe: vp.hwe,
+            dw11: vp.dw11,
+            dw18: vp.dw18,
+        })
+    }
+
+    /// Compatibility wrapper returning `(cv_l, m_l, m_r, hwa, hwe)`.
+    pub fn extract_and_verify(
+        &self,
+        s: &mut Solver,
+    ) -> Result<([u32; 8], [u32; 16], [u32; 16], Vec<u32>, Vec<u32>), String> {
+        let hit = self.extract_hit(s)?;
+        Ok((hit.cv_l, hit.m_l, hit.m_r, hit.hwa, hit.hwe))
     }
 }
