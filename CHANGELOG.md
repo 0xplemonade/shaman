@@ -2,6 +2,20 @@
 
 All notable changes to `shaman` are documented in this file.
 
+## [0.7.0] - 2026-12-28
+
+### Changed
+- **`shamagic-rs v0.2` (`shamagic-rs/`, `0bb0493`):**
+  - **Soundness & FFI fixes (`src/cadical.rs`, `src/encoder.rs`, `src/gc2bit.rs`, `src/hybrid_cnf.rs`, `src/main.rs`, `src/sha256.rs`):** Fixed buffered assumption leakage on early exit, sticky conflict-limit clearing (`-1`), seed handling (`sanitize_seed` / `mix_seed` without negative-seed clamping), `Duration::MAX` / `stop`-flag termination, complete 16-mask `assume_bit_mask`, entry-state freezing, `StateMark` `dirty_q`/`cur_depth` preservation, `prop_add` backward narrowing (`allow_o_bwd` + `DIV6`/`MOD6` LUTs), Parity UF dirty-propagation fixpoint, `hybrid_cnf` clause-body scanning / unterminated-clause / variable-collision checks, safe `MASK_ALL` default when `--spec` is omitted, strict 8/8-word exit verification, tri-state `SearchResult { Sat, Unsat, Unknown }`, and atomic output writes.
+  - **Build hardening (`build.rs`):** Added ELF architecture-parity checks and GCC slim-LTO (`__gnu_lto_slim`) detection (`-fuse-ld=bfd` compatibility) when linking `libcadical.a`.
+
+### Added
+- **`shamagic-rs v0.2` (`shamagic-rs/`, `0bb0493`):**
+  - **Expanded `R=40..64` support (`MAX_ROUNDS = 64`):** Non-aliasing `NUM_WORDS = 776` `gc2bit` layout, explicit `ExitMode` (`FullState8`, `OpenTail`, `ExitAEOnly`) and `EntryMode` (`SharedCv`, `PairCv`), dynamic per-`W[16]` `dW[11]` schedule coupling, and GF(2) parity equations including verified `R42_05FE` `F_14` pop-2 XOR parities (`r42_05fe_f14_parity_eqs`).
+  - **Parameterized `--uf-k 1|2|3|4` Parity Union-Find & tightening `check_hw_caps()`:** Undoable `GF(2)^k` / `AGL(k, 2)` parity/affine UF (`k = 1..4`) without LUT blowup.
+  - **Generalized hybrid CNF expander (`--mode append-exp` / `--mode append-exp40`):** `R=40..64` (`nin=4..=7`, `OnceLock`-cached templates) with chaining (`16 -> 17 -> 18 -> ...`).
+  - **Independent FIPS-180-4 verifier (`--mode verify-json`), built-in `R=42` presets (`r42-05fe-dyn11`, `r42-fuse30`, `r42-p7-free8`), and regression suite (`tests/v02_regressions.rs`):** 29/29 release regression tests covering FFI, encoder, `gc2bit`, `hybrid_cnf`, `sha256`, CLI, presets, and `verify-json`.
+
 ## [0.6.0] - 2026-12-28
 
 ### Added
