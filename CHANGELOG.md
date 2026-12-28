@@ -2,6 +2,24 @@
 
 All notable changes to `shaman` are documented in this file.
 
+## [0.6.0] - 2026-12-28
+
+### Added
+- **SHA-256 R=42..45 Zero-Ordinal 2-Bit-Partner & Fiber-Pruning Toolkit (`tools/sha256_zero_ordinal_2bit.py`, `tests/test_sha256_zero_ordinal.py`):**
+  - Exact pure-stdlib `O(w)` carry-automaton + bidirectional `(z, u)` unit propagation + GF(2) coset counter/enumerator for `sigma_0` / `sigma_1` modular differentials (`ds_k(x, d) == t`).
+  - Zero-ordinal `T = -(img_s1[a] + img_s1[b])` generator (26 unique nonzero targets), exhaustive signed-weight-<=2 `dW_7` partner discovery (including carry-ripple partners), cousin sweep (`--discover-cousins`), and verified built-in presets `R4106_v6` (`|F_6| = 18,112`) and `R42_05FE_0137` (`|F_6| = 38,912`, 4 core 2-bit `dW_7` partners summing to `272,696,576`, `F_14` 2x256 witness; credits Jeremy Benisek `@Jbenisek`, HashSmash `3fc7350c`).
+  - Clean-room GF(2) affine-hull extractor/pruner, progressive bit-pinning scheduler, and contiguous low-bit `pin_mask`-validated bucketed `(W_16, W_17)` pair-pinning helpers (conceptually aligned with `arXiv:2612.35824` and `ePrint 2026/3595`).
+- **BLAKE3 Exact 9-State `xdp3+` & T-Family / `cv[5]*` Tooling (`blake3/xdp3_exact9.py`, `blake3/t_family_cv5.py`, `tests/test_blake3_v06.py`):**
+  - Exact 9-state `(c0, c1) in {0,1,2}^2` `xdp3+` transition table and witness-backed pure-Python DIMACS CNF builder (`0` FN / `0` FP vs exhaustive brute force, eliminating ~3.75% naive carry-difference `dc in {-2..+2}` false positives at 4-bit width).
+  - R=3 / R=4 final-round triangle-motif (`48` matches each) and looser `<= 3` G-call support scanners (`242` R=4 matches, including `[3, 7, 10, 14]`).
+  - Algebraic T-family `(ka, kb, rx)` generator, exact `R0_C1` (`counter_hi`) identity helper `cv[5]* = rol32(b1*, 12) ^ c1*`, and preset bank (`REF_c2`, `N_1d30_22b0`, `S2_0efd_1101`, `hip05_19a9`, `hip05_010`) with `embedded_witness_verified=True` on the embedded 512/512-bit `hip05_010` witness verified by `verify_preset_witness()`.
+- **BLAKE3 CLI Preset (`blake3/blake3_shaman.cpp`):**
+  - Added `--preset=b3-best` (expands to `--sat --keep=4 --no-ww-sparse-msg`), `--help`/`-h` usage output, preset echo banners, and proper `--ww-sparse-msg` override reset for `--threads > 1`.
+- **Keccak-f[1600] / SHA-3 Period-32 Linear-Structure & R-2 Min-Weight-4 `chi5` Helper (`keccak/keccak_p32_lin_struct.py`, `tests/test_keccak_p32_lin.py`):**
+  - Period-32 internal-differential symmetry checkers, `DRC32` iota-defect tracking, and exact 32-bit half-state propagation cross-checked against `keccak/keccak_ref.py`.
+  - Rate-constrained affine linear-structure subspace builder for SHA3-224/256/384 (raw, zero-defect padded, and Round-1 theta-suppressed; conceptually inspired by Lin, Cui, Qin, Dong, `ePrint 2026/3635`).
+  - Exact 5-bit `chi` DDT weight profiler, Quine-McCluskey minimized `chi5` CNF clause templates, and penultimate-round (`R-2`) min-weight-4 DIMACS CNF exporter (injecting `iota_{R-3}` via `DRC32[target_round - 1]` when `include_transition_round=True`) with `R=5/6/7` diagnostic CLI.
+
 ## [0.5.0] - 2026-12-27
 
 ### Added

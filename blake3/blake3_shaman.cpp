@@ -579,6 +579,16 @@ static bool check_clauses(const Cnf &cnf, const std::vector<int8_t> &val) {
   return true;
 }
 
+static void print_usage(const char *prog) {
+  fprintf(stderr,
+          "Usage: %s [--preset=b3-best] [--threads=N] [--time=S] [--seed=S] [--decide=0|2] "
+          "[--ww-decide=0..4] [--ww-rearm] [--ww-sparse-msg|--no-ww-sparse-msg] "
+          "[--sat] [--forgettable=0|1] [--stats] [--share=K] [--keep=K] [--set K=V] "
+          "[--uniform] [--no-prop] [--no-model] [--no-verify] [--help] FILE.cnf\n"
+          "  --preset=b3-best  Expands to: --sat --keep=4 --no-ww-sparse-msg\n",
+          prog);
+}
+
 int main(int argc, char **argv) {
   std::string cnf_path;
   int threads = 1;
@@ -597,11 +607,29 @@ int main(int argc, char **argv) {
   int forgettable_cli = -1;
   bool print_stats = false;
   bool disable_sparse_msg = false;
+  std::string preset_name;
   std::vector<std::pair<std::string, int>> cad_opts;
 
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
-    if (a.rfind("--threads=", 0) == 0) threads = std::atoi(a.c_str() + 10);
+    if (a == "--help" || a == "-h") {
+      print_usage(argv[0]);
+      return 0;
+    } else if (a.rfind("--preset=", 0) == 0) {
+      std::string p = a.substr(9);
+      if (p == "b3-best") {
+        preset_name = p;
+        cad_opts.emplace_back("elimeffort", 10);
+        cad_opts.emplace_back("stabilizeonly", 1);
+        cad_opts.emplace_back("subsumeeffort", 60);
+        keep_max = 4;
+        ww_cli.sparse_msg = false;
+        disable_sparse_msg = true;
+      } else {
+        fprintf(stderr, "Unknown preset: %s (expected b3-best)\n", p.c_str());
+        return 2;
+      }
+    } else if (a.rfind("--threads=", 0) == 0) threads = std::atoi(a.c_str() + 10);
     else if (a.rfind("--seed=", 0) == 0) seed = std::atoi(a.c_str() + 7);
     else if (a.rfind("--time=", 0) == 0) time_limit = std::atof(a.c_str() + 7);
     else if (a.rfind("--decide=", 0) == 0) decide_mode = std::atoi(a.c_str() + 9);
@@ -611,7 +639,7 @@ int main(int argc, char **argv) {
     else if (a == "--ww-bt-clear") ww_cli.bt_clear = true;
     else if (a == "--ww-msb-first") ww_cli.msb_first = true;
     else if (a == "--ww-prune-hyp") ww_cli.prune_hyp = true;
-    else if (a == "--ww-sparse-msg") ww_cli.sparse_msg = true;
+    else if (a == "--ww-sparse-msg") { ww_cli.sparse_msg = true; disable_sparse_msg = false; }
     else if (a == "--no-ww-sparse-msg") { ww_cli.sparse_msg = false; disable_sparse_msg = true; }
     else if (a == "--sat") {
       cad_opts.emplace_back("elimeffort", 10);
@@ -642,12 +670,7 @@ int main(int argc, char **argv) {
     }
   }
   if (cnf_path.empty()) {
-    fprintf(stderr,
-            "Usage: %s [--threads=N] [--time=S] [--seed=S] [--decide=0|2] "
-            "[--ww-decide=0..4] [--ww-rearm] [--ww-sparse-msg|--no-ww-sparse-msg] "
-            "[--sat] [--forgettable=0|1] [--stats] [--share=K] [--keep=K] [--set K=V] "
-            "[--uniform] [--no-prop] [--no-model] [--no-verify] FILE.cnf\n",
-            argv[0]);
+    print_usage(argv[0]);
     return 2;
   }
 
@@ -668,9 +691,14 @@ int main(int argc, char **argv) {
     if (!quiet) {
       fprintf(stderr,
               "c blake3_shaman: %d vars, %zu clauses | model: %zu pbs, %zu xors, %zu adders | "
-              "threads=%d ww=%d share=%d keep=%d\n",
+              "threads=%d ww=%d share=%d keep=%d%s%s\n",
               cnf.nvars, cnf.nclauses(), model.pb.size() - 1, model.cols.size(), model.adders.size(),
-              threads, ww_cli.mode, share_max, keep_max);
+              threads, ww_cli.mode, share_max, keep_max,
+              preset_name.empty() ? "" : " preset=",
+              preset_name.empty() ? "" : preset_name.c_str());
+      if (preset_name == "b3-best") {
+        fprintf(stderr, "c preset b3-best: --sat --keep=4 --no-ww-sparse-msg\n");
+      }
     }
     if (verify_flag) {
       std::string rep;
@@ -681,8 +709,13 @@ int main(int argc, char **argv) {
       if (!quiet) fprintf(stderr, "c %s\n", rep.c_str());
     }
   } else if (!quiet) {
-    fprintf(stderr, "c blake3_shaman (plain CaDiCaL 3.1.0, --no-prop): %d vars, %zu clauses | threads=%d\n",
-            cnf.nvars, cnf.nclauses(), threads);
+    fprintf(stderr, "c blake3_shaman (plain CaDiCaL 3.1.0, --no-prop): %d vars, %zu clauses | threads=%d%s%s\n",
+            cnf.nvars, cnf.nclauses(), threads,
+            preset_name.empty() ? "" : " preset=",
+            preset_name.empty() ? "" : preset_name.c_str());
+    if (preset_name == "b3-best") {
+      fprintf(stderr, "c preset b3-best: --sat --keep=4 --no-ww-sparse-msg\n");
+    }
   }
 
   std::atomic<bool> stop_flag(false);
