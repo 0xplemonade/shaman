@@ -7,7 +7,9 @@
 #include "shaprop.hpp"
 #include <algorithm>
 #include <cerrno>
+#include <cctype>
 #include <chrono>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -750,10 +752,12 @@ struct BridgeMap {
         }
       }
     }
-    uint32_t n_tsteps = (t_hi >= t_lo) ? (t_hi - t_lo + 1u) : 0u;
-    if (n_tsteps > 16u) n_tsteps = 16u;
+    uint64_t span = (t_hi >= t_lo) ? ((uint64_t) t_hi - (uint64_t) t_lo + 1ULL) : 0ULL;
+    if (span > 16ULL) span = 16ULL;
+    uint32_t n_tsteps = (uint32_t) span;
     for (uint32_t so = 0; so < n_tsteps; ++so) {
-      uint32_t step = t_lo + so;
+      uint64_t step = (uint64_t) t_lo + so;
+      if (step >= (uint64_t) m.steps) continue;
       size_t idx = (size_t) step + 4u;
       if (idx >= m.A.size() || idx >= m.E.size()) continue;
       for (uint32_t is_e = 0; is_e < 2u; ++is_e) {
@@ -996,6 +1000,10 @@ static int run_daemon_shm_worker(
     fprintf(stderr, "shaman: --daemon-shm requires the SHA-256 model (do not use --plain)\n");
     return 2;
   }
+  if (worker_id < 0) {
+    fprintf(stderr, "shaman: --worker-id must be non-negative (got %d)\n", worker_id);
+    return 2;
+  }
   if (!cores.empty()) {
     int cidx = cores[(size_t) worker_id % cores.size()];
     cpu_set_t set;
@@ -1010,7 +1018,8 @@ static int run_daemon_shm_worker(
     return 2;
   }
   struct stat st_buf{};
-  if (fstat(fd, &st_buf) != 0 || (size_t) st_buf.st_size < sizeof(g4_shm::Blackboard)) {
+  if (fstat(fd, &st_buf) != 0 || st_buf.st_size < 0 ||
+      (uint64_t) st_buf.st_size < sizeof(g4_shm::Blackboard)) {
     fprintf(stderr, "shaman: --daemon-shm file %s too small (%lld < %zu)\n",
             shm_path.c_str(), (long long) st_buf.st_size, sizeof(g4_shm::Blackboard));
     close(fd);
@@ -1037,7 +1046,12 @@ static int run_daemon_shm_worker(
   S->set("seed", cadical_seed_from_u64(seed + (uint64_t) worker_id * 1009ULL));
   S->set("congruence", 0);
   // Critical incremental assumption setting: prevent assumption levels from inflating clause LBD!
-  S->set("glueassumptions", 1);
+  if (!S->set("glueassumptions", 1)) {
+    fprintf(stderr, "shaman: --daemon-shm failed to set CaDiCaL option glueassumptions=1\n");
+    delete S;
+    munmap(mem, sizeof(g4_shm::Blackboard));
+    return 2;
+  }
 
   // Data-driven 8-arm portfolio diversification across Zen 5 persistent workers
   const int arm = worker_id & 7;
@@ -1103,7 +1117,7 @@ static int run_daemon_shm_worker(
   BridgeClauseLearner learner;
   learner.bb = bb;
   learner.bmap = &bmap;
-  learner.max_len = std::max(1, std::min(14, max_learn * 2));
+  learner.max_len = std::max(1, std::min(7, max_learn)) * 2;
   S->connect_learner(&learner);
 
   struct DaemonStop : CaDiCaL::Terminator {
@@ -1240,14 +1254,27 @@ static int run_daemon_shm_worker(
     const g4_shm::CubeJob job = claimed_prio ? bb->prio_jobs[slot] : bb->jobs[slot];
 
     // 1. Drain newly published globally-valid forward clauses (GPU 2-SAC binaries + short cores) at level 0!
+    // Re-check ready seq + write cursor after copying to prevent torn reads if the ring wraps.
     uint32_t fwd_avail = g4_shm::atomic_load_acq(&bb->hdr.fwd_cl_write_idx);
-    if (fwd_avail > fwd_cursor + g4_shm::FWD_CL_CAP) {
+    if (fwd_avail >= fwd_cursor && (fwd_avail - fwd_cursor) > g4_shm::FWD_CL_CAP) {
       fwd_cursor = fwd_avail - g4_shm::FWD_CL_CAP;
     }
     while (fwd_cursor < fwd_avail) {
       uint32_t fslot = fwd_cursor & g4_shm::FWD_CL_MASK;
-      if (g4_shm::atomic_load_acq(&bb->fwd_cl_ready[fslot]) != fwd_cursor + 1u) break;
+      uint32_t expect_seq = fwd_cursor + 1u;
+      if (g4_shm::atomic_load_acq(&bb->fwd_cl_ready[fslot]) != expect_seq) break;
       const g4_shm::CompactClause fcl = bb->fwd_clauses[fslot];
+      std::atomic_thread_fence(std::memory_order_acquire);
+      uint32_t fwd_after = g4_shm::atomic_load_acq(&bb->hdr.fwd_cl_write_idx);
+      if (g4_shm::atomic_load_acq(&bb->fwd_cl_ready[fslot]) != expect_seq ||
+          fwd_after < fwd_cursor || (fwd_after - fwd_cursor) >= g4_shm::FWD_CL_CAP) {
+        fwd_avail = fwd_after;
+        if (fwd_avail >= fwd_cursor && (fwd_avail - fwd_cursor) > g4_shm::FWD_CL_CAP)
+          fwd_cursor = fwd_avail - g4_shm::FWD_CL_CAP;
+        else
+          fwd_cursor++;
+        continue;
+      }
       fwd_cursor++;
       if (fcl.len >= 1u && fcl.len <= 7u) {
         int lits[14];
@@ -1286,8 +1313,8 @@ static int run_daemon_shm_worker(
       }
     };
 
-    const int s_lo = std::max(-4, (int) job.first_step - 4);
-    const int s_hi = std::min(model.steps - 1, (int) job.last_step);
+    const int s_lo = (int) std::max<int64_t>(-4, (int64_t) job.first_step - 4);
+    const int s_hi = (int) std::min<int64_t>((int64_t) model.steps - 1, (int64_t) job.last_step);
     for (int s = s_lo; s <= s_hi && !trivial_unsat; ++s) {
       if (job.constraint_mode == 2u && s > (int) job.cut_lo && s < (int) job.cut_hi) continue;
       size_t idx = (size_t) (s + 4);
@@ -1304,6 +1331,7 @@ static int run_daemon_shm_worker(
           if (m4 == 0u) { trivial_unsat = true; break; }
           int pid = wp[b];
           if (pid <= 0 || pid >= (int) model.pb.size()) continue;
+          if ((m4 & model.base[pid]) == 0u) { trivial_unsat = true; break; }
           const PairBit &pb = model.pb[pid];
           bool merged_eq = (pb.d == 0 && pb.f > 0 && (pb.f == pb.g || model.base[pid] == 0x9));
           bool merged_neq = (pb.d == 0 && pb.f > 0 && pb.g == 0 && model.base[pid] == 0x6);
@@ -1392,7 +1420,7 @@ static int run_daemon_shm_worker(
       for (int l : cube_assump) S->assume(l);
       dstop.cube_end = (job.time_limit_ms > 0u) ? (wall_seconds() + (double) job.time_limit_ms * 1e-3) : 0.0;
       dstop.calls = 0;
-      if (job.conflict_limit > 0u) S->limit("conflicts", (int) job.conflict_limit);
+      if (job.conflict_limit > 0u) S->limit("conflicts", (int64_t) job.conflict_limit);
       res = S->solve();
     }
 
@@ -1414,14 +1442,21 @@ static int run_daemon_shm_worker(
       bool good = (bad == 0) && replay(*S, model, bb->hdr.need_collision != 0u);
       if (good) {
         cr.status = g4_shm::STATUS_SAT_VERIFIED;
-        snprintf(cr.model_path, sizeof(cr.model_path), "%s/SAT_cube%04u_w%02d.log",
-                 bb->hdr.sat_out_dir, job.cube_id, worker_id);
-        FILE *mf = fopen(cr.model_path, "w");
-        if (mf) {
-          fprintf(mf, "s SATISFIABLE\nv");
-          for (int v = 1; v <= cnf.nvars; ++v) fprintf(mf, " %d", S->val(v) > 0 ? v : -v);
-          fprintf(mf, " 0\n");
-          fclose(mf);
+        char out_dir[sizeof(bb->hdr.sat_out_dir) + 1];
+        std::memcpy(out_dir, bb->hdr.sat_out_dir, sizeof(bb->hdr.sat_out_dir));
+        out_dir[sizeof(bb->hdr.sat_out_dir)] = '\0';
+        int pn = snprintf(cr.model_path, sizeof(cr.model_path), "%s/SAT_cube%04u_w%02d.log",
+                          out_dir, job.cube_id, worker_id);
+        if (pn > 0 && (size_t) pn < sizeof(cr.model_path)) {
+          FILE *mf = fopen(cr.model_path, "w");
+          if (mf) {
+            fprintf(mf, "s SATISFIABLE\nv");
+            for (int v = 1; v <= cnf.nvars; ++v) fprintf(mf, " %d", S->val(v) > 0 ? v : -v);
+            fprintf(mf, " 0\n");
+            fclose(mf);
+          }
+        } else {
+          cr.model_path[0] = '\0';
         }
         if (bb->hdr.stop_on_sat) {
           g4_shm::atomic_store_rel(&bb->hdr.sat_found_flag, 1u);
@@ -2265,6 +2300,8 @@ static void usage() {
          "  --cores=a,b,...    pin worker i to the i-th listed CPU\n"
          "  --set NAME=VALUE   CaDiCaL option (repeatable); congruence=0 is the default here,\n"
          "                     --set congruence=1 restores CaDiCaL's congruence closure\n"
+         "  --strict-set       opt-in strict validation for --set (rejects atoi garbage, clamps,\n"
+         "                     unknown names, and dead option combos; allows true/false on bool options)\n"
          "  --audit=FILE       write every reason clause to FILE (DIMACS clauses)\n"
          "  --phases=FILE      force the decision phase of the listed literals\n"
          "  --assume=FILE      solve under the listed literals as assumptions; on UNSAT print the\n"
@@ -2334,6 +2371,155 @@ static void usage() {
          "  -q                 no CaDiCaL progress report\n");
 }
 
+static bool is_known_bool_cadical_opt(const std::string &k) {
+  static const std::unordered_set<std::string> kBools = {
+      "shuffle", "shufflerandom", "shufflequeue", "shufflescores",
+      "stabilizeonly", "stabilize", "congruence", "factor",
+      "randec", "randecstable", "randecfocused", "reluctant", "phase",
+      "forcephase", "elim", "probe", "restart", "walk", "inprocessing",
+      "compact", "vivify", "subsume", "ternary", "transred", "decompose",
+      "quiet",
+  };
+  return kBools.count(k) > 0;
+}
+
+static bool parse_set_option_strict(const std::string &kv, std::string &key, int &val) {
+  size_t eq = kv.find('=');
+  if (eq == std::string::npos || eq == 0 || eq + 1 >= kv.size()) {
+    fprintf(stderr, "shaman: invalid --set '%s' (expected NAME=VALUE with integer or true/false)\n", kv.c_str());
+    return false;
+  }
+  key = kv.substr(0, eq);
+  std::string raw = kv.substr(eq + 1);
+  if (raw == "true" || raw == "false") {
+    if (!is_known_bool_cadical_opt(key)) {
+      fprintf(stderr, "shaman: boolean literal '%s' is only valid for boolean options, not --set %s\n",
+              raw.c_str(), key.c_str());
+      return false;
+    }
+    val = (raw == "true") ? 1 : 0;
+  } else {
+    if (std::isspace((unsigned char) raw[0])) {
+      fprintf(stderr, "shaman: invalid value '%s' for --set %s (expected integer or true/false)\n",
+              raw.c_str(), key.c_str());
+      return false;
+    }
+    errno = 0;
+    char *end = nullptr;
+    long parsed = std::strtol(raw.c_str(), &end, 10);
+    if (errno != 0 || end == raw.c_str() || *end != '\0' || parsed < INT_MIN || parsed > INT_MAX) {
+      fprintf(stderr, "shaman: invalid value '%s' for --set %s (expected integer or true/false)\n",
+              raw.c_str(), key.c_str());
+      return false;
+    }
+    val = (int) parsed;
+  }
+  if (is_known_bool_cadical_opt(key) && val != 0 && val != 1) {
+    fprintf(stderr, "shaman: boolean option --set %s requires 0/1 or false/true (got %d)\n",
+            key.c_str(), val);
+    return false;
+  }
+  return true;
+}
+
+static bool validate_cadical_sets(const std::vector<std::pair<std::string, int>> &sets) {
+  std::unordered_map<std::string, int> eff;
+  for (const auto &kv : sets) eff[kv.first] = kv.second;
+
+  auto E   = [&](const char *k, int d) { auto i = eff.find(k); return i == eff.end() ? d : i->second; };
+  auto nd  = [&](const char *k, int d) { auto i = eff.find(k); return i != eff.end() && i->second != d; };
+  auto bad = [&](const char *m) { fprintf(stderr, "shaman: %s\n", m); return false; };
+
+  // Check unknown option names and silent CaDiCaL range clamps via scratch solver read-back.
+  {
+    CaDiCaL::Solver chk;
+    for (const auto &kv : sets) {
+      if (!chk.set(kv.first.c_str(), kv.second)) {
+        fprintf(stderr, "shaman: unknown CaDiCaL option '%s'\n", kv.first.c_str());
+        return false;
+      }
+      int got = chk.get(kv.first.c_str());
+      if (got != kv.second) {
+        fprintf(stderr, "shaman: --set %s=%d out of range (CaDiCaL clamps it to %d)\n",
+                kv.first.c_str(), kv.second, got);
+        return false;
+      }
+    }
+  }
+
+  for (const char *sub : {"shufflerandom", "shufflequeue", "shufflescores"}) {
+    auto it = eff.find(sub);
+    if (it != eff.end()) {
+      auto sh = eff.find("shuffle");
+      if (sh == eff.end()) {
+        fprintf(stderr,
+                "shaman: --set %s=%d requires explicit --set shuffle=0|1 (or false|true); "
+                "CaDiCaL defaults shuffle=0 so omitting it makes %s a silent no-op\n",
+                sub, it->second, sub);
+        return false;
+      }
+      if (sh->second == 0 && std::strcmp(sub, "shufflerandom") == 0 && it->second != 0) {
+        fprintf(stderr,
+                "shaman: --set shufflerandom=%d has no effect with --set shuffle=0\n",
+                it->second);
+        return false;
+      }
+    }
+  }
+  if (E("shuffle", 0) && !E("shufflequeue", 1) && !E("shufflescores", 1))
+    return bad("shuffle=1 with queue and scores off shuffles nothing");
+  if (E("stabilizeonly", 0) && !E("stabilize", 1))
+    return bad("stabilizeonly=1 needs stabilize=1");
+  if (!E("stabilize", 1) && (eff.count("reluctantint") || eff.count("reluctantmax") || nd("randecstable", 0)))
+    return bad("stabilize=0 makes reluctant*/randecstable no-ops");
+  if (!E("reluctant", 1) && (eff.count("reluctantint") || eff.count("reluctantmax")))
+    return bad("reluctant=0 makes reluctantint/max no-ops");
+  if (E("stabilize", 1) && E("reluctant", 1) && E("reluctantint", 1024) == 0)
+    return bad("reluctantint=0 removes restarts from every stable phase");
+  if (E("stabilizeonly", 0) && eff.count("randecfocused"))
+    return bad("stabilizeonly=1 makes randecfocused a no-op");
+  if (!E("elim", 1) && eff.count("elimboundmax"))
+    return bad("elim=0 makes elimboundmax a no-op");
+  if (!E("chrono", 1) && eff.count("chronolevelim"))
+    return bad("chrono=0 makes chronolevelim a no-op");
+  if (!E("probe", 1) && eff.count("inprobeint"))
+    return bad("probe=0 makes inprobeint a no-op");
+  if (E("stabilize", 1) && E("stabilizeonly", 0) && E("reluctant", 1) && E("reluctantint", 1024) != 0 &&
+      (eff.count("restartint") || eff.count("restartmarginfocused") || eff.count("restartmarginstable")))
+    return bad("restart knobs are dead under stabilizeonly with reluctant doubling");
+
+  auto rd = eff.find("randec");
+  if (rd != eff.end() && rd->second == 0) {
+    for (const char *sub : {"randecstable", "randecfocused", "randecinit", "randecint", "randeclength"}) {
+      auto it = eff.find(sub);
+      if (it != eff.end() && it->second != 0) {
+        fprintf(stderr, "shaman: --set %s=%d has no effect with --set randec=0\n", sub, it->second);
+        return false;
+      }
+    }
+  }
+  auto rp = eff.find("rephase");
+  auto rpi = eff.find("rephaseint");
+  if (rp != eff.end() && rp->second == 0 && rpi != eff.end()) {
+    fprintf(stderr, "shaman: --set rephaseint=%d has no effect with --set rephase=0\n", rpi->second);
+    return false;
+  }
+
+  // Non-fatal warnings for common silent-surprise combinations.
+  if (E("shuffle", 0) && !eff.count("shufflerandom")) {
+    fprintf(stderr,
+            "shaman: warning: --set shuffle=1 without --set shufflerandom=1 uses a fixed, "
+            "seed-independent reversal\n");
+  }
+  if (eff.count("phase") && !E("forcephase", 0)) {
+    fprintf(stderr,
+            "shaman: warning: --set phase=%d without --set forcephase=1 only sets initial polarity; "
+            "saved phases override it after the first conflict\n",
+            eff["phase"]);
+  }
+  return true;
+}
+
 int main(int argc, char **argv) {
   std::string path, audit_path, phases_path, decide_phases_path, assume_path, char_reference_path, char_dump_path;
   std::string learned_path, lemmas_path, implied_path, implied_out_path, daemon_shm_path;
@@ -2361,6 +2547,8 @@ int main(int argc, char **argv) {
   std::vector<int> cores;
   double tlimit = 0, cpu_limit = 0;
   std::vector<std::pair<std::string, int>> sets;
+  std::vector<std::string> raw_sets;
+  bool strict_set = false;
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
     if (a == "--plain") { plain = true; rcli.plain_explicit = true; }
@@ -2806,11 +2994,10 @@ int main(int argc, char **argv) {
     else if (a == "--fiber-no-dedup") { fiber_cfg.no_dedup = true; any_fiber_opt = true; }
     else if (a == "--fiber-trust-plugin") { fiber_cfg.trust_plugin = true; any_fiber_opt = true; }
     else if (a.rfind("--phases=", 0) == 0) phases_path = a.substr(9);
-    else if (a == "--set" && i + 1 < argc) {
-      std::string kv = argv[++i];
-      size_t eq = kv.find('=');
-      if (eq == std::string::npos) { usage(); return 2; }
-      sets.push_back({kv.substr(0, eq), atoi(kv.c_str() + eq + 1)});
+    else if (a == "--strict-set") strict_set = true;
+    else if (a == "--set") {
+      if (i + 1 >= argc) { fprintf(stderr, "shaman: --set requires NAME=VALUE\n"); return 2; }
+      raw_sets.push_back(argv[++i]);
     } else if (a == "-h" || a == "--help") { usage(); return 0; }
     else if (!a.empty() && a[0] == '-') { fprintf(stderr, "unknown option %s\n", a.c_str()); usage(); return 2; }
     else path = a;
@@ -2826,6 +3013,21 @@ int main(int argc, char **argv) {
     sa.sa_flags = 0;
     sigaction(SIGINT, &sa, nullptr);
     sigaction(SIGTERM, &sa, nullptr);
+  }
+  if (strict_set) {
+    for (const auto &kv : raw_sets) {
+      std::string k;
+      int v = 0;
+      if (!parse_set_option_strict(kv, k, v)) return 2;
+      sets.push_back({k, v});
+    }
+    if (!validate_cadical_sets(sets)) return 2;
+  } else {
+    for (const auto &kv : raw_sets) {
+      size_t eq = kv.find('=');
+      if (eq == std::string::npos) { usage(); return 2; }
+      sets.push_back({kv.substr(0, eq), atoi(kv.c_str() + eq + 1)});
+    }
   }
   if (path.empty() && bench_cnfs_path.empty()) { usage(); return 2; }
   if (rcli.preset == SolverPreset::PLAIN && !rcli.plain_explicit) plain = true;
