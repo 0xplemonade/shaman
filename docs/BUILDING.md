@@ -42,7 +42,7 @@ This guide covers what you need to compile every component of `shaman`, which pr
 ## 2. Standard Source Build
 
 ```bash
-# 1. Fetch & compile pinned CaDiCaL 3.1.0 (fetched into ignored third_party/):
+# 1. Fetch & compile pinned CaDiCaL 3.1.1 (fetched into ignored third_party/):
 scripts/fetch-deps.sh
 
 # Optional: also fetch Nejati's collision encoder + espresso (for shamagic / pairspec):

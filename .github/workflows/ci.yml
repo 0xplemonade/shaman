@@ -22,7 +22,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential python3 git curl
 
-      - name: Fetch & build CaDiCaL 3.1.0
+      - name: Fetch & build CaDiCaL 3.1.1
         run: scripts/fetch-deps.sh
 
       - name: Build & test core shaman + plugins + audit (~7.8M checks)
@@ -86,7 +86,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Fetch & build CaDiCaL 3.1.0
+      - name: Fetch & build CaDiCaL 3.1.1
         run: scripts/fetch-deps.sh
 
       - name: Test trail-rs (unit + integration + replay parity)

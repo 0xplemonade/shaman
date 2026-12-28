@@ -7,7 +7,7 @@ objective. `trail` reads the same `.cvc` file and handles the rest natively:
 
 - encodes the formula as CNF preserving the model's variable names, translating `BVPLUS` sums into Bailleux–Boufkhad
   totalisers (CP 2003);
-- links CaDiCaL 3.1.0 directly and lowers the objective bound via assumptions in one persistent solver instance so
+- links CaDiCaL 3.1.1 directly and lowers the objective bound via assumptions in one persistent solver instance so
   learned clauses carry over across bounds;
 - decodes every solution into a characteristic (`=`, `u`, `n` per bit) and verifies it against every statement of the
   original `.cvc` file before writing it;

@@ -1,7 +1,8 @@
-diff -ruN '--exclude=makefile' '--exclude=*.o' '--exclude=*.a' a/src/analyze.cpp b/src/analyze.cpp
---- a/src/analyze.cpp	2026-11-26 03:54:30.411338091 +0100
-+++ b/src/analyze.cpp	2026-12-06 20:04:34.319845154 +0100
-@@ -1373,6 +1373,20 @@
+diff --git a/src/analyze.cpp b/src/analyze.cpp
+index fa9d55c..d49cbbd 100644
+--- a/src/analyze.cpp
++++ b/src/analyze.cpp
+@@ -1386,6 +1386,20 @@ void Internal::analyze () {
  
    int new_level = determine_actual_backtrack_level (jump);
    UPDATE_AVERAGE (averages.current.level, new_level);
@@ -22,55 +23,10 @@ diff -ruN '--exclude=makefile' '--exclude=*.o' '--exclude=*.a' a/src/analyze.cpp
    backtrack (new_level);
  
    // It should hold that (!level <=> size == 1)
-diff -ruN '--exclude=makefile' '--exclude=*.o' '--exclude=*.a' a/src/automod_v25.hpp b/src/automod_v25.hpp
---- a/src/automod_v25.hpp	1970-01-01 01:00:00.000000000 +0100
-+++ b/src/automod_v25.hpp	2026-12-06 20:03:39.726624472 +0100
-@@ -0,0 +1,42 @@
-+// automod_v25.hpp -- Native zero-overhead AutoModSAT G3_M1 + G3_M3 types for shaman_v2.5.
-+// Strictly class-member state inside CaDiCaL::Internal (ZERO static locals) for 100% daemon safety.
-+#pragma once
-+#ifndef CADICAL_AUTOMOD_V25_HPP_INCLUDED
-+#define CADICAL_AUTOMOD_V25_HPP_INCLUDED
-+
-+#include <cstdint>
-+
-+namespace CaDiCaL {
-+
-+// Compact 4-byte SHA-256 structural metadata per external CNF variable (indexed by eidx).
-+struct ShaVarMeta {
-+  int8_t step = -128;   // SHA-256 round index (-4..39), or -128 if unmapped
-+  uint8_t role = 0;     // 0=aux, 1=A_diff, 2=E_diff, 3=W_diff, 4=A_val, 5=E_val, 6=W_val,
-+                        // 7=carry_diff, 8=carry_val, 9=fn3_or_T_diff, 10=fn3_or_T_val
-+  uint8_t bit = 0;      // bit index 0..31 inside 32-bit SHA-256 word
-+  uint8_t flags = 0;    // bit0: is_diff, bit1: is_carry, bit2: is_state_ae, bit3: is_msb_zone(>=24)
-+
-+  inline bool valid () const { return step != -128; }
-+  inline bool is_diff () const { return (flags & 1u) != 0u; }
-+  inline bool is_carry () const { return (flags & 2u) != 0u; }
-+  inline bool is_state_ae () const { return (flags & 4u) != 0u; }
-+  inline bool is_msb () const { return (flags & 8u) != 0u; }
-+};
-+
-+struct AutoModV25Config {
-+  bool g3m1 = false;            // --automod-g3m1: Focused Global EVSIDS (no redundant VMTF!) + calm-hold + 45% partial restart
-+  bool sha_carry_phase = false; // --sha-carry-phase: G3_M3 shallow carry-diff-0 / deep target phase
-+
-+  inline bool any_active () const { return g3m1 || sha_carry_phase; }
-+};
-+
-+struct AutoModV25Stats {
-+  uint64_t restarts_total = 0;
-+  uint64_t restarts_forced = 0;
-+  uint64_t restarts_suppressed = 0;
-+  uint64_t partial_restarts = 0;
-+  uint64_t phase_overrides = 0;
-+};
-+
-+} // namespace CaDiCaL
-+#endif // CADICAL_AUTOMOD_V25_HPP_INCLUDED
-diff -ruN '--exclude=makefile' '--exclude=*.o' '--exclude=*.a' a/src/cadical.hpp b/src/cadical.hpp
---- a/src/cadical.hpp	2026-11-26 03:54:30.412338133 +0100
-+++ b/src/cadical.hpp	2026-12-06 20:03:39.754625611 +0100
+diff --git a/src/cadical.hpp b/src/cadical.hpp
+index 534a39f..c4ee57e 100644
+--- a/src/cadical.hpp
++++ b/src/cadical.hpp
 @@ -4,6 +4,7 @@
  #include <cstdint>
  #include <cstdio>
@@ -79,7 +35,7 @@ diff -ruN '--exclude=makefile' '--exclude=*.o' '--exclude=*.a' a/src/cadical.hpp
  
  /*========================================================================*/
  
-@@ -894,6 +895,13 @@
+@@ -895,6 +896,13 @@ public:
    void phase (int lit);
    void unphase (int lit);
  
@@ -93,10 +49,11 @@ diff -ruN '--exclude=makefile' '--exclude=*.o' '--exclude=*.a' a/src/cadical.hpp
    //------------------------------------------------------------------------
  
    // Enables clausal proof tracing in various format and returns 'true' if
-diff -ruN '--exclude=makefile' '--exclude=*.o' '--exclude=*.a' a/src/decide.cpp b/src/decide.cpp
---- a/src/decide.cpp	2026-11-26 03:54:30.416338300 +0100
-+++ b/src/decide.cpp	2026-12-06 20:04:34.338845927 +0100
-@@ -136,6 +136,25 @@
+diff --git a/src/decide.cpp b/src/decide.cpp
+index ae58420..036b826 100644
+--- a/src/decide.cpp
++++ b/src/decide.cpp
+@@ -136,6 +136,25 @@ int Internal::decide_phase (int idx, bool target) {
      phase = phases.forced[idx]; // swapped with opts.forcephase case!
      LOG ("trying forced phase, i.e., %d", phase);
    }
@@ -122,7 +79,7 @@ diff -ruN '--exclude=makefile' '--exclude=*.o' '--exclude=*.a' a/src/decide.cpp 
    if (!phase && opts.forcephase) {
      phase = initial_phase;
      LOG ("trying initial phase, i.e., %d", phase);
-@@ -209,7 +228,7 @@
+@@ -209,7 +228,7 @@ bool Internal::satisfied () {
  bool Internal::better_decision (int lit, int other) {
    int lit_idx = abs (lit);
    int other_idx = abs (other);
@@ -131,10 +88,11 @@ diff -ruN '--exclude=makefile' '--exclude=*.o' '--exclude=*.a' a/src/decide.cpp 
      return stab[lit_idx] > stab[other_idx];
    else
      return btab[lit_idx] > btab[other_idx];
-diff -ruN '--exclude=makefile' '--exclude=*.o' '--exclude=*.a' a/src/external.cpp b/src/external.cpp
---- a/src/external.cpp	2026-11-26 03:54:30.418338383 +0100
-+++ b/src/external.cpp	2026-12-06 20:03:39.835628906 +0100
-@@ -407,6 +407,26 @@
+diff --git a/src/external.cpp b/src/external.cpp
+index fa10204..fa7e8d0 100644
+--- a/src/external.cpp
++++ b/src/external.cpp
+@@ -414,6 +414,26 @@ void External::unphase (int elit) {
    internal->unphase (ilit);
  }
  
@@ -161,10 +119,11 @@ diff -ruN '--exclude=makefile' '--exclude=*.o' '--exclude=*.a' a/src/external.cp
  /*------------------------------------------------------------------------*/
  
  // External propagation related functions
-diff -ruN '--exclude=makefile' '--exclude=*.o' '--exclude=*.a' a/src/external.hpp b/src/external.hpp
---- a/src/external.hpp	2026-11-26 03:54:30.418338383 +0100
-+++ b/src/external.hpp	2026-12-06 20:03:39.801627523 +0100
-@@ -449,6 +449,7 @@
+diff --git a/src/external.hpp b/src/external.hpp
+index efdd636..ac0c360 100644
+--- a/src/external.hpp
++++ b/src/external.hpp
+@@ -453,6 +453,7 @@ public:
  
    void phase (int elit);
    void unphase (int elit);
@@ -172,10 +131,11 @@ diff -ruN '--exclude=makefile' '--exclude=*.o' '--exclude=*.a' a/src/external.hp
  
    /*----------------------------------------------------------------------*/
  
-diff -ruN '--exclude=makefile' '--exclude=*.o' '--exclude=*.a' a/src/internal.cpp b/src/internal.cpp
---- a/src/internal.cpp	2026-11-26 03:54:30.420338467 +0100
-+++ b/src/internal.cpp	2026-12-06 20:04:13.105982240 +0100
-@@ -1452,4 +1452,67 @@
+diff --git a/src/internal.cpp b/src/internal.cpp
+index 21b02bb..8741739 100644
+--- a/src/internal.cpp
++++ b/src/internal.cpp
+@@ -1462,4 +1462,67 @@ void Internal::activating_all_new_imported_literals () {
    check_queue ();
  #endif
  }
@@ -243,9 +203,10 @@ diff -ruN '--exclude=makefile' '--exclude=*.o' '--exclude=*.a' a/src/internal.cp
 +}
 +
  } // namespace CaDiCaL
-diff -ruN '--exclude=makefile' '--exclude=*.o' '--exclude=*.a' a/src/internal.hpp b/src/internal.hpp
---- a/src/internal.hpp	2026-11-26 03:54:30.420338467 +0100
-+++ b/src/internal.hpp	2026-12-06 20:04:13.081981264 +0100
+diff --git a/src/internal.hpp b/src/internal.hpp
+index 463fe46..98ce549 100644
+--- a/src/internal.hpp
++++ b/src/internal.hpp
 @@ -6,6 +6,7 @@
  // Wrapped build specific headers which should go first.
  
@@ -254,7 +215,7 @@ diff -ruN '--exclude=makefile' '--exclude=*.o' '--exclude=*.a' a/src/internal.hp
  
  /*------------------------------------------------------------------------*/
  
-@@ -308,6 +309,34 @@
+@@ -308,6 +309,34 @@ struct Internal {
    Proof *proof; // abstraction layer between solver and tracers
    vector<Tracer *>
        tracers; // proof tracing objects (ie interpolant calculator)
@@ -289,7 +250,7 @@ diff -ruN '--exclude=makefile' '--exclude=*.o' '--exclude=*.a' a/src/internal.hp
    vector<FileTracer *>
        file_tracers; // file proof tracers (ie DRAT, LRAT...)
    vector<StatTracer *> stat_tracers; // checkers
-@@ -497,7 +526,7 @@
+@@ -497,7 +526,7 @@ struct Internal {
  
    // Variable bumping through exponential VSIDS (EVSIDS) as in MiniSAT.
    //
@@ -298,10 +259,11 @@ diff -ruN '--exclude=makefile' '--exclude=*.o' '--exclude=*.a' a/src/internal.hp
    void bump_variable_score (int lit);
    void bump_variable_score_inc ();
    void rescale_variable_scores ();
-diff -ruN '--exclude=makefile' '--exclude=*.o' '--exclude=*.a' a/src/restart.cpp b/src/restart.cpp
---- a/src/restart.cpp	2026-11-26 03:54:30.426338718 +0100
-+++ b/src/restart.cpp	2026-12-06 20:04:34.359846781 +0100
-@@ -95,25 +95,64 @@
+diff --git a/src/restart.cpp b/src/restart.cpp
+index 23988aa..6b56285 100644
+--- a/src/restart.cpp
++++ b/src/restart.cpp
+@@ -95,25 +95,64 @@ bool Internal::restarting () {
      return false;
    if ((size_t) level < assumptions.size () + 2)
      return false;
@@ -380,7 +342,7 @@ diff -ruN '--exclude=makefile' '--exclude=*.o' '--exclude=*.a' a/src/restart.cpp
  }
  
  // This is Marijn's reuse trail idea.  Instead of always backtracking to
-@@ -165,7 +204,26 @@
+@@ -165,7 +204,26 @@ void Internal::restart () {
    if (stable)
      stats.restart_stable++;
    LOG ("restart %" PRId64 "", stats.restart);
@@ -408,10 +370,11 @@ diff -ruN '--exclude=makefile' '--exclude=*.o' '--exclude=*.a' a/src/restart.cpp
  
    lim.restart = stats.conflicts + opts.restartint;
    LOG ("new restart limit at %" PRId64 " conflicts", lim.restart);
-diff -ruN '--exclude=makefile' '--exclude=*.o' '--exclude=*.a' a/src/solver.cpp b/src/solver.cpp
---- a/src/solver.cpp	2026-11-26 03:54:30.427338760 +0100
-+++ b/src/solver.cpp	2026-12-06 20:04:13.137983542 +0100
-@@ -1131,6 +1131,27 @@
+diff --git a/src/solver.cpp b/src/solver.cpp
+index 1d09fd3..2235606 100644
+--- a/src/solver.cpp
++++ b/src/solver.cpp
+@@ -1134,6 +1134,27 @@ void Solver::unphase (int lit) {
    LOG_API_CALL_END ("unphase", lit);
  }
  
@@ -439,3 +402,48 @@ diff -ruN '--exclude=makefile' '--exclude=*.o' '--exclude=*.a' a/src/solver.cpp 
  /*------------------------------------------------------------------------*/
  
  void Solver::terminate () {
+--- a/src/automod_v25.hpp	2026-11-19 02:17:04.792654135 +0100
++++ b/src/automod_v25.hpp	2026-12-28 22:49:53.918108215 +0100
+@@ -0,0 +1,42 @@
++// automod_v25.hpp -- Native zero-overhead AutoModSAT G3_M1 + G3_M3 types for shaman_v2.5.
++// Strictly class-member state inside CaDiCaL::Internal (ZERO static locals) for 100% daemon safety.
++#pragma once
++#ifndef CADICAL_AUTOMOD_V25_HPP_INCLUDED
++#define CADICAL_AUTOMOD_V25_HPP_INCLUDED
++
++#include <cstdint>
++
++namespace CaDiCaL {
++
++// Compact 4-byte SHA-256 structural metadata per external CNF variable (indexed by eidx).
++struct ShaVarMeta {
++  int8_t step = -128;   // SHA-256 round index (-4..39), or -128 if unmapped
++  uint8_t role = 0;     // 0=aux, 1=A_diff, 2=E_diff, 3=W_diff, 4=A_val, 5=E_val, 6=W_val,
++                        // 7=carry_diff, 8=carry_val, 9=fn3_or_T_diff, 10=fn3_or_T_val
++  uint8_t bit = 0;      // bit index 0..31 inside 32-bit SHA-256 word
++  uint8_t flags = 0;    // bit0: is_diff, bit1: is_carry, bit2: is_state_ae, bit3: is_msb_zone(>=24)
++
++  inline bool valid () const { return step != -128; }
++  inline bool is_diff () const { return (flags & 1u) != 0u; }
++  inline bool is_carry () const { return (flags & 2u) != 0u; }
++  inline bool is_state_ae () const { return (flags & 4u) != 0u; }
++  inline bool is_msb () const { return (flags & 8u) != 0u; }
++};
++
++struct AutoModV25Config {
++  bool g3m1 = false;            // --automod-g3m1: Focused Global EVSIDS (no redundant VMTF!) + calm-hold + 45% partial restart
++  bool sha_carry_phase = false; // --sha-carry-phase: G3_M3 shallow carry-diff-0 / deep target phase
++
++  inline bool any_active () const { return g3m1 || sha_carry_phase; }
++};
++
++struct AutoModV25Stats {
++  uint64_t restarts_total = 0;
++  uint64_t restarts_forced = 0;
++  uint64_t restarts_suppressed = 0;
++  uint64_t partial_restarts = 0;
++  uint64_t phase_overrides = 0;
++};
++
++} // namespace CaDiCaL
++#endif // CADICAL_AUTOMOD_V25_HPP_INCLUDED

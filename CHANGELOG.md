@@ -2,6 +2,25 @@
 
 All notable changes to `shaman` are documented in this file.
 
+## [0.7.1] - 2026-12-28
+
+### Changed
+- **CaDiCaL `rel-3.1.0` -> `rel-3.1.1` (`scripts/fetch-deps.sh`, `patches/`):**
+  - Bumped pinned CaDiCaL checkout from `6b3d70b9ce00ecbce3f829bab76d185f0e92618c` (`rel-3.1.0`) to `601d873c26b9061c6f35a5a39d59a18ed175010e` (`rel-3.1.1`), updating both optional patches (`patches/cadical_automod_v25.patch` 449 lines, `patches/cadical_ext_reason_fast.patch` 150 lines) cleanly with zero fuzz and byte-identical application in either order.
+  - Preserves CaDiCaL `3.1.1`'s `before < stats.enlarge` pointer-refresh fix across `learn_external_reason_clause` in `src/minimize.cpp` and `src/shrink.cpp` (resolves `3.1.0` dangling `Var`/`Flags` reference use-after-free).
+  - Inherits upstream `3.1.1` fixes: incomplete SAT model output under default `modelalllits=0` (`7/7` invalid models in `3.1.0` A/B controls -> `0` failures in `3.1.1`), removal of quadratic `activating_all_new_imported_literals()` in `External::add`, `extprop.cpp` guards (`observe_change_allowed`, `cb_check_found_model`, `enlarge_zero(relevanttab, vsize)`), `melt()` guard, and static `citten.c` symbol clash fix.
+  - Measured throughput gains vs `3.1.0` (single-core A/B, `0` false UNSATs, `0` disagreements): standalone DIMACS `UNK` conflict rate `+11.6%` (`11,364 -> 12,685 c/s` stock; `+7.0%` patched) and `blake3_shaman` IPASIR-UP conflict rate `+10.8%` stock (`5,255 -> 5,820 c/s`) / `+19.6%` patched (`5,006 -> 5,989 c/s`).
+
+### Added
+- **Opt-in `--strict-set` CLI validation (`src/main.cpp`, `ac017fe`):**
+  - Strictly validates `--set NAME=VALUE` when `--strict-set` is passed (order-independent relative to `--set`): strict `strtol` parsing (rejects `atoi` garbage and leading whitespace), `true`/`false` literals for verified `0..1` boolean options (including `forcephase`, excluding `0..2` options `chrono`, `rephase`, `backbone`, `glueassumptions`, `factorxor`), scratch CaDiCaL read-back for unknown/clamped options, dead-combo rejection, and silent-surprise warnings. Legacy `--set` stays 100% unchanged by default.
+
+### Fixed
+- **`--daemon-shm` worker hardening (`src/main.cpp`, `ac017fe`):**
+  - Added acquire fence plus post-read `fwd_cl_ready` and `fwd_cl_write_idx` verification on `fwd_clauses` reads to prevent torn `CompactClause` injection into `S->add()` on ring wrap.
+  - Forced NUL termination when copying `bb->hdr.sat_out_dir` and checked `snprintf` return for `cr.model_path`.
+  - Added `worker_id < 0` and `st_buf.st_size < 0` guards, `uint64_t` span/step bounds in `BridgeMap::init`, `max_learn` clamp before `* 2`, `int64_t` step/conflict-limit handling, checked `S->set("glueassumptions", 1)`, and `(m4 & model.base[pid]) == 0u` constant-contradiction checks in cube translation.
+
 ## [0.7.0] - 2026-12-28
 
 ### Changed
